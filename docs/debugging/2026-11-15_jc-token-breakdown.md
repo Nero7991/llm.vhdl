@@ -86,3 +86,14 @@ Per-step CSVs: `runs/steps_A.csv`, `runs/steps_B.csv`.
 - Cost per position (C grows with context): two points only (position 0 and 499, about 4,380 cycles
   per position per die, DERIVED), not swept.
 - Die-to-die hand-off and host time per token are not in these numbers (per-die seam cycles only).
+
+## 8. Addendum 2026-11-17: die B's pad norms removed (MEASURED)
+
+Die B's token program regenerated without `--pad-norms 66` (table, relocation file and arena
+together; the regeneration WITH the flag reproduced the silicon files byte for byte first). Die B
+side image reloaded. K1: id 8678, x-out A and B byte-identical to `jc27b_ownpc_2026-11-11`;
+`CTXTEST_PASS` pair and single, ids identical to loop5's (`/mnt/storage/fk33_builds/jc_nopad_2026-11-16`).
+Die B per token: 22,634,813 -> 21,692,149 seam cycles (-942,664, matching the 66 VEC_NORM_pad plus
+the pad-release A job measured in section 2). Pair 2.744 -> 2.802 tok/s DERIVED at 125 MHz.
+A deliberate wrong-program control on die B cost a reconfiguration
+(`2026-11-17_jc-a-sticky-error-after-negative-check.md`).

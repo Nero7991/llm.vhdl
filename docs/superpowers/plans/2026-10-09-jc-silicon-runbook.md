@@ -153,7 +153,7 @@ python3 tools/gen_layer_program.py --token --shape 27b --manifest $MAN0 --blocks
     --no-lmhead --x-exp 0 --d-table $W/card0/token.dtbl --rel-file $W/card0/token.rel \
     --arena-image $W/card0/token.arena > $W/card0/gen.log 2>&1; echo rc=$?
 python3 tools/gen_layer_program.py --token --shape 27b --manifest $MAN1 --blocks-range 33:63 \
-    --pad-norms 66 --x-exp 0 --d-table $W/card1/token.dtbl --rel-file $W/card1/token.rel \
+    --x-exp 0 --d-table $W/card1/token.dtbl --rel-file $W/card1/token.rel \
     --arena-image $W/card1/token.arena > $W/card1/gen.log 2>&1; echo rc=$?
 grep -E '^A arena image' $W/card0/gen.log $W/card1/gen.log
 ```
@@ -166,6 +166,12 @@ grep -E '^A arena image' $W/card0/gen.log $W/card1/gen.log
   `302 descriptors ... 154624 B`, the second also printing `PAD NORMS 66`. 12.8 s and
   31 MB RSS per die.
 - Failure: a nonzero rc with the reason in `gen.log` (a manifest/shape cross-check).
+
+- 2026-11-17: die B runs WITHOUT `--pad-norms` on the JC (the card selects each norm gain from
+  the descriptor, `NORM_HBM`; the pads worked around an FK33 build-18 gain counter). Die B's
+  table, relocation file and arena must be regenerated TOGETHER: the pad-release A job is gone,
+  so every A-job index shifts by one. MEASURED: K1 identical, ctxtest pair and single pass with
+  loop5's ids, die B 22,634,813 -> 21,692,149 cycles (`/mnt/storage/fk33_builds/jc_nopad_2026-11-16`).
 
 ### 3.2 [WS] the side images (host only)
 
