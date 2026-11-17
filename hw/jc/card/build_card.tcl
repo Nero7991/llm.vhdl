@@ -672,15 +672,34 @@ if {$impl eq "explore"} {
   route_design
 }
 set post_wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
-puts "JCCARD_POST_ROUTE_WNS $post_wns"
+# Task 1 fix round 1 (I1): these two reports are captured before the over-constraint is
+# released (below, just before the checkpoint) -- while it is still in force they are
+# timed at the tightened aclk_a period, not the real one.  Give them a distinct, _OC
+# name whenever that is the case, so no tool mistakes either for a real-period result;
+# JCCARD_WNS below, after release, is the only aclk_a-period truth for the gate.
+if {[info exists ::jcc_oc_clk]} {
+  puts "JCCARD_POST_ROUTE_WNS_OC $post_wns"
+} else {
+  puts "JCCARD_POST_ROUTE_WNS $post_wns"
+}
 if {$impl eq "explore" || ($impl eq "congestion" && $post_wns < 0)} {
   phys_opt_design -directive AggressiveExplore
-  puts "JCCARD_POST_ROUTE_PHYSOPT_WNS [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]"
+  set post_physopt_wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+  if {[info exists ::jcc_oc_clk]} {
+    puts "JCCARD_POST_ROUTE_PHYSOPT_WNS_OC $post_physopt_wns"
+  } else {
+    puts "JCCARD_POST_ROUTE_PHYSOPT_WNS $post_physopt_wns"
+  }
 }
 # release the over-constraint (Task 1): the checkpoint, every report, JCCARD_WNS and the
 # bitstream are timed at the real aclk_a period.  Refused unless the worst aclk_a ->
 # aclk_a setup slack moves by exactly the uncertainty removed, which is the proof it was
 # in force through place and route.
+# I2 (fix round 1, controller-rejected: no change to the landing value): -setup 0 here
+# is Vivado's own default user clock uncertainty, not a new, more lenient override --
+# no XDC in this repo sets one on aclk_a (grep -rn "set_clock_uncertainty" hw/jc/
+# hw/fk33/ shows none before this diff), so releasing to 0 restores the same default
+# aclk_a already ran under before --overconstrain-ns was applied, not a looser one.
 if {[info exists ::jcc_oc_clk]} {
   set oc_c [get_clocks $::jcc_oc_clk]
   set oc_w0 [get_property SLACK [get_timing_paths -setup -from $oc_c -to $oc_c -max_paths 1 -nworst 1]]

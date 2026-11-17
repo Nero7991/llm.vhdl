@@ -96,6 +96,11 @@ IMPL=${IMPL:-default}
 if [ "$OC" != none ]; then
   echo "$OC" | grep -qE '^[0-9]+\.[0-9]+$' \
     || { echo "JCCARD_FAIL --overconstrain-ns takes a period in ns, e.g. 2.15"; exit 2; }
+  # m4 (fix round 1): the N.N regex above accepts "0.0" and other non-positive values
+  # that still match the format; refuse those here too, before Vivado launches, rather
+  # than leaving it to build_card.tcl's $ocns <= 0 check after a wasted launch.
+  awk -v v="$OC" 'BEGIN{exit !(v+0>0)}' \
+    || { echo "JCCARD_FAIL --overconstrain-ns must be a positive period in ns, got $OC"; exit 2; }
   [ "${JC_A_CLK_SPLIT:-0}" = 1 ] \
     || { echo "JCCARD_FAIL --overconstrain-ns needs JC_A_CLK_SPLIT=1 (it constrains aclk_a)"; exit 2; }
 fi

@@ -685,6 +685,18 @@ def test_overconstrain_refuses_a_non_number_and_a_split_off_build(tmp_path):
     assert r.returncode != 0 and "needs JC_A_CLK_SPLIT=1" in r.stdout
 
 
+def test_overconstrain_refuses_non_positive_before_launching_vivado(tmp_path):
+    # m4 (fix round 1): "0.0" matches the N.N format regex but is not a usable period --
+    # refuse it at the shell layer (before any Vivado launch), same as build_card.tcl's
+    # own $ocns <= 0 check does inside Vivado after launch.
+    split = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}
+    r = _dry_env(str(tmp_path / "a"), split, flags=("--overconstrain-ns", "0.0"))
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "JCCARD_FAIL --overconstrain-ns must be a positive period" in r.stdout
+    assert "-overconstrain 0.0" not in r.stdout  # no Vivado tclargs line was built
+    assert 'awk -v v="$OC"' in _run_card_text()
+
+
 def test_build_card_applies_the_overconstraint_like_the_gate_and_releases_it():
     t = _build_card_text()
     # parsed and validated
@@ -702,6 +714,21 @@ def test_build_card_applies_the_overconstraint_like_the_gate_and_releases_it():
     assert rel < t.index('puts "JCCARD_WNS $wns"') < t.index("write_bitstream -force")
     assert rel > t.index("route_design -directive AggressiveExplore")
     assert "abs(($oc_w1 - $oc_w0) - $::jcc_oc_extra) > 0.002" in t
+    # Task 1 fix round 1 (I1): JCCARD_POST_ROUTE_WNS and JCCARD_POST_ROUTE_PHYSOPT_WNS
+    # are captured before the release above, so while an over-constraint is active they
+    # are timed at the tightened period -- get an _OC-suffixed name in that case instead
+    # of the ordinary one, so no tool reads either as a real-period result.
+    assert re.search(
+        r'if \{\[info exists ::jcc_oc_clk\]\} \{\n\s*puts "JCCARD_POST_ROUTE_WNS_OC \$post_wns"\n'
+        r'\s*\} else \{\n\s*puts "JCCARD_POST_ROUTE_WNS \$post_wns"\n\s*\}', t)
+    assert re.search(
+        r'if \{\[info exists ::jcc_oc_clk\]\} \{\n\s*puts "JCCARD_POST_ROUTE_PHYSOPT_WNS_OC \$post_physopt_wns"\n'
+        r'\s*\} else \{\n\s*puts "JCCARD_POST_ROUTE_PHYSOPT_WNS \$post_physopt_wns"\n\s*\}', t)
+    assert t.index('puts "JCCARD_POST_ROUTE_WNS_OC $post_wns"') < rel
+    assert t.index('puts "JCCARD_POST_ROUTE_PHYSOPT_WNS_OC $post_physopt_wns"') < rel
+    # I2 (fix round 1, controller-rejected the "restore true default" fix): the release
+    # comment states why -setup 0 is not a looser override than Vivado's own default.
+    assert "is Vivado's own default user clock uncertainty, not a new, more lenient" in t
     # a split-off BD refuses the option rather than ignoring it
     assert re.search(r'puts "JCCARD_A450_SPLIT off"\s*\n\s*if \{\$ocns ne "none"\} \{ error', t)
 
