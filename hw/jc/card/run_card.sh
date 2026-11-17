@@ -47,7 +47,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 
-USAGE="usage: $0 [--dry-run] [--allow-scratch-root] [--allow-llama-server] [--allow-other-part] [--clk-mhz N] [--impl default|congestion|explore] <root> [part] [allow_neg]"
+USAGE="usage: $0 [--dry-run] [--allow-scratch-root] [--allow-llama-server] [--allow-other-part] [--clk-mhz N] [--impl default|congestion|explore] [--overconstrain-ns NS] <root> [part] [allow_neg]"
 
 DRY_RUN=0
 ALLOW_SCRATCH_ROOT=0
@@ -65,6 +65,10 @@ CLK_CORE_MHZ=200
 # AltSpreadLogic_high smeared A's tiles; docs/debugging/2026-11-15_a450-card-split-timing.md):
 # it is the default there, and any other --impl is refused.
 IMPL=
+# aclk_a setup over-constraint (plan 2026-11-17-a-job-overhead Task 1): place and route
+# time aclk_a at this period (e.g. 2.15 ns, the a450 gate's run a450_hbm_7b_r5); released
+# before the checkpoint, the reports, JCCARD_WNS and the bitstream.  Split builds only.
+OC=none
 IMPL_DIRECTIVES_EXPLORE="opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore"
 while true; do
   case "${1:-}" in
@@ -74,6 +78,7 @@ while true; do
     --allow-other-part) ALLOW_OTHER_PART=1; shift ;;
     --clk-mhz) CLK_CORE_MHZ=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
     --impl) IMPL=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
+    --overconstrain-ns) OC=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
     *) break ;;
   esac
 done
@@ -88,6 +93,12 @@ if [ "${JC_A_CLK_SPLIT:-0}" = 1 ]; then
   esac
 fi
 IMPL=${IMPL:-default}
+if [ "$OC" != none ]; then
+  echo "$OC" | grep -qE '^[0-9]+\.[0-9]+$' \
+    || { echo "JCCARD_FAIL --overconstrain-ns takes a period in ns, e.g. 2.15"; exit 2; }
+  [ "${JC_A_CLK_SPLIT:-0}" = 1 ] \
+    || { echo "JCCARD_FAIL --overconstrain-ns needs JC_A_CLK_SPLIT=1 (it constrains aclk_a)"; exit 2; }
+fi
 case "$IMPL" in default|congestion|explore) ;; *) echo "JCCARD_FAIL --impl '$IMPL' must be default, congestion or explore"; exit 2 ;; esac
 case "$IMPL" in
   explore) IMPL_DIRECTIVES=$IMPL_DIRECTIVES_EXPLORE ;;
@@ -188,6 +199,7 @@ echo "JCCARD_LINK_ENV JC_LINK_REFCLK=${JC_LINK_REFCLK:-(unset)} JC_LINK_RATE=${J
 # the a450 tiled A (plan 2026-11-12 Tasks 8-9): generator inputs like the two above
 echo "JCCARD_A_ENV JC_A_TILED=${JC_A_TILED:-(unset)} JC_A_CLK_SPLIT=${JC_A_CLK_SPLIT:-(unset)}"
 echo "JCCARD_IMPL_DIRECTIVES impl=$IMPL $IMPL_DIRECTIVES"
+echo "JCCARD_OVERCONSTRAIN ns=$OC"
 # a450 Task 9b: what build_card.tcl does under the split, stated before it runs (it prints
 # JCCARD_A450_PBLOCKS after placement and JCCARD_CDC_A450 after report_cdc)
 if [ "${JC_A_CLK_SPLIT:-0}" = 1 ]; then
@@ -258,6 +270,7 @@ else
     echo "jc_a_clk_split=${JC_A_CLK_SPLIT:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
+    echo "overconstrain_ns=$OC"
   } > "$ROOT/PROVENANCE.txt"
 fi
 
@@ -342,6 +355,7 @@ if [ -n "$ALLOW_NEG" ]; then VIVADO_ARGS+=(allow_neg); fi
 VIVADO_ARGS+=(-clk_mhz "$CLK_CORE_MHZ")
 VIVADO_ARGS+=(-impl "$IMPL")
 VIVADO_ARGS+=(-nonce "$NONCE")
+VIVADO_ARGS+=(-overconstrain "$OC")
 # I3: delete (never append to) any stale log before this run's Vivado writes one.
 # The non-empty-root refusal above already makes this unreachable in the normal
 # case; this is the second, independent layer, and it is unconditional because a

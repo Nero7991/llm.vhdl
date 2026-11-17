@@ -665,6 +665,47 @@ def test_split_dry_run_prints_explore_directives_and_the_a450_plan(tmp_path):
     assert 'echo "impl_directives=$IMPL_DIRECTIVES"' in t and 'echo "impl=$IMPL"' in t
 
 
+# ---- plan 2026-11-17 Task 1: the aclk_a over-constraint on the card --------------------
+def test_overconstrain_reaches_tclargs_and_defaults_to_none(tmp_path):
+    split = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}
+    r = _dry_env(str(tmp_path / "a"), split, flags=("--overconstrain-ns", "2.15"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-impl explore -nonce \S+ -overconstrain 2\.15\b", r.stdout), r.stdout
+    assert re.search(r"^JCCARD_OVERCONSTRAIN ns=2\.15$", r.stdout, re.M), r.stdout
+    r = _dry_env(str(tmp_path / "b"), split)
+    assert r.returncode == 0 and re.search(r"-nonce \S+ -overconstrain none\b", r.stdout), r.stdout
+    assert 'echo "overconstrain_ns=$OC"' in _run_card_text()
+
+
+def test_overconstrain_refuses_a_non_number_and_a_split_off_build(tmp_path):
+    split = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}
+    r = _dry_env(str(tmp_path / "a"), split, flags=("--overconstrain-ns", "fast"))
+    assert r.returncode != 0 and "JCCARD_FAIL --overconstrain-ns takes a period" in r.stdout
+    r = _dry_env(str(tmp_path / "b"), {"JC_A_TILED": "1"}, flags=("--overconstrain-ns", "2.15"))
+    assert r.returncode != 0 and "needs JC_A_CLK_SPLIT=1" in r.stdout
+
+
+def test_build_card_applies_the_overconstraint_like_the_gate_and_releases_it():
+    t = _build_card_text()
+    # parsed and validated
+    assert re.search(r"lsearch -exact \$argv -overconstrain", t)
+    assert 'puts "JCCARD_OVERCONSTRAIN_ARG $ocns"' in t
+    # applied exactly as hw/jc/a450/build_a450.tcl applies it, on the clock a450_cdc returns
+    assert "lassign [a450_cdc " in t and "::a450_ca" in t
+    assert "set_clock_uncertainty -setup $::jcc_oc_extra -from $::a450_ca -to $::a450_ca" in t
+    g = open(os.path.join(REPO, "hw", "jc", "a450", "build_a450.tcl")).read()
+    assert "set_clock_uncertainty -setup $extra -from $ca -to $ca" in g
+    # released BEFORE the routed checkpoint, the reports, JCCARD_WNS and the bitstream,
+    # and the release is refused unless the slack moved by the amount removed
+    rel = t.index("set_clock_uncertainty -setup 0 -from $oc_c -to $oc_c")
+    assert rel < t.index("write_checkpoint -force $bd/jc_card_routed.dcp")
+    assert rel < t.index('puts "JCCARD_WNS $wns"') < t.index("write_bitstream -force")
+    assert rel > t.index("route_design -directive AggressiveExplore")
+    assert "abs(($oc_w1 - $oc_w0) - $::jcc_oc_extra) > 0.002" in t
+    # a split-off BD refuses the option rather than ignoring it
+    assert re.search(r'puts "JCCARD_A450_SPLIT off"\s*\n\s*if \{\$ocns ne "none"\} \{ error', t)
+
+
 def test_split_refuses_any_other_impl_and_split_off_keeps_default(tmp_path):
     root = str(tmp_path / "root")
     for impl in ("congestion", "default"):
