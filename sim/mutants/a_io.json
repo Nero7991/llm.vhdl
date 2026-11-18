@@ -1,0 +1,146 @@
+{
+ "tb": "tb_a_io",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/model_cfg_pkg.vhd",
+  "rtl/llama_map_pkg.vhd",
+  "rtl/region_mem.vhd",
+  "rtl/act_mem_dp.vhd",
+  "rtl/a_io.vhd",
+  "sim/tb_a_io.vhd"
+ ],
+ "stop_time": "50ms",
+ "timeout_s": 1800,
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "M1",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide drain ignores a misaligned j_off",
+   "old": "if A_DRAIN_WIDE and j_ynarrow = '0' and (j_off mod LANES) = 0 then",
+   "new": "if A_DRAIN_WIDE and j_ynarrow = '0' then",
+   "kill_re": "AIO_FAIL y "
+  },
+  {
+   "tag": "M2",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide drain's y word never advances",
+   "old": "wq := 0; if wword /= YWORDS-1 then wword := wword + 1; end if;",
+   "new": "wq := 0;",
+   "kill_re": "AIO_FAIL y "
+  },
+  {
+   "tag": "M3",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the last group's tail mask is all ones",
+   "old": "gw_be  <= tail;",
+   "new": "gw_be  <= (others => '1');",
+   "kill_re": "AIO_FAIL y "
+  },
+  {
+   "tag": "M4",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide drain writes one group further on",
+   "old": "gw_addr <= to_unsigned(gbase + g, GA_W);",
+   "new": "gw_addr <= to_unsigned(gbase + g + 1, GA_W);",
+   "kill_re": "AIO_FAIL y "
+  },
+  {
+   "tag": "M9",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the record ignores the element write port",
+   "old": "(t_el_we = '1' and t_el_wreg = r) or ",
+   "new": "",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M10",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the record ignores the group write port",
+   "old": " or (t_g_we = '1' and to_integer(t_g_wreg) = r)",
+   "new": "",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M11",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "go does not clear the record",
+   "old": "if rst = '1' or tok_go = '1' then",
+   "new": "if rst = '1' then",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M12",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the record does not compare the source region",
+   "old": " and t_src = j_src",
+   "new": "",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M13",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the record does not compare n_cols",
+   "old": " and t_cols = j_cols",
+   "new": "",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M14",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the flag is honoured blindly (no refusal)",
+   "old": "if A_X_KEEP and j_xkeep = '1' and t_ok = '1' then",
+   "new": "if A_X_KEEP and j_xkeep = '1' then",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M6",
+   "expect": "KILLED",
+   "file": "rtl/act_mem_dp.vhd",
+   "why": "a group lands one group-slot over in its word",
+   "old": "if j / GL = gq and",
+   "new": "if j / GL = (gq + 1) mod GPB and",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M7",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide copy reads region 0, not j_src",
+   "old": "gr_reg  <= to_unsigned(j_src, 8);",
+   "new": "gr_reg  <= to_unsigned(0, 8);",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M8",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "x_done one cycle early on the wide copy",
+   "old": "if fl = fl_n then",
+   "new": "if fl + 1 >= fl_n then",
+   "kill_re": "AIO_FAIL x "
+  },
+  {
+   "tag": "M8n",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "x_done one cycle early on the narrow copy",
+   "old": "fl := 0; fl_n := 0;",
+   "new": "fl := 0; fl_n := 0; x_done <= '1'; cp_end <= '1';",
+   "kill_re": "AIO_FAIL x "
+  }
+ ]
+}

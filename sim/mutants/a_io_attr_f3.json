@@ -1,0 +1,47 @@
+{
+ "tb": "tb_a_io",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/model_cfg_pkg.vhd",
+  "rtl/llama_map_pkg.vhd",
+  "rtl/region_mem.vhd",
+  "rtl/act_mem_dp.vhd",
+  "rtl/a_io.vhd",
+  "sim/tb_a_io.vhd"
+ ],
+ "stop_time": "50ms",
+ "timeout_s": 1800,
+ "generics": [
+  "-gXWIDE=false"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "M6",
+   "expect": "PASS",
+   "file": "rtl/act_mem_dp.vhd",
+   "why": "a group lands one group-slot over in its word",
+   "old": "if j / GL = gq and",
+   "new": "if j / GL = (gq + 1) mod GPB and"
+  },
+  {
+   "tag": "M7",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide copy reads region 0, not j_src",
+   "old": "gr_reg  <= to_unsigned(j_src, 8);",
+   "new": "gr_reg  <= to_unsigned(0, 8);"
+  },
+  {
+   "tag": "M8",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "x_done one cycle early on the wide copy",
+   "old": "if fl = fl_n then",
+   "new": "if fl + 1 >= fl_n then"
+  }
+ ]
+}

@@ -57,7 +57,13 @@ def run_row(cfg, row, base):
             out, rc = "TIMEOUT\n", -1
         log.write(out)
     ok = rc == 0 and re.search(r"\(report note\): PASS: %s checks=" % re.escape(cfg["tb"]), out)
-    return "PASS" if ok else "KILLED"
+    if ok:
+        return "PASS"
+    # a row may name the oracle that must do the killing: a kill by anything else (a range
+    # error, an assertion, a timeout) is reported as KILLED_ELSEWHERE, not as KILLED
+    if row.get("kill_re") and not re.search(row["kill_re"], out):
+        return "KILLED_ELSEWHERE"
+    return "KILLED"
 
 
 def main(argv):

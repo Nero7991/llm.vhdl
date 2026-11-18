@@ -1,0 +1,55 @@
+{
+ "tb": "tb_a_io",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/model_cfg_pkg.vhd",
+  "rtl/llama_map_pkg.vhd",
+  "rtl/region_mem.vhd",
+  "rtl/act_mem_dp.vhd",
+  "rtl/a_io.vhd",
+  "sim/tb_a_io.vhd"
+ ],
+ "stop_time": "50ms",
+ "timeout_s": 1800,
+ "generics": [
+  "-gWIDE=false"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "M1",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide drain ignores a misaligned j_off",
+   "old": "if A_DRAIN_WIDE and j_ynarrow = '0' and (j_off mod LANES) = 0 then",
+   "new": "if A_DRAIN_WIDE and j_ynarrow = '0' then"
+  },
+  {
+   "tag": "M2",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide drain's y word never advances",
+   "old": "wq := 0; if wword /= YWORDS-1 then wword := wword + 1; end if;",
+   "new": "wq := 0;"
+  },
+  {
+   "tag": "M3",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the last group's tail mask is all ones",
+   "old": "gw_be  <= tail;",
+   "new": "gw_be  <= (others => '1');"
+  },
+  {
+   "tag": "M4",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the wide drain writes one group further on",
+   "old": "gw_addr <= to_unsigned(gbase + g, GA_W);",
+   "new": "gw_addr <= to_unsigned(gbase + g + 1, GA_W);"
+  }
+ ]
+}
