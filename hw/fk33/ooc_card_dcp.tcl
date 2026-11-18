@@ -112,6 +112,7 @@ read_vhdl -vhdl2008 $pfRoot/rtl/fk33_seam.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/bc_port_grant.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/a_desc_adapter.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/a_job_counter.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/a_io.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/attn_emit.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/fixed_luts_pkg.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/attn_gate.vhd

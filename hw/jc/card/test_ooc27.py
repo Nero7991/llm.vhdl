@@ -363,3 +363,52 @@ def test_tcl_and_build_card_source_lists_do_not_drift():
     # re-tokenising its own variable-prefixed paths with the same regex.
     only_here = [f for f in ooc_files if f not in skip and f not in card_text]
     assert not only_here, "sources read here but not by build_card.tcl: %s" % only_here
+    # AND THE OTHER DIRECTION, for the card cell's own list: a file build_card.tcl's
+    # CARD_2008 adds that this script does not read is an OOC run that dies at
+    # synth_design with the entity unresolved (plan 2026-11-17-a-job-overhead Task 4
+    # added rtl/a_io.vhd to CARD_2008 and missed this list; review m1).
+    card_2008 = _tcl_set_words(card_text, "CARD_2008")
+    assert len(card_2008) > 40
+    not_here = [f for f in card_2008 if f not in ooc_files]
+    assert not not_here, "build_card.tcl CARD_2008 sources not read here: %s" % not_here
+
+
+def _tcl_set_words(text, name):
+    """The words of a brace-quoted Tcl list `set NAME { ... }`."""
+    m = re.search(r"^set %s \{(.*?)\}" % name, text, re.S | re.M)
+    assert m, "could not find `set %s {` in build_card.tcl" % name
+    return m.group(1).split()
+
+
+def _gen_pcieep_list(name):
+    """A module-level `NAME = [ ... ]` string list in hw/fk33/gen_pcieep.py, read as
+    text (importing the generator reads the environment and the repo)."""
+    import ast
+    text = open(os.path.join(REPO, "hw", "fk33", "gen_pcieep.py")).read()
+    m = re.search(r"^%s = (\[.*?\])\n" % name, text, re.S | re.M)
+    assert m, "could not find %s in gen_pcieep.py" % name
+    return ast.literal_eval(m.group(1))
+
+
+# hw/fk33/ooc_card_dcp.tcl reads, besides gen_pcieep's ENG_SRCS and CARD_SRCS, the
+# wrappers and tops that the block design adds by name rather than by list.
+FK33_OOC_WRAPPERS = {
+    "hw/fk33/rtl/fk33_aux.vhd", "hw/fk33/rtl/fk33_thermal.vhd",
+    "hw/fk33/rtl/fk33_engine.vhd", "rtl/fk33_seam.vhd", "rtl/fk33_llama_top.vhd",
+    "hw/fk33/rtl/fk33_bc_grant.vhd", "hw/fk33/rtl/fk33_card.vhd",
+}
+
+
+def test_fk33_ooc_card_dcp_and_gen_pcieep_source_lists_do_not_drift():
+    """hw/fk33/ooc_card_dcp.tcl is the FK33 card cell's OOC synthesis; its read_vhdl
+    lines must be exactly gen_pcieep.py's ENG_SRCS + CARD_SRCS (rtl/) plus the named
+    wrappers, in BOTH directions: a missing file is an unresolved entity at
+    synth_design, an extra one is a stale list nobody maintains."""
+    text = open(os.path.join(REPO, "hw", "fk33", "ooc_card_dcp.tcl")).read()
+    read = re.findall(r"^read_vhdl\s+(?:-vhdl2008\s+)?\$pfRoot/(\S+\.vhd)\s*$", text, re.M)
+    assert len(read) > 60
+    want = {"rtl/" + f for f in _gen_pcieep_list("ENG_SRCS") + _gen_pcieep_list("CARD_SRCS")}
+    missing = sorted(want - set(read))
+    assert not missing, "gen_pcieep sources ooc_card_dcp.tcl does not read: %s" % missing
+    extra = sorted(set(read) - want - FK33_OOC_WRAPPERS)
+    assert not extra, "ooc_card_dcp.tcl reads sources gen_pcieep does not list: %s" % extra

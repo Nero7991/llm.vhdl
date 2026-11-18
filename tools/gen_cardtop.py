@@ -410,20 +410,74 @@ D12_GA_NEW = open(os.path.join(HERE, "tools", "cardtop", "ga_desc.vhd.in")).read
 # run A on a stale x and finish with no error.  ga_desc latches it per job and folds it
 # into `uerr` beside `ad_err`, the path A's own ED_COLS_MAX refusal already reports
 # through, on the same edge.  No GHDL bench runs a job through ga_desc (spec 5.2), so
-# this is a STRUCTURAL refusal: each line below must appear in the text exactly once.
+# this is a STRUCTURAL refusal, and a POSITIONAL one: each line must appear exactly once
+# in the text AND inside the branch that gives it its timing.  Presence alone passed a
+# latch moved out of the `io_xdone` branch, where it samples x_err a cycle early or late
+# and always reads 0 (Task 4 review m3).
+#   (line, [(enclosing statement, the branch condition line), ... outermost first])
 GA_XERR_LINES = (
-    "x_err => io_xerr",                           # the port is mapped to a signal
-    "aj_xerr <= io_xerr;",                        # latched when x_done rises
-    "uerr      <= uerr or ad_err or aj_xerr;",    # and reported where A's refusal is
+    # the port is mapped to a signal, in u_io's port map
+    ("x_err => io_xerr,", [("u_io : entity work.a_io", "port map (")]),
+    # cleared when the job is issued
+    ("aj_xerr <= '0';", [(None, "if job_issue_oh(U_A) = '1' then")]),
+    # latched on the edge S_XRD sees x_done (x_err pulses with it)
+    ("aj_xerr <= io_xerr;", [("when S_XRD =>", "if io_xdone = '1' then")]),
+    # and reported at A's done, where A's own refusal (ad_err) is
+    ("uerr      <= uerr or ad_err or aj_xerr;", [("when S_RUN =>", "if ad_done = '1' then")]),
 )
 
 
+def _branch_span(lines, k):
+    """lines[k] opens `if ... then` or `port map (`; return the index one past the last
+    line of THAT branch: the matching `end if;` / `elsif` / `else` at the same depth, or
+    the `);` that closes the port map."""
+    head = lines[k].strip()
+    if head.startswith("port map"):
+        depth = 0
+        for n in range(k, len(lines)):
+            depth += lines[n].count("(") - lines[n].count(")")
+            if depth <= 0:
+                return n + 1
+        return len(lines)
+    depth = 0
+    for n in range(k + 1, len(lines)):
+        t = lines[n].split("--")[0].strip()
+        if t.startswith("if ") and t.endswith("then"):
+            depth += 1
+        elif t.startswith("end if"):
+            if depth == 0:
+                return n
+            depth -= 1
+        elif depth == 0 and (t.startswith("elsif ") or t == "else"):
+            return n
+    return len(lines)
+
+
 def check_ga_desc_xerr(ga):
-    for line in GA_XERR_LINES:
-        n = ga.count(line)
+    # comments stripped first, so a line that survives only as a comment is absent
+    lines = [l.split("--")[0] for l in ga.split("\n")]
+    for line, nest in GA_XERR_LINES:
+        hits = [k for k, l in enumerate(lines) if line in l]
+        n = sum(l.count(line) for l in lines)
         if n != 1:
             sys.exit("GA_DESC_XERR: tools/cardtop/ga_desc.vhd.in has %d of %r "
                      "(need exactly 1): a_io's x_err must reach u_err" % (n, line))
+        at = hits[0]
+        for owner, cond in nest:
+            lo, hi = 0, len(lines)
+            if owner is not None:
+                own = [k for k, l in enumerate(lines) if l.strip().startswith(owner)]
+                if len(own) != 1:
+                    sys.exit("GA_DESC_XERR: %r found %d times (need 1)" % (owner, len(own)))
+                lo = own[0]
+            opens = [k for k in range(lo, hi) if lines[k].strip() == cond]
+            if not opens:
+                sys.exit("GA_DESC_XERR: no %r after %r" % (cond, owner))
+            k = opens[0]
+            if not (k < at < _branch_span(lines, k)):
+                sys.exit("GA_DESC_XERR: %r is not inside the %r branch%s: a_io's x_err "
+                         "must be latched and reported where it is valid"
+                         % (line, cond, "" if owner is None else " of %r" % owner))
 
 
 PIN_ANCHOR = (
