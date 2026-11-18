@@ -268,6 +268,7 @@ def generate_rtl(src_text):
     # -- an anchor that is unique going in and ambiguous coming out is only
     # safe from one end.
     t = sub_once(t, D12_PORT_OLD, D12_PORT_NEW, "D1/D2 card A ports")
+    check_ga_desc_xerr(D12_GA_NEW)
     t = sub_once(t, D12_GA_OLD, D12_GA_NEW, "D1/D2 ga_desc branch")
     t = sub_once(t, D12_TIE_OLD, D12_TIE_NEW,
                  "D1/D2 weight-master tie-off")
@@ -402,6 +403,27 @@ D12_GA_OLD = "  ga_real : if not A_BEHAV generate"
 # the card's A binding (`ga_desc`), kept as VHDL text in its own file so it can be
 # edited and reviewed as VHDL; read verbatim, every byte of it is emitted
 D12_GA_NEW = open(os.path.join(HERE, "tools", "cardtop", "ga_desc.vhd.in")).read()
+
+# a_io's column refusal must reach D (plan 2026-11-17-a-job-overhead, Task 3 m2 carried
+# into Task 4).  a_io pulses x_err with x_done when j_cols > MAXCOLS and copies nothing;
+# left unconnected (`open`, or omitted: its port has a default), an oversized job would
+# run A on a stale x and finish with no error.  ga_desc latches it per job and folds it
+# into `uerr` beside `ad_err`, the path A's own ED_COLS_MAX refusal already reports
+# through, on the same edge.  No GHDL bench runs a job through ga_desc (spec 5.2), so
+# this is a STRUCTURAL refusal: each line below must appear in the text exactly once.
+GA_XERR_LINES = (
+    "x_err => io_xerr",                           # the port is mapped to a signal
+    "aj_xerr <= io_xerr;",                        # latched when x_done rises
+    "uerr      <= uerr or ad_err or aj_xerr;",    # and reported where A's refusal is
+)
+
+
+def check_ga_desc_xerr(ga):
+    for line in GA_XERR_LINES:
+        n = ga.count(line)
+        if n != 1:
+            sys.exit("GA_DESC_XERR: tools/cardtop/ga_desc.vhd.in has %d of %r "
+                     "(need exactly 1): a_io's x_err must reach u_err" % (n, line))
 
 
 PIN_ANCHOR = (

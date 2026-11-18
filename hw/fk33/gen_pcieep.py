@@ -1623,6 +1623,9 @@ GRANT_RTL   = os.path.join(HERE, "rtl", "fk33_bc_grant.vhd")
 CARD_SRCS = [
     "bc_port_grant.vhd",
     "a_desc_adapter.vhd", "a_job_counter.vhd",
+    # plan 2026-11-17-a-job-overhead (R1): ga_desc's copy-in and drain, instantiated by
+    # fk33_llama_top; ieee only, so its place in the order is free
+    "a_io.vhd",
     "attn_emit.vhd", "fixed_luts_pkg.vhd", "attn_gate.vhd",
     "attn_kv_quant.vhd", "attn_mac_array.vhd", "divider_rs.vhd",
     "attn_recip.vhd", "attn_rope.vhd", "attn_score_q12.vhd",

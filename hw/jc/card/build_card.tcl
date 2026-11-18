@@ -196,7 +196,7 @@ update_compile_order -fileset sources_1
 #    and it refuses the build if rtl/model_cfg_pkg.vhd (the 9B binding) is already
 #    in sources_1 -- so this script must never add that file.
 set CARD_2008 {
-  rtl/bc_port_grant.vhd rtl/a_desc_adapter.vhd rtl/a_job_counter.vhd rtl/attn_emit.vhd
+  rtl/bc_port_grant.vhd rtl/a_desc_adapter.vhd rtl/a_job_counter.vhd rtl/a_io.vhd rtl/attn_emit.vhd
   rtl/fixed_luts_pkg.vhd rtl/attn_gate.vhd rtl/attn_kv_quant.vhd rtl/attn_mac_array.vhd
   rtl/divider_rs.vhd rtl/attn_recip.vhd rtl/attn_rope.vhd rtl/attn_score_q12.vhd
   rtl/attn_softmax.vhd rtl/imrope_pkg.vhd rtl/attn_twiddle.vhd rtl/fixed_pkg.vhd
