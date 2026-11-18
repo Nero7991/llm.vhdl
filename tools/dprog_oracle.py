@@ -301,6 +301,65 @@ def rtl_maxrows_bfp(repo=None):
     return MAXROWS_BFP_FALLBACK
 
 
+def rtl_flag(name, repo=None):
+    """A descriptor flag constant, read from rtl/llama_map_pkg.vhd and NOT from the
+    generator, so a divergence between the two copies is a failure here."""
+    p = os.path.join(repo or os.path.dirname(HERE), "rtl", "llama_map_pkg.vhd")
+    with open(p) as fh:
+        m = re.search(r"constant\s+%s\s*:\s*natural\s*:=\s*(\d+)\s*;" % name, fh.read())
+    if not m:
+        raise OracleError("%s is not declared in %s" % (name, p))
+    return int(m.group(1))
+
+
+def check_xkeep(steps, ck):
+    """C10: FLG_X_KEEP against the program's own dataflow, from the bytes.  A flag is
+    allowed on A job j iff the previous A job of the token had the same src and n_cols
+    and no step since names src as its destination; it is refused anywhere else, and
+    any of bits 4..6 on a non-A step is refused.  An allowed job left unflagged is
+    counted, not failed.  Each refusal names the clause that refused it
+    (C10-xkeep-first, -src, -ncols, -region, -written) so a mutation row can say
+    which clause it expects to kill it.  Returns (flagged, allowed_unflagged,
+    a_jobs, narrow_x, narrow_y)."""
+    fk, fy, fx = (rtl_flag("FLG_X_KEEP"), rtl_flag("FLG_Y_NARROW"),
+                  rtl_flag("FLG_X_NARROW"))
+    last, written = None, set()
+    flagged = loose = na = nx = ny = 0
+    for d in steps:
+        if d.opcode != OP_A_JOB:
+            ck(not d.flags & (fk | fx | fy), "C10-flag-op",
+               "step %d: an A-only flag (bits 4..6) on a %s" % (d.idx, d.opname))
+        if d.opcode == OP_END_TOKEN:
+            last, written = None, set()
+        elif d.opcode == OP_A_JOB:
+            na += 1
+            nx += 1 if d.flags & fx else 0
+            ny += 1 if d.flags & fy else 0
+            if last is None:
+                why = ("first", "no earlier A job in this token")
+            elif last[0] != d.src:
+                why = ("src", "the previous A job read %s" % d.rname(last[0]))
+            elif last[1] != d.n_cols:
+                why = ("ncols", "the previous A job had n_cols %d" % last[1])
+            elif d.src >= len(RNAME):
+                why = ("region", "the source is not a region")
+            elif d.src in written:
+                why = ("written", "%s was written since" % d.rname(d.src))
+            else:
+                why = None
+            if d.flags & fk:
+                flagged += 1
+                ck(why is None, "C10-xkeep-%s" % (why[0] if why else ""),
+                   "step %d: FLG_X_KEEP on %s n_cols %d, but %s"
+                   % (d.idx, d.rname(d.src), d.n_cols, why[1] if why else ""))
+            elif why is None:
+                loose += 1
+            last, written = (d.src, d.n_cols), set()
+        if d.opcode != OP_END_TOKEN and d.dst < len(RNAME):
+            written.add(d.dst)
+    return flagged, loose, na, nx, ny
+
+
 MV4I_HDR_BYTES = 4096                        # ref/matvec_int4.c:42, spec 6.4
 MV4I_MAGIC = 0x4D563449
 
@@ -905,9 +964,42 @@ class Oracle(object):
         self.check_binding(pairs)
         self.check_layer_index(pairs)
         self.check_dataflow(pairs)
+        self.xkeep = check_xkeep(steps, self.ck)
         if adir:
             self.check_a_descriptors(pairs, adir)
         return steps, pairs
+
+
+class _Ck(object):
+    def __init__(self):
+        self.fails, self.checks = [], 0
+
+    def ck(self, cond, tag, msg):
+        self.checks += 1
+        if not cond:
+            self.fails.append((tag, msg))
+        return cond
+
+
+def xkeep_main(a):
+    try:
+        steps = decode_d_table(load_hex_words(a.d_table))
+    except OracleError as e:
+        print("ORACLE ERROR: %s" % e)
+        return 2
+    c = _Ck()
+    c.ck(bool(steps) and steps[-1].opcode == OP_END_TOKEN, "C6-end",
+         "the table does not end with END_TOKEN")
+    for d in steps:
+        c.ck(d.pad3 == 0, "C6-pad3", "step %d: word 3 pad is not 0" % d.idx)
+        c.ck(d.pad7 == 0, "C6-pad7", "step %d: word 7 is not 0" % d.idx)
+    f, loose, na, nx, ny = check_xkeep(steps, c.ck)
+    print("DPROG_XKEEP steps %d a_jobs %d flagged %d allowed_unflagged %d "
+          "narrow_x %d narrow_y %d" % (len(steps), na, f, loose, nx, ny))
+    for tag, msg in c.fails[:a.max_report]:
+        print("  FAIL %-14s %s" % (tag, msg))
+    print("DPROG_ORACLE: %s" % ("PASS" if not c.fails else "FAIL"))
+    return 0 if not c.fails else 1
 
 
 def main(argv=None):
@@ -924,11 +1016,16 @@ def main(argv=None):
                          "was emitted with --close-token")
     ap.add_argument("--token", action="store_true",
                     help="the whole token (the default)")
+    ap.add_argument("--xkeep-only", action="store_true",
+                    help="C6's static format checks and C10 only: no manifest, no "
+                         "llama.cpp sequence (any shape, any die's program)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--max-report", type=int, default=25)
     a = ap.parse_args(argv)
 
     layers = set(a.layer) if a.layer else None
+    if a.xkeep_only:
+        return xkeep_main(a)
     o = Oracle(a.manifest, verbose=a.verbose)
     print("dprog_oracle: MAXROWS_BFP=%d (read from rtl/), ROWS_IF=%d, "
           "hidden=%d ffn=%d vocab=%d" % (o.maxrows, o.rows_if, o.hidden,

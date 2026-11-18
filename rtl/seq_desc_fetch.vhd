@@ -106,7 +106,9 @@
 -- opcode: 0 A_JOB, 1 B_JOB, 2 C_JOB, 3 E_COLL, 4 VEC_NORM, 5 VEC_RESIDUAL,
 --         6 VEC_SWIGLU, 7 END_TOKEN.
 -- flags:  bit 0 route y to E (partial), bit 1 route y to sampler (raw),
---         bit 2 cb_load, bit 3 an E step follows this job (NCARDS > 1).
+--         bit 2 cb_load, bit 3 an E step follows this job (NCARDS > 1),
+--         A jobs: bit 4 x keep, bit 5 y narrow, bit 6 x narrow (llama_map_pkg;
+--         read by rtl/a_io.vhd, not checked here).
 -- A region byte of 0xFF means "no region", and is legal on `dst` only when a
 -- route flag says where the output went instead.
 --

@@ -349,6 +349,152 @@ MUTATIONS = [
 ]
 
 
+# ---- C10 (plan 2026-11-17-a-job-overhead): a FLG_X_KEEP the dataflow does not allow.
+# Run on a program generated WITH --x-keep (`--xkeep-only --dtbl FILE`); each row must FAIL
+# C10, which reads the flag constant from rtl/llama_map_pkg.vhd, not from the generator.
+def _fk():
+    return O.rtl_flag("FLG_X_KEEP")
+
+
+def _flag(p, i, bit):
+    p.setw(i, 0, p.w(i, 0) | (bit << 8))
+
+
+def _a_jobs(p):
+    return [d for d in p.steps if d.opcode == O.OP_A_JOB]
+
+
+def _set_field(p, i, word, lo, width, val):
+    m = ((1 << width) - 1) << lo
+    p.setw(i, word, (p.w(i, word) & ~m) | ((val << lo) & m))
+
+
+def _prev_a(p, k):
+    """the index into p.steps of the A job before step k in its token, or None"""
+    for i in range(k - 1, -1, -1):
+        if p.steps[i].opcode == O.OP_END_TOKEN:
+            return None
+        if p.steps[i].opcode == O.OP_A_JOB:
+            return i
+    return None
+
+
+def x01_after_norm(p):
+    """an XN consumer right after a norm, flagged, with its previous A job rewritten
+    to read R_XN at the same n_cols: only the norm's write of XN separates them"""
+    xn = O.RID["R_XN"]
+    for k, d in enumerate(p.steps):
+        if (k and d.opcode == O.OP_A_JOB and d.src == xn
+                and p.steps[k - 1].opcode == O.OP_VEC_NORM):
+            i = _prev_a(p, k)
+            if i is None:
+                continue
+            _set_field(p, p.steps[i].idx, 0, 16, 8, xn)
+            _set_field(p, p.steps[i].idx, 1, 32, 32, d.n_cols)
+            return _flag(p, d.idx, _fk())
+    raise RuntimeError("no XN consumer right after a norm with an earlier A job")
+
+
+def x02_first_of_token(p):
+    """the token's first A job: nothing was copied before it in this token"""
+    _flag(p, _a_jobs(p)[0].idx, _fk())
+
+
+def x03_other_ncols(p):
+    """a flagged job whose previous A job now has a different n_cols"""
+    aj = _a_jobs(p)
+    for k in range(1, len(aj)):
+        if aj[k].flags & _fk():
+            i = aj[k - 1].idx
+            w1 = p.w(i, 1)
+            ncols = (w1 >> 32) & 0xFFFFFFFF
+            p.setw(i, 1, (w1 & 0xFFFFFFFF) | ((ncols + 32) << 32))
+            return
+    raise RuntimeError("no flagged A job: generate the program with --x-keep")
+
+
+def x04_on_norm(p):
+    """FLG_X_KEEP on a VEC_NORM, which is not an A job"""
+    _flag(p, next(d.idx for d in p.steps if d.opcode == O.OP_VEC_NORM), _fk())
+
+
+def x05_own_dst(p):
+    """a flagged job whose previous A job now writes the region this job reads (the
+    previous job's own dst counts as a write since)"""
+    for k, d in enumerate(p.steps):
+        if d.opcode == O.OP_A_JOB and d.flags & _fk():
+            i = _prev_a(p, k)
+            if i is not None:
+                return _set_field(p, p.steps[i].idx, 0, 24, 8, d.src)
+    raise RuntimeError("no flagged A job: generate the program with --x-keep")
+
+
+def x06_other_src(p):
+    """flag an A job whose previous A job read a different region"""
+    for k, d in enumerate(p.steps):
+        if d.opcode == O.OP_A_JOB and not d.flags & _fk():
+            i = _prev_a(p, k)
+            if i is not None and p.steps[i].src != d.src:
+                return _flag(p, d.idx, _fk())
+    raise RuntimeError("no A job after an A job that read another region")
+
+
+def x07_on_end(p):
+    """FLG_X_KEEP on END_TOKEN, which is not an A job either"""
+    _flag(p, next(d.idx for d in p.steps if d.opcode == O.OP_END_TOKEN), _fk())
+
+
+# (name, row, the C10 clause that must refuse it).  A row refused only by another
+# clause is NOT a kill: it would mean the clause it targets is untested.
+XKEEP_MUTATIONS = [
+    ("x01 flag on an XN consumer after a norm", x01_after_norm,     "C10-xkeep-written"),
+    ("x02 flag on the token's first A job",     x02_first_of_token, "C10-xkeep-first"),
+    ("x03 flag with a different n_cols",        x03_other_ncols,    "C10-xkeep-ncols"),
+    ("x04 flag on a VEC_NORM",                  x04_on_norm,        "C10-flag-op"),
+    ("x05 previous A job writes the source",    x05_own_dst,        "C10-xkeep-written"),
+    ("x06 flag after another region's job",     x06_other_src,      "C10-xkeep-src"),
+    ("x07 flag on END_TOKEN",                   x07_on_end,         "C10-flag-op"),
+]
+
+
+def xkeep_main(dtbl, only=None):
+    import tempfile as _t
+    base = O.decode_d_table(O.load_hex_words(dtbl))
+    c = O._Ck()
+    f, loose, na, _, _ = O.check_xkeep(base, c.ck)
+    print("CONTROL (unmutated): flagged %d of %d A jobs, %d FAIL -> %s"
+          % (f, na, len(c.fails), "PASS" if not c.fails else "FAIL"))
+    if c.fails or f == 0:
+        print("control does not pass or carries no flag; the table below would be meaningless")
+        return 2
+    kills = surv = 0
+    for name, fn, want in XKEEP_MUTATIONS:
+        if only and only not in name:
+            continue
+        d = _t.mkdtemp(prefix="dprog_xk_")
+        try:
+            shutil.copy(dtbl, os.path.join(d, "d_table.hex"))
+            p = Prog(d)
+            before = list(p.dw)
+            fn(p)
+            if p.dw == before:
+                v, tags = "NOCHANGE", "the mutation changed no byte"
+            else:
+                p.flush()
+                c = O._Ck()
+                O.check_xkeep(O.decode_d_table(O.load_hex_words(p.dpath)), c.ck)
+                got = set(t for t, _ in c.fails)
+                v = ("KILL" if want in got else "WRONGKILL" if got else "SURVIVE")
+                tags = "want %s got %s" % (want, ",".join(sorted(got)) or "-")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        kills += v == "KILL"
+        surv += v != "KILL"
+        print("XKEEP_MUT %-48s %-8s %s" % (name, v, tags))
+    print("XKEEP_MUTANTS killed %d not_killed %d" % (kills, surv))
+    return 0 if surv == 0 else 1
+
+
 def snapshot(d):
     out = {}
     for fn in sorted(os.listdir(d)):
@@ -386,11 +532,17 @@ def run_one(src, manifest, fn):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--prog", required=True,
+    ap.add_argument("--prog", default=None,
                     help="directory holding d_table.hex and a*.hex")
+    ap.add_argument("--xkeep-only", dest="xkeep_dtbl", default=None, metavar="DTBL",
+                    help="C10's rows only, on this D table (generated with --x-keep)")
     ap.add_argument("--manifest", default=O.DEF_MANIFEST)
     ap.add_argument("--only", help="substring filter")
     a = ap.parse_args(argv)
+    if a.xkeep_dtbl:
+        return xkeep_main(a.xkeep_dtbl, a.only)
+    if not a.prog:
+        ap.error("--prog is required (or --xkeep-only DTBL)")
 
     o = O.Oracle(a.manifest)
     o.run(os.path.join(a.prog, "d_table.hex"), adir=a.prog)

@@ -149,6 +149,10 @@ OPNAME = {0: "A_JOB", 1: "B_JOB", 2: "C_JOB", 3: "E_COLL",
 U_A, U_B, U_C, U_E, U_V = 0, 1, 2, 3, 4
 
 FLG_TO_E, FLG_TO_SMP, FLG_CB, FLG_E_NEXT = 1, 2, 4, 8
+# A jobs only, rtl/llama_map_pkg.vhd (plan 2026-11-17-a-job-overhead)
+FLG_X_KEEP, FLG_Y_NARROW, FLG_X_NARROW = 16, 32, 64
+A_NARROW = {"none": 0, "x": FLG_X_NARROW, "y": FLG_Y_NARROW,
+            "xy": FLG_X_NARROW | FLG_Y_NARROW}
 
 # --------------------------------------------------------------- the regions
 R_X, R_XN, R_QKV, R_Z, R_BETA, R_ALPHA = 0, 1, 2, 3, 4, 5
@@ -654,6 +658,30 @@ def build_rel(steps):
             else:
                 rel |= bit
         steps[i].rel = rel
+
+
+def mark_x_keep(sel):
+    """FLG_X_KEEP on A job j iff the previous A job of the same token read the same
+    source region with the same n_cols, and no step from that job up to j-1 names the
+    region as its destination (a step writes only the region it names,
+    rtl/seq_region_lock.vhd header).  Then A's activation memory still holds this x.
+    rtl/a_io.vhd keeps its own record and copies anyway when it disagrees;
+    tools/dprog_oracle.py C10 re-derives the rule from the emitted bytes.  Runs on the
+    FINAL step list (after --upto, --close-token and every probe), so a truncated
+    program's flags are a prefix of the full program's.  Returns the count flagged."""
+    last, written, n = None, set(), 0
+    for st in sel:
+        if st.opcode == OP_END_TOKEN:
+            last, written = None, set()
+            continue
+        if st.opcode == OP_A_JOB:
+            if last == (st.src, st.n_cols) and st.src < NREGION and st.src not in written:
+                st.flags |= FLG_X_KEEP
+                n += 1
+            last, written = (st.src, st.n_cols), set()
+        if st.dst < NREGION:
+            written.add(st.dst)
+    return n
 
 
 # ============================================================== the encoder
@@ -1217,6 +1245,13 @@ def main(argv=None):
                          "PROBE TOOL, added 2026-09-19 to run VEC_RES with a "
                          "different second operand on the card; never for a "
                          "shipping program, which is why it prints loudly")
+    ap.add_argument("--x-keep", action="store_true",
+                    help="set FLG_X_KEEP on every A job whose x is the previous A "
+                         "job's (plan 2026-11-17-a-job-overhead F2); a card built "
+                         "without A_X_KEEP ignores it")
+    ap.add_argument("--a-narrow", choices=sorted(A_NARROW), default="none",
+                    help="force the narrow x copy (x), y drain (y) or both (xy) on "
+                         "every A job: per-fix attribution and the value fallback")
     ap.add_argument("--close-token", action="store_true",
                     help="append an END_TOKEN so a LAYER SLICE is a runnable "
                          "table.  seq_desc_fetch enforces END_TOKEN-last in "
@@ -1490,6 +1525,16 @@ def main(argv=None):
         term.rel = 0
         sel = sel + [term]
 
+    if a.x_keep:
+        nk = mark_x_keep(sel)
+        sys.stderr.write("gen_layer_program: X_KEEP %d of %d A jobs flagged\n"
+                         % (nk, sum(1 for st in sel if st.opcode == OP_A_JOB)))
+    if A_NARROW[a.a_narrow]:
+        for st in sel:
+            if st.opcode == OP_A_JOB:
+                st.flags |= A_NARROW[a.a_narrow]
+        sys.stderr.write("gen_layer_program: A_NARROW %s on every A job\n" % a.a_narrow)
+
     words = []
     for st in sel:
         words.extend(encode_header(st, stamp, nsub_w, nsub_s, a.d_cb_load,
@@ -1594,7 +1639,8 @@ def main(argv=None):
                         dst_off=st.dst_off, n_rows=st.n_rows,
                         n_cols=st.n_cols, blk=st.blk, ordinal=st.ordinal,
                         const_base=st.const_base, rel=st.rel,
-                        tensor=st.tensor, row_start=st.row_start)
+                        tensor=st.tensor, row_start=st.row_start,
+                        flags=st.flags)
                    for st in sel],
             a_jobs=[dict((k, v) for k, v in j.items() if k != "desc")
                     for j in ajobs])
