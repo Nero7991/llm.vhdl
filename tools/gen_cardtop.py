@@ -205,7 +205,13 @@ GENERIC_ADD = """    B_STATE_AXI : boolean := false;
     -- a_job_counter's N_JOBS and the arena tools/gen_layer_program.py emits.
     -- DERIVED at the 9B shape: 311 A jobs x 512 B = 159,232 B, DMA'd once per
     -- model load rather than once per token.
-    A_N_JOBS : positive := 311
+    A_N_JOBS : positive := 311;
+
+    -- F2 (plan 2026-11-17-a-job-overhead): rtl/a_io.vhd skips an x copy the program
+    -- flags (FLG_X_KEEP) when its own record of A's activation memory confirms it, and
+    -- raises err_xkeep_ref on a flag it cannot confirm (and copies anyway).  DEFAULT
+    -- FALSE: the flag is ignored and every job copies, as before.
+    A_X_KEEP : boolean := false
   );"""
 
 BANNER = """-- rtl/fk33_llama_top.vhd
@@ -269,6 +275,7 @@ def generate_rtl(src_text):
     # safe from one end.
     t = sub_once(t, D12_PORT_OLD, D12_PORT_NEW, "D1/D2 card A ports")
     check_ga_desc_xerr(D12_GA_NEW)
+    check_ga_desc_flags(D12_GA_NEW, src_text)
     t = sub_once(t, D12_GA_OLD, D12_GA_NEW, "D1/D2 ga_desc branch")
     t = sub_once(t, D12_TIE_OLD, D12_TIE_NEW,
                  "D1/D2 weight-master tie-off")
@@ -335,6 +342,9 @@ D12_PORT_NEW = """    err_e_coll    : out std_logic;   -- OP_E_COLL issued at NC
     -- rises, and held until the next S_GO, so it is stable for the whole job
     -- the way `ga_real` holds `r_xexp` for `matvec_int4`.
     a_x_exp       : out std_logic_vector(31 downto 0);
+    -- F2's sticky fault: a FLG_X_KEEP job whose skip the RTL could not confirm (it
+    -- copied, so the values are right; the PROGRAM is wrong).  Cleared by seq_rst.
+    err_xkeep_ref : out std_logic;
     a_y_we        : in  std_logic := '0';
     a_y_addr      : in  std_logic_vector(15 downto 0) := (others => '0');
     a_y_data      : in  std_logic_vector(A_ROWS_IF*64-1 downto 0) := (others => '0');
@@ -479,6 +489,62 @@ def check_ga_desc_xerr(ga):
                          "must be latched and reported where it is valid"
                          % (line, cond, "" if owner is None else " of %r" % owner))
 
+
+
+# ga_desc decodes the descriptor's flag bits (Task 5 review item 6, carried to Task 6).
+# llama_map_pkg defines each flag as a one-hot MASK (FLG_X_KEEP = 16), the program
+# generator and dprog_oracle C10 use those values, and ga_desc must read the same bit.
+# A literal index (`job_flags(4)`) passed C10 with any number in it: a drift between
+# the package and the decode was invisible to every check.  The template now derives
+# the index (`job_flags(clog2(FLG_X_KEEP))`); this refusal keeps it that way, and
+# checks the one thing clog2 cannot: that each mask IS a single bit of job_flags
+# (clog2(24) = 5 would silently read FLG_Y_NARROW's bit).  Text only, like
+# GA_DESC_XERR: no GHDL bench runs a job through ga_desc.
+#   (the signal ga_desc decodes into, the llama_map_pkg constant it must use)
+GA_FLAG_DECODE = (
+    ("aj_xkeep", "FLG_X_KEEP"),
+    ("aj_ynar", "FLG_Y_NARROW"),
+    ("aj_xnar", "FLG_X_NARROW"),
+    ("j_smp", "FLG_TO_SMP"),
+)
+MAP_PKG = os.path.join(HERE, "rtl", "llama_map_pkg.vhd")
+
+
+def check_ga_desc_flags(ga, top, pkg_text=None):
+    import re
+    if pkg_text is None:
+        pkg_text = open(MAP_PKG).read()
+    w = re.findall(r"^\s*signal job_flags\s*:\s*std_logic_vector\((\d+) downto 0\);",
+                   top, re.M)
+    if len(w) != 1:
+        sys.exit("GA_DESC_FLAGS: rtl/llama_top.vhd declares job_flags %d times "
+                 "as std_logic_vector(N downto 0) (need 1)" % len(w))
+    nbits = int(w[0]) + 1
+    lines = [l.split("--")[0] for l in ga.split("\n")]
+    # every read of job_flags in ga_desc names a package constant, never a number
+    for k, l in enumerate(lines):
+        for m in re.finditer(r"\bjob_flags\b", l):
+            if not re.match(r"\s*\(\s*clog2\s*\(\s*FLG_\w+\s*\)\s*\)", l[m.end():]):
+                sys.exit("GA_DESC_FLAGS: tools/cardtop/ga_desc.vhd.in line %d reads "
+                         "%r: derive the bit as job_flags(clog2(FLG_<name>)) from "
+                         "llama_map_pkg, never a literal" % (k + 1, l.strip()))
+    for sig, const in GA_FLAG_DECODE:
+        want = "%s <= job_flags(clog2(%s));" % (sig, const)
+        n = sum(" ".join(l.split()).count(want) for l in lines)
+        if n != 1:
+            sys.exit("GA_DESC_FLAGS: tools/cardtop/ga_desc.vhd.in has %d of %r "
+                     "(need exactly 1): %s must decode %s's bit"
+                     % (n, want, sig, const))
+        v = re.findall(r"^\s*constant %s\s*:\s*natural\s*:=\s*(\d+)\s*;" % const,
+                       pkg_text, re.M)
+        if len(v) != 1:
+            sys.exit("GA_DESC_FLAGS: rtl/llama_map_pkg.vhd defines %s %d times "
+                     "(need 1)" % (const, len(v)))
+        mask = int(v[0])
+        if mask <= 0 or mask & (mask - 1) or mask >= (1 << nbits):
+            sys.exit("GA_DESC_FLAGS: %s = %d in rtl/llama_map_pkg.vhd is not a single "
+                     "bit of job_flags(%d downto 0): clog2 would read the wrong bit"
+                     % (const, mask, nbits - 1))
 
 PIN_ANCHOR = (
     "    if fail = 0 then\n"

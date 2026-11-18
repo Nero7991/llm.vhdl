@@ -89,16 +89,20 @@ EXEMPT = {
 # (by its label in row_gen() or by the generic appearing in any row), so an
 # entry here cannot outlive its row silently: delete it in the commit that adds
 # the row.
-#   name -> (entity, row label that removes it, reason)
+#   name -> (entities, row label that removes it, reason).  `entities` is the exact
+#   set of reachable declaring entities the entry covers; one more declaring entity
+#   is UNACCOUNTED again, so a lever threaded further up needs this entry widened
+#   on purpose.  The row that ends it must bind the generic on the outermost one.
 TEMP_EXEMPT = {
     'A_X_KEEP': (
-        'a_io', 'd_aio',
+        ('a_io', 'fk33_llama_top'), 'd_aio',
         'plan 2026-11-17-a-job-overhead: a_io became reachable from the card top in '
-        'Task 4 with every lever off (A_X_KEEP => false). The true arm is first '
+        'Task 4 with every lever off (A_X_KEEP => false); Task 6 made it a card-top '
+        'generic (default false) passed through to a_io. The true arm is first '
         'synthesised by the d_aio row (fk33_llama_top with A_DRAIN_WIDE, A_X_KEEP and '
         'A_X_WIDE true), added in Task 9 Step 8; remove this entry there.'),
     'A_X_WIDE': (
-        'a_io', 'd_aio',
+        ('a_io',), 'd_aio',
         'plan 2026-11-17-a-job-overhead: same as A_X_KEEP (Task 4 builds a_io with '
         'A_X_WIDE => false; the d_aio row of Task 9 Step 8 removes this entry).'),
 }
@@ -258,7 +262,8 @@ def main():
         for nm, ent, row in stale_temp:
             print('ELABROWS FAIL: TEMP_EXEMPT %s (on %s) outlived its row: row %r or a '
                   'binding of %s now exists in sim/elab_check_run.sh. Delete the entry '
-                  'from TEMP_EXEMPT in sim/check_elab_rows.py.' % (nm, ent, row, nm))
+                  'from TEMP_EXEMPT in sim/check_elab_rows.py.'
+                  % (nm, ','.join(ent), row, nm))
         return 1
 
     findings = []
@@ -280,9 +285,9 @@ def main():
                 status = 'elab-row'
             elif nm in EXEMPT:
                 status = 'exempt'
-            elif nm in TEMP_EXEMPT and [e for e in reach] == [TEMP_EXEMPT[nm][0]]:
-                # scoped: only while the reachable declaring entity is exactly the one
-                # named, so a later entity declaring the same name is not covered
+            elif nm in TEMP_EXEMPT and sorted(reach) == sorted(TEMP_EXEMPT[nm][0]):
+                # scoped: only while the reachable declaring entities are exactly the
+                # ones named, so a later entity declaring the same name is not covered
                 status = 'temp-exempt'
             else:
                 status = 'UNACCOUNTED'

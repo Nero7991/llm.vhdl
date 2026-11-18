@@ -969,7 +969,13 @@ entity fk33_llama_top is
     -- a_job_counter's N_JOBS and the arena tools/gen_layer_program.py emits.
     -- DERIVED at the 9B shape: 311 A jobs x 512 B = 159,232 B, DMA'd once per
     -- model load rather than once per token.
-    A_N_JOBS : positive := 311
+    A_N_JOBS : positive := 311;
+
+    -- F2 (plan 2026-11-17-a-job-overhead): rtl/a_io.vhd skips an x copy the program
+    -- flags (FLG_X_KEEP) when its own record of A's activation memory confirms it, and
+    -- raises err_xkeep_ref on a flag it cannot confirm (and copies anyway).  DEFAULT
+    -- FALSE: the flag is ignored and every job copies, as before.
+    A_X_KEEP : boolean := false
   );
   port(
     clk : in std_logic;
@@ -1287,6 +1293,9 @@ entity fk33_llama_top is
     -- rises, and held until the next S_GO, so it is stable for the whole job
     -- the way `ga_real` holds `r_xexp` for `matvec_int4`.
     a_x_exp       : out std_logic_vector(31 downto 0);
+    -- F2's sticky fault: a FLG_X_KEEP job whose skip the RTL could not confirm (it
+    -- copied, so the values are right; the PROGRAM is wrong).  Cleared by seq_rst.
+    err_xkeep_ref : out std_logic;
     a_y_we        : in  std_logic := '0';
     a_y_addr      : in  std_logic_vector(15 downto 0) := (others => '0');
     a_y_data      : in  std_logic_vector(A_ROWS_IF*64-1 downto 0) := (others => '0');
@@ -5154,7 +5163,7 @@ begin
       generic map (
         NREGION => NREGION, REGMAX => REGMAX, LANES => LANES, MANT_W => MANT_W,
         GA_W => GA_W, ROWS_IF => A_ROWS_IF, MAXROWS => A_MAXROWS, MAXCOLS => REGMAX,
-        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => false, A_X_WIDE => false,
+        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => false,
         X_PIPE => 1)
       port map (
         clk => clk, rst => rst, tok_go => go,
@@ -5176,7 +5185,8 @@ begin
         xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
         xg_we => io_xg_we, xg_addr => io_xg_addr, xg_data => io_xg_data,
         xg_be => io_xg_be,
-        f_xkeep_ref => io_xref, fault_clr => '0');
+        f_xkeep_ref => io_xref, fault_clr => seq_rst);
+    err_xkeep_ref <= io_xref;
 
     ap : process(clk) is
       type st_t is (S_IDLE, S_XRD, S_GO, S_RUN, S_SDRAIN, S_DRAIN, S_DONE);
@@ -5207,10 +5217,13 @@ begin
             aj_rows <= to_integer(job_n_rows(15 downto 0));
             aj_cols <= to_integer(job_n_cols(15 downto 0));
             -- FLG_X_KEEP, FLG_Y_NARROW, FLG_X_NARROW (llama_map_pkg); inert in
-            -- a_io unless its lever is built (A_X_KEEP, A_DRAIN_WIDE, A_X_WIDE)
-            aj_xkeep <= job_flags(4);
-            aj_ynar  <= job_flags(5);
-            aj_xnar  <= job_flags(6);
+            -- a_io unless its lever is built (A_X_KEEP, A_DRAIN_WIDE, A_X_WIDE).
+            -- The bit number is DERIVED from the package's one-hot mask, never a
+            -- literal; tools/gen_cardtop.py GA_DESC_FLAGS refuses a literal index
+            -- and a mask that is not a single bit of job_flags.
+            aj_xkeep <= job_flags(clog2(FLG_X_KEEP));
+            aj_ynar  <= job_flags(clog2(FLG_Y_NARROW));
+            aj_xnar  <= job_flags(clog2(FLG_X_NARROW));
             if j_dst < NREGION then aj_dst_ok <= '1'; else aj_dst_ok <= '0'; end if;
             ep     <= job_epoch;
             rdy    <= '0';
@@ -5218,7 +5231,7 @@ begin
             aj_xerr <= '0';
             st     := S_XRD;
             if SMP_EN then
-              j_smp <= job_flags(1);          -- FLG_TO_SMP, llama_map_pkg:102
+              j_smp <= job_flags(clog2(FLG_TO_SMP));
             else
               j_smp <= '0';
             end if;
@@ -5385,6 +5398,7 @@ begin
     a_job_index   <= (others => '0');
     a_jobs_issued <= (others => '0');
     a_x_we     <= '0';
+    err_xkeep_ref <= '0';
     a_x_waddr  <= (others => '0');
     a_x_wdata  <= (others => '0');
     a_x_exp    <= (others => '0');
