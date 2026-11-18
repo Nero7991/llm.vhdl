@@ -7,7 +7,12 @@
 --          the activation memory (a landed-write count), and act_mem element c equals
 --          region src element c for every c < n_cols (read back through act_mem's own read
 --          port and region_mem's host window).  Sees a stale x whatever the flag and the
---          record did.
+--          record did.  The count is taken again after the value readback, so a write that
+--          lands after x_done is caught.  Tags: x_count (early or late writes), x_value
+--          (a stale or wrong element), x_live (no x_done), x_err (x_err wrong, or a
+--          refused copy that read or wrote).
+--   refuse j_cols > MAXCOLS: x_done with x_err, no read, no write, the record untouched.
+--   y      tags y (a wrong element), y_live (no d_done); j_rows = 0 drains nothing.
 --   y      after the drain, region dst equals the bench's own model of the whole region:
 --          rows off..off+rows-1 hold the y beats the bench wrote, every other element
 --          still holds what the bench last put there (poison prefill or a host write).
@@ -52,7 +57,7 @@ architecture sim of tb_a_io is
   signal done_sim : boolean := false;
 
   -- DUT
-  signal tok_go, x_go, d_go, x_done, d_done : std_logic := '0';
+  signal tok_go, x_go, d_go, x_done, d_done, x_err : std_logic := '0';
   signal j_src, j_dst : natural range 0 to 255 := 0;
   signal j_off, j_rows, j_cols : natural range 0 to 65535 := 0;
   signal j_xkeep, j_ynar, j_xnar : std_logic := '0';
@@ -117,7 +122,7 @@ begin
     port map(clk => clk, rst => rst, tok_go => tok_go,
              j_src => j_src, j_dst => j_dst, j_off => j_off, j_rows => j_rows,
              j_cols => j_cols, j_xkeep => j_xkeep, j_ynarrow => j_ynar, j_xnarrow => j_xnar,
-             x_go => x_go, x_done => x_done, d_go => d_go, d_done => d_done,
+             x_go => x_go, x_done => x_done, x_err => x_err, d_go => d_go, d_done => d_done,
              yw_we => yw_we, yw_word => yw_word, yw_data => yw_data,
              er_en => er_en, er_reg => er_reg, er_addr => er_addr, el_rdata => el_rdata,
              ew_en => ew_en, ew_reg => ew_reg, ew_addr => ew_addr, ew_data => ew_data,
@@ -280,15 +285,20 @@ begin
       loop
         tick; c := c + 1;
         exit when x_done = '1';
-        if c > 3 * RMAX then fail("x", "no x_done"); exit; end if;
+        if c > 3 * RMAX then fail("x_live", "no x_done"); exit; end if;
       end loop;
+      checks := checks + 1;
+      if x_err /= '0' then
+        fail("x_err", "x_err " & std_logic'image(x_err) & " on a copy of "
+             & integer'image(cols) & " cols");
+      end if;
       -- x: every write of this copy landed before x_done
       if skip then nexp := 0;
       elsif wide_c then nexp := (cols + LANES - 1) / LANES;
       else nexp := cols; end if;
       checks := checks + 1;
       if nland - n0 /= nexp then
-        fail("x", "early: " & integer'image(nland - n0) & " of " & integer'image(nexp)
+        fail("x_count", "early: " & integer'image(nland - n0) & " of " & integer'image(nexp)
              & " writes landed when x_done was seen");
       end if;
       if skip then cexp := 2;
@@ -310,13 +320,19 @@ begin
             hread(src, wd*32 + l, v);
             checks := checks + 1;
             if e /= v then
-              fail("x", "act_mem(" & integer'image(wd*32 + l) & ") = " & integer'image(e)
+              fail("x_value", "act_mem(" & integer'image(wd*32 + l) & ") = " & integer'image(e)
                    & ", region " & integer'image(src) & " holds " & integer'image(v));
               exit;
             end if;
           end if;
         end loop;
       end loop;
+      -- x again: nothing of this copy (or after it) landed once x_done was out
+      checks := checks + 1;
+      if nland - n0 /= nexp then
+        fail("x_count", "late: " & integer'image(nland - n0) & " writes landed by the end of"
+             & " the readback, " & integer'image(nexp) & " expected");
+      end if;
       if not skip then
         b_valid := true; b_src := src; b_cols := cols; b_dirty(src) := '0';
       end if;
@@ -339,7 +355,7 @@ begin
         loop
           tick; dexp := dexp + 1;
           exit when d_done = '1';
-          if dexp > 3 * RMAX then fail("y", "no d_done"); exit; end if;
+          if dexp > 3 * RMAX then fail("y_live", "no d_done"); exit; end if;
         end loop;
         tick; tick;   -- the last write lands
         for i in 0 to rows-1 loop
@@ -358,7 +374,8 @@ begin
         end loop;
         report "AIO_CYCLES case " & integer'image(cs) & " copy " & integer'image(c)
                & " drain " & integer'image(dexp) severity note;
-        if wide_d then e := (rows + LANES - 1) / LANES + 1; else e := rows; end if;
+        if rows = 0 then e := 1;
+        elsif wide_d then e := (rows + LANES - 1) / LANES + 1; else e := rows; end if;
         checks := checks + 1;
         if dexp /= e then
           fail("cycles", "drain " & integer'image(dexp) & ", want " & integer'image(e));
@@ -370,6 +387,51 @@ begin
       checks := checks + 1;
       if c /= cexp then
         fail("cycles", "copy " & integer'image(c) & ", want " & integer'image(cexp));
+      end if;
+    end procedure;
+
+    -- a copy past MAXCOLS: refused (x_done with x_err), nothing read or written, no F2
+    -- fault, the record untouched (the bench's model b_* is not changed either)
+    procedure job_refused(src, cols : natural; xk : std_logic) is
+      variable c, n0 : integer;
+      variable touched : boolean := false;
+    begin
+      cs := cs + 1;
+      fault_clr <= '1'; tick; fault_clr <= '0';
+      j_src <= src; j_cols <= cols; j_dst <= NONE; j_off <= 0; j_rows <= 0;
+      j_xkeep <= xk; j_ynar <= '0'; j_xnar <= '0';
+      tick;
+      n0 := nland;
+      x_go <= '1'; tick; x_go <= '0';
+      c := 0;
+      loop
+        tick; c := c + 1;
+        if not touched and (er_en = '1' or gr_en = '1' or xw_we = '1' or xg_we = '1') then
+          touched := true;
+          fail("x_err", "refused copy of " & integer'image(cols) & " cols read or wrote");
+        end if;
+        exit when x_done = '1';
+        if c > 64 then fail("x_live", "no x_done on a refused copy"); exit; end if;
+      end loop;
+      checks := checks + 1;
+      if x_err /= '1' then
+        fail("x_err", "x_err " & std_logic'image(x_err) & " with x_done on a copy of "
+             & integer'image(cols) & " cols");
+      end if;
+      checks := checks + 1;
+      if f_xkeep_ref /= '0' then
+        fail("fault", "f_xkeep_ref set by a refused copy");
+      end if;
+      tick; tick; tick;
+      checks := checks + 1;
+      if nland /= n0 then
+        fail("x_count", "refused copy landed " & integer'image(nland - n0) & " writes");
+      end if;
+      report "AIO_CYCLES case " & integer'image(cs) & " copy " & integer'image(c)
+             & " drain 0 (refused)" severity note;
+      checks := checks + 1;
+      if c /= 1 then
+        fail("cycles", "refused copy " & integer'image(c) & ", want 1");
       end if;
     end procedure;
 
@@ -444,6 +506,14 @@ begin
     job(R_XN, 5120, R_X,  24, 9,    '1', '0', '0');
     job(R_XN, 5120, R_U,  0,  4097, '1', '0', '0');
     job(R_XN, 5120, R_X,  3,  9,    '1', '0', '0');
+    -- ---- empty drains (fix round 1, m3): wide arm, then the narrow fallback
+    job(R_XN, 5120, R_X,  0,  0,    '1', '0', '0');
+    job(R_XN, 5120, R_X,  3,  0,    '1', '0', '0');
+    -- ---- copies past MAXCOLS are refused (fix round 1, m2).  The keep job after them
+    -- is allowed by the model only if the refusals left the record alone.
+    job_refused(R_XN, RMAX + 1, '0');
+    job_refused(R_XN, 65535,    '1');
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
 
     -- ---- random interleavings: shapes, host writes and flags right or wrong
     for n in 1 to 30 loop

@@ -24,6 +24,13 @@
 --   narrow copy  j_cols + 3              wide copy (A_X_WIDE)    ceil(j_cols/LANES) + 3 + X_PIPE
 --   skip (A_X_KEEP, confirmed) 2
 --   narrow drain j_rows                  wide drain (A_DRAIN_WIDE) ceil(j_rows/LANES) + 1
+--   refused copy 1                       empty drain (j_rows = 0)  1
+--
+-- REFUSALS.  j_cols > MAXCOLS is not copied: x_done and x_err pulse together on the edge
+-- that samples x_go, with no read, no write and the F2 record untouched.  The caller
+-- turns x_err into A's ED_COLS_MAX-style refusal (today the inline copy ran to the end and
+-- A refused the descriptor; a copy past MAXCOLS here would overrun k and the y buffer and
+-- hang).  j_rows = 0 drains nothing: d_done pulses on the edge that samples d_go.
 --
 -- THE THREE LEVERS, each behind its own generic (default false) and each with a per-job
 -- program fallback (FLG_X_NARROW, FLG_Y_NARROW; FLG_X_KEEP is the skip request itself):
@@ -66,6 +73,7 @@ entity a_io is
     j_xkeep, j_ynarrow, j_xnarrow : in std_logic;
     x_go      : in  std_logic;
     x_done    : out std_logic := '0';
+    x_err     : out std_logic := '0';    -- with x_done: j_cols > MAXCOLS, nothing copied
     d_go      : in  std_logic;
     d_done    : out std_logic := '0';
     yw_we     : in  std_logic;
@@ -194,6 +202,7 @@ begin
       xw_we  <= '0';
       xg_we  <= '0';
       x_done <= '0';
+      x_err  <= '0';
       cp_beg <= '0';
       cp_end <= '0';
       if fault_clr = '1' then
@@ -204,7 +213,11 @@ begin
       else
         if xs = XS_IDLE and x_go = '1' then
           k := 0;
-          if A_X_KEEP and j_xkeep = '1' and t_ok = '1' then
+          if j_cols > MAXCOLS then
+            -- refused before the keep rule: no copy, no record change, no F2 fault
+            x_done <= '1';
+            x_err  <= '1';
+          elsif A_X_KEEP and j_xkeep = '1' and t_ok = '1' then
             xs := XS_KEEP;
           else
             if A_X_KEEP and j_xkeep = '1' then
@@ -314,7 +327,9 @@ begin
       else
         if ds = DS_IDLE and d_go = '1' then
           r := 0; rword := 0; rlane := 0;
-          if A_DRAIN_WIDE and j_ynarrow = '0' and (j_off mod LANES) = 0 then
+          if j_rows = 0 then
+            d_done <= '1';
+          elsif A_DRAIN_WIDE and j_ynarrow = '0' and (j_off mod LANES) = 0 then
             g := 0; rg := 0; wword := 0; wq := 0; have := false;
             ng := (j_rows + LANES - 1) / LANES;
             gbase := j_off / LANES;

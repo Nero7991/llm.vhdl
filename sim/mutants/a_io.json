@@ -59,7 +59,7 @@
    "why": "the record ignores the element write port",
    "old": "(t_el_we = '1' and t_el_wreg = r) or ",
    "new": "",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M10",
@@ -68,7 +68,7 @@
    "why": "the record ignores the group write port",
    "old": " or (t_g_we = '1' and to_integer(t_g_wreg) = r)",
    "new": "",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M11",
@@ -77,7 +77,7 @@
    "why": "go does not clear the record",
    "old": "if rst = '1' or tok_go = '1' then",
    "new": "if rst = '1' then",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M12",
@@ -86,7 +86,7 @@
    "why": "the record does not compare the source region",
    "old": " and t_src = j_src",
    "new": "",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M13",
@@ -95,7 +95,7 @@
    "why": "the record does not compare n_cols",
    "old": " and t_cols = j_cols",
    "new": "",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M14",
@@ -104,7 +104,7 @@
    "why": "the flag is honoured blindly (no refusal)",
    "old": "if A_X_KEEP and j_xkeep = '1' and t_ok = '1' then",
    "new": "if A_X_KEEP and j_xkeep = '1' then",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M6",
@@ -113,7 +113,7 @@
    "why": "a group lands one group-slot over in its word",
    "old": "if j / GL = gq and",
    "new": "if j / GL = (gq + 1) mod GPB and",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M7",
@@ -122,7 +122,7 @@
    "why": "the wide copy reads region 0, not j_src",
    "old": "gr_reg  <= to_unsigned(j_src, 8);",
    "new": "gr_reg  <= to_unsigned(0, 8);",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_value "
   },
   {
    "tag": "M8",
@@ -131,7 +131,7 @@
    "why": "x_done one cycle early on the wide copy",
    "old": "if fl = fl_n then",
    "new": "if fl + 1 >= fl_n then",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_count "
   },
   {
    "tag": "M8n",
@@ -140,7 +140,43 @@
    "why": "x_done one cycle early on the narrow copy",
    "old": "fl := 0; fl_n := 0;",
    "new": "fl := 0; fl_n := 0; x_done <= '1'; cp_end <= '1';",
-   "kill_re": "AIO_FAIL x "
+   "kill_re": "AIO_FAIL x_count "
+  },
+  {
+   "tag": "M15",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "a copy past MAXCOLS is not refused",
+   "old": "if j_cols > MAXCOLS then",
+   "new": "if false then",
+   "kill_re": "AIO_FAIL x_err "
+  },
+  {
+   "tag": "M16",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "an empty drain is not finished at once",
+   "old": "if j_rows = 0 then",
+   "new": "if false then",
+   "kill_re": "AIO_FAIL y_live "
+  },
+  {
+   "tag": "M17",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "a stray element write lands after x_done",
+   "old": "cp_end <= '1';",
+   "new": "cp_end <= '1'; xw_we <= '1';",
+   "kill_re": "AIO_FAIL x_count [^\\n]*late: "
+  },
+  {
+   "tag": "M17g",
+   "expect": "KILLED",
+   "file": "rtl/a_io.vhd",
+   "why": "the last group write repeats after x_done (value-neutral: only the late count sees it)",
+   "old": "cp_end <= '1';",
+   "new": "cp_end <= '1'; xg_we <= '1';",
+   "kill_re": "AIO_FAIL x_count [^\\n]*late: "
   }
  ]
 }

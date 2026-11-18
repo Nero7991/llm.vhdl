@@ -7,7 +7,10 @@ The JSON names the bench (`tb`), its analysis closure in order (`deps`), committ
 files to link into the run directory (`vectors`), extra run arguments (`generics`), a
 `stop_time`, and `rows`. Each row patches ONE anchor (`old` must occur exactly once in
 `file`) in a scratch copy, analyzes the closure into a fresh directory and runs the bench.
-PASS = exit 0 and the line `(report note): PASS: <tb> checks=`; anything else is KILLED.
+PASS = exit 0 and the line `(report note): PASS: <tb> checks=`; anything else is KILLED,
+unless the row names the oracle that must kill it (`kill_re`, a regex searched in the run's
+output) and the output does not match: that is KILLED_ELSEWHERE (a range error, an
+assertion or a timeout did the killing), which a row expecting KILLED does not accept.
 A row whose anchor does not match once, or whose patched file does not analyze, is BADMUT.
 Row Z0 (no patch) must PASS. Prints `MUTROW <tag> <expect> <got> <why>` per row and ends
 `MUTANTS_OK <n>` when every row got what it expected, `MUTANTS_FAIL <n bad>` otherwise.
