@@ -102,6 +102,38 @@
     "tier": "stream",
     "top": "matvec_int4_desc_axi"
   },
+  "a_io_off": {
+    "clocks": {
+      "clk": "*"
+    },
+    "extra_files": [],
+    "generics": {
+      "A_DRAIN_WIDE": "false",
+      "A_X_KEEP": "false",
+      "A_X_WIDE": "false",
+      "X_PIPE": "1"
+    },
+    "levers": [],
+    "target_ns": 4.0,
+    "tier": "anchor",
+    "top": "a_io_ooc"
+  },
+  "a_io_on": {
+    "clocks": {
+      "clk": "*"
+    },
+    "extra_files": [],
+    "generics": {
+      "A_DRAIN_WIDE": "true",
+      "A_X_KEEP": "true",
+      "A_X_WIDE": "true",
+      "X_PIPE": "1"
+    },
+    "levers": [],
+    "target_ns": 4.0,
+    "tier": "anchor",
+    "top": "a_io_ooc"
+  },
   "b_gdn": {
     "clocks": {
       "clk": "*"
