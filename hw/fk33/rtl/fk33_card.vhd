@@ -15,7 +15,7 @@
 -- A BLOCK-DESIGN-LEGAL face for an entity the IP packager refuses.
 -- It changes NO logic: every port is the same signal in a type the
 -- packager accepts, converted at the boundary.
---    102 ports passed through unchanged
+--    106 ports passed through unchanged
 --     31 vector widths folded to literals   [IP_Flow 19-627]
 --      4 integer/natural ports re-typed      [IP_Flow 19-734]
 --     11 flattened port(s) un-flattened into named interfaces
@@ -175,6 +175,10 @@ entity fk33_card is
     a_x_we                   : out    std_logic;
     a_x_waddr                : out    std_logic_vector(15 downto 0);
     a_x_wdata                : out    std_logic_vector(15 downto 0);
+    a_x_gwe                  : out    std_logic;
+    a_x_gaddr                : out    std_logic_vector(15 downto 0);
+    a_x_gdata                : out    std_logic_vector(127 downto 0);
+    a_x_gbe                  : out    std_logic_vector(7 downto 0);
     a_x_exp                  : out    std_logic_vector(31 downto 0);
     err_xkeep_ref            : out    std_logic;
     a_y_we                   : in     std_logic;
@@ -395,6 +399,10 @@ begin
       a_x_we                   => a_x_we,
       a_x_waddr                => a_x_waddr,
       a_x_wdata                => a_x_wdata,
+      a_x_gwe                  => a_x_gwe,
+      a_x_gaddr                => a_x_gaddr,
+      a_x_gdata                => a_x_gdata,
+      a_x_gbe                  => a_x_gbe,
       a_x_exp                  => a_x_exp,
       err_xkeep_ref            => err_xkeep_ref,
       a_y_we                   => a_y_we,

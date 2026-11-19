@@ -888,6 +888,13 @@ entity fk33_llama_top is
     -- did; see `CHK_A_DRAIN_WIDE` for the one shape rule TRUE imposes.
     A_DRAIN_WIDE : boolean := false;
 
+    -- UNIT A's x COPY ON THE GROUP READ PORT: plan 2026-11-17-a-job-overhead, F3.
+    -- TRUE makes unit A the group READ port's third client (`rgmux`, `greq`), driven by
+    -- the card's `ga_desc` through rtl/a_io.vhd.  Nothing in this file drives `ar_*`:
+    -- `ga_real` copies x one element per cycle and ignores the generic, so llama_top's
+    -- own configurations are unchanged whatever its value.  DEFAULT FALSE.
+    A_X_WIDE : boolean := false;
+
     -- SUBSYSTEM B's LANE COUNTS.  These are the exact set `sim/tb_gdn_block.vhd`
     -- defaults to and `sim/run_gdn_block.sh` runs, which matters: the minimum
     -- legal `RECUR_SLOTS` in `gdn_recur_pipe` is SHAPE-DEPENDENT, so a smaller
@@ -975,7 +982,12 @@ entity fk33_llama_top is
     -- flags (FLG_X_KEEP) when its own record of A's activation memory confirms it, and
     -- raises err_xkeep_ref on a flag it cannot confirm (and copies anyway).  DEFAULT
     -- FALSE: the flag is ignored and every job copies, as before.
-    A_X_KEEP : boolean := false
+    A_X_KEEP : boolean := false;
+
+    -- Register stages the ENGINE puts on its x group port: fk33_engine X_PIPE, plan
+    -- 2026-11-17-a-job-overhead F3.  a_io raises x_done only after them, so this must
+    -- equal the engine's; hw/jc/card/test_gen_jc_card.py pins the two defaults equal.
+    A_X_PIPE : natural := 1
   );
   port(
     clk : in std_logic;
@@ -1283,6 +1295,14 @@ entity fk33_llama_top is
     a_x_we        : out std_logic;
     a_x_waddr     : out std_logic_vector(15 downto 0);
     a_x_wdata     : out std_logic_vector(15 downto 0);
+    -- THE x GROUP WRITE (F3, plan 2026-11-17-a-job-overhead): LANES = 8 elements of
+    -- group `a_x_gaddr` per cycle, lane l written iff a_x_gbe(l).  FIXED widths, as
+    -- every BD port here (an expression over generics is IP_Flow 19-627); 128 = LANES *
+    -- MANT_W on the card, pinned by CHK_A_X_WIDTH when A_X_WIDE.  Driven only by ga_desc.
+    a_x_gwe       : out std_logic;
+    a_x_gaddr     : out std_logic_vector(15 downto 0);
+    a_x_gdata     : out std_logic_vector(127 downto 0);
+    a_x_gbe       : out std_logic_vector(7 downto 0);
     -- THE LIVE x EXPONENT.  matvec_int4_desc_axi's `x_exp_in`, which the
     -- card's engine now reads (USE_XEXP_PORT => true) INSTEAD of the
     -- descriptor's `x_exp` word.  That word is the one per-token runtime
@@ -1621,6 +1641,11 @@ architecture rtl of fk33_llama_top is
   signal aw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal aw_data : std_logic_vector(LANES*MANT_W-1 downto 0)
                  := (others => '0');
+  -- Unit A's group-READ face, driven by the card's a_io when A_X_WIDE (F3).  Tied off
+  -- here, like `aw_*`, so every other configuration presents a constant to `rgmux`.
+  signal ar_en   : std_logic := '0';
+  signal ar_reg  : unsigned(7 downto 0) := (others => '0');
+  signal ar_addr : unsigned(GA_W-1 downto 0) := (others => '0');
   -- `seq_vec_res`'s half of the group READ port, renamed from the bare
   -- `r_en`/`r_addr` for the same reason its write face was renamed to
   -- `vw_*`: the instantiation must name the CLIENT's port, not the region
@@ -2034,9 +2059,13 @@ begin
   -- straight through.  Same selection rule as `wgmux`, and with SWG_WIDE
   -- false this process reduces to two wires -- textually what the file had.
   -- ----------------------------------------------------------------------
-  rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr) is
+  rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr,
+                  ar_en, ar_addr) is
   begin
-    if SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
+    if A_X_WIDE and act_unit = U_A then
+      r_en   <= ar_en;
+      r_addr <= ar_addr;
+    elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
       r_en   <= swr_en;
       r_addr <= swr_addr;
     else
@@ -2087,10 +2116,15 @@ begin
   -- ----------------------------------------------------------------------
   greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel : boolean;
+    variable a_sel, s_sel, ar_sel : boolean;
   begin
     if rising_edge(clk) then
       a_sel := A_DRAIN_WIDE and act_unit = U_A;
+      ar_sel := A_X_WIDE and act_unit = U_A;
+      assert not (ar_en = '1' and not ar_sel)
+        report "llama_top: unit A requested the group READ port while the mux was "
+             & "pointing elsewhere.  A's x copy reads another client's address."
+        severity failure;
       s_sel := SWG_WIDE and act_unit = U_V and act_vop = V_SWG;
       nw := 0;
       if aw_we = '1' then nw := nw + 1; end if;
@@ -2157,7 +2191,12 @@ begin
             severity failure;
         end if;
 
-        if swr_en = '1' then
+        if ar_en = '1' then
+          assert r_en = '1' and r_addr = ar_addr
+            report "llama_top: unit A was the only client requesting the group "
+                 & "READ port and the port is not carrying its address."
+            severity failure;
+        elsif swr_en = '1' then
           assert r_en = '1' and r_addr = swr_addr
             report "llama_top: the SwiGLU adapter was the only client "
                  & "requesting the group READ port and the port is not "
@@ -2324,7 +2363,10 @@ begin
   -- out of step with the size vector the way a separate constant can.
   -- ======================================================================
   -- the mask llama_top applies, preserved verbatim; see the declarations
-  cm_rega <= "0" & v_reg_a(6 downto 0);
+  -- unit A's x copy names its own source region on the group read port, F3 of
+  -- plan 2026-11-17-a-job-overhead; every other cycle it is the D-vec operand
+  cm_rega <= "0" & ar_reg(6 downto 0) when A_X_WIDE and act_unit = U_A
+             else "0" & v_reg_a(6 downto 0);
   cm_regb <= "0" & v_reg_b(6 downto 0);
   -- `wg_reg`, not `v_reg_d`: the group write port has two clients once
   -- A_DRAIN_WIDE is true, and only `wgmux` knows which one owns the
@@ -5080,15 +5122,9 @@ begin
     signal io_yword : natural range 0 to A_YWORDS-1;
     signal io_ydata : std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
     signal io_xref  : std_logic;
-    -- the group read and the activation memory's group write: a_io drives them;
-    -- unused until A_X_WIDE (Task 7 routes them to the region file and the engine)
-    signal io_gr_en : std_logic;
-    signal io_gr_reg : unsigned(7 downto 0);
-    signal io_gr_addr : unsigned(GA_W-1 downto 0);
-    signal io_xg_we : std_logic;
-    signal io_xg_addr : std_logic_vector(15 downto 0);
-    signal io_xg_data : std_logic_vector(LANES*MANT_W-1 downto 0);
-    signal io_xg_be : std_logic_vector(LANES-1 downto 0);
+    -- F3's fixed port widths are LANES * MANT_W = 128 and LANES = 8 on the card
+    constant CHK_A_X_WIDTH : natural :=
+      0 - boolean'pos(A_X_WIDE) * (abs (LANES * MANT_W - 128) + abs (LANES - 8));
 
   begin
     rstn_s <= not rst;
@@ -5163,8 +5199,8 @@ begin
       generic map (
         NREGION => NREGION, REGMAX => REGMAX, LANES => LANES, MANT_W => MANT_W,
         GA_W => GA_W, ROWS_IF => A_ROWS_IF, MAXROWS => A_MAXROWS, MAXCOLS => REGMAX,
-        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => false,
-        X_PIPE => 1)
+        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => A_X_WIDE,
+        X_PIPE => A_X_PIPE)
       port map (
         clk => clk, rst => rst, tok_go => go,
         j_src => aj_src, j_dst => aj_dst, j_off => aj_off, j_rows => aj_rows,
@@ -5177,14 +5213,14 @@ begin
         el_rdata => el_rdata,
         ew_en => uw_en(U_A), ew_reg => uw_reg(U_A), ew_addr => uw_addr(U_A),
         ew_data => uw_data(U_A),
-        gr_en => io_gr_en, gr_reg => io_gr_reg, gr_addr => io_gr_addr,
+        gr_en => ar_en, gr_reg => ar_reg, gr_addr => ar_addr,
         x_rdata => x_rdata,
         gw_we => aw_we, gw_reg => aw_reg, gw_addr => aw_addr, gw_be => aw_be,
         gw_data => aw_data,
         t_el_we => el_we, t_el_wreg => el_wreg, t_g_we => w_we, t_g_wreg => cm_regd,
         xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
-        xg_we => io_xg_we, xg_addr => io_xg_addr, xg_data => io_xg_data,
-        xg_be => io_xg_be,
+        xg_we => a_x_gwe, xg_addr => a_x_gaddr, xg_data => a_x_gdata,
+        xg_be => a_x_gbe,
         f_xkeep_ref => io_xref, fault_clr => seq_rst);
     err_xkeep_ref <= io_xref;
 
@@ -5401,6 +5437,10 @@ begin
     err_xkeep_ref <= '0';
     a_x_waddr  <= (others => '0');
     a_x_wdata  <= (others => '0');
+    a_x_gwe    <= '0';
+    a_x_gaddr  <= (others => '0');
+    a_x_gdata  <= (others => '0');
+    a_x_gbe    <= (others => '0');
     a_x_exp    <= (others => '0');
   end generate;
   ga_real : if not A_BEHAV and not A_DESC generate

@@ -97,15 +97,9 @@
     signal io_yword : natural range 0 to A_YWORDS-1;
     signal io_ydata : std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
     signal io_xref  : std_logic;
-    -- the group read and the activation memory's group write: a_io drives them;
-    -- unused until A_X_WIDE (Task 7 routes them to the region file and the engine)
-    signal io_gr_en : std_logic;
-    signal io_gr_reg : unsigned(7 downto 0);
-    signal io_gr_addr : unsigned(GA_W-1 downto 0);
-    signal io_xg_we : std_logic;
-    signal io_xg_addr : std_logic_vector(15 downto 0);
-    signal io_xg_data : std_logic_vector(LANES*MANT_W-1 downto 0);
-    signal io_xg_be : std_logic_vector(LANES-1 downto 0);
+    -- F3's fixed port widths are LANES * MANT_W = 128 and LANES = 8 on the card
+    constant CHK_A_X_WIDTH : natural :=
+      0 - boolean'pos(A_X_WIDE) * (abs (LANES * MANT_W - 128) + abs (LANES - 8));
 
   begin
     rstn_s <= not rst;
@@ -180,8 +174,8 @@
       generic map (
         NREGION => NREGION, REGMAX => REGMAX, LANES => LANES, MANT_W => MANT_W,
         GA_W => GA_W, ROWS_IF => A_ROWS_IF, MAXROWS => A_MAXROWS, MAXCOLS => REGMAX,
-        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => false,
-        X_PIPE => 1)
+        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => A_X_WIDE,
+        X_PIPE => A_X_PIPE)
       port map (
         clk => clk, rst => rst, tok_go => go,
         j_src => aj_src, j_dst => aj_dst, j_off => aj_off, j_rows => aj_rows,
@@ -194,14 +188,14 @@
         el_rdata => el_rdata,
         ew_en => uw_en(U_A), ew_reg => uw_reg(U_A), ew_addr => uw_addr(U_A),
         ew_data => uw_data(U_A),
-        gr_en => io_gr_en, gr_reg => io_gr_reg, gr_addr => io_gr_addr,
+        gr_en => ar_en, gr_reg => ar_reg, gr_addr => ar_addr,
         x_rdata => x_rdata,
         gw_we => aw_we, gw_reg => aw_reg, gw_addr => aw_addr, gw_be => aw_be,
         gw_data => aw_data,
         t_el_we => el_we, t_el_wreg => el_wreg, t_g_we => w_we, t_g_wreg => cm_regd,
         xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
-        xg_we => io_xg_we, xg_addr => io_xg_addr, xg_data => io_xg_data,
-        xg_be => io_xg_be,
+        xg_we => a_x_gwe, xg_addr => a_x_gaddr, xg_data => a_x_gdata,
+        xg_be => a_x_gbe,
         f_xkeep_ref => io_xref, fault_clr => seq_rst);
     err_xkeep_ref <= io_xref;
 
@@ -418,6 +412,10 @@
     err_xkeep_ref <= '0';
     a_x_waddr  <= (others => '0');
     a_x_wdata  <= (others => '0');
+    a_x_gwe    <= '0';
+    a_x_gaddr  <= (others => '0');
+    a_x_gdata  <= (others => '0');
+    a_x_gbe    <= (others => '0');
     a_x_exp    <= (others => '0');
   end generate;
   ga_real : if not A_BEHAV and not A_DESC generate

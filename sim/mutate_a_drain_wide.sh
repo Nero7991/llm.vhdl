@@ -196,6 +196,37 @@ A_WSUM_OLD="            h := h + to_unsigned(to_integer(unsigned(wg_reg(6 downto
 A_WSUM_NEW="            h := h + to_unsigned(to_integer(unsigned(v_reg_d(6 downto 0)))*8191"
 A_RST_OLD="              if r = 0 then rword := 0; rlane := 0; end if;"
 A_RST_NEW="              null;"
+# plan 2026-11-17-a-job-overhead mutant M5: wgmux never gives the group write port to A
+A_WGMUX_OLD="    if A_DRAIN_WIDE and act_unit = U_A then
+      w_we   <= aw_we;"
+A_WGMUX_NEW="    if false and A_DRAIN_WIDE and act_unit = U_A then
+      w_we   <= aw_we;"
+# ... and greq's group-WRITE ownership assertion, which kills M10 on its own (MEASURED
+# 2026-11-17: KILLED(ABORT) at llama_top.vhd "unit A was the only client requesting the
+# group WRITE port"); M10b removes it too, so only the value gate can see the mutation
+A_WOWN_OLD="          assert w_we = '1' and wg_reg = aw_reg and w_addr = aw_addr
+                 and w_be = aw_be and w_data = aw_data"
+A_WOWN_NEW="          assert true"
+
+# mutate_n2 <tag> <file> <old1> <new1> <old2> <new2>: two anchors, each exactly once
+mutate_n2() {
+  local tag="$1" file="$2"
+  local dir="$SCRATCH/${tag}_src"
+  rm -rf "$dir"; mkdir -p "$dir"
+  python3 - "$file" "$dir/$(basename "$file")" "$3" "$4" "$5" "$6" <<'PY'
+import sys
+src, dst, o1, n1, o2, n2 = sys.argv[1:7]
+s = open(src).read()
+for o, n in ((o1, n1), (o2, n2)):
+    if s.count(o) != 1:
+        sys.stderr.write("ANCHOR MATCHED %d TIMES, REQUIRED 1\n" % s.count(o))
+        sys.exit(2)
+    s = s.replace(o, n)
+open(dst, "w").write(s)
+PY
+  [ $? -ne 0 ] && { echo ""; return; }
+  echo "$dir"
+}
 
 trio() {   # trio <tag> <desc> <old> <new> <count>
   local tag="$1" desc="$2" old="$3" new="$4" want="$5"
@@ -260,6 +291,18 @@ echo
 echo "--- the path-independent cursor reset: shared by BOTH arms ---"
 trio M9_no_reset "the r = 0 cursor reset removed (a property the NARROW arm has too)" \
      "$A_RST_OLD" "$A_RST_NEW" 1
+
+echo
+echo "--- wgmux's A arm (plan 2026-11-17-a-job-overhead M5): the drain's writes never reach the port ---"
+trio M10_wgmux_arm "wgmux never selects A's wide write: the group port carries vw_* instead" \
+     "$A_WGMUX_OLD" "$A_WGMUX_NEW" 1
+D=$(mutate_n2 M10b rtl/llama_top.vhd "$A_WGMUX_OLD" "$A_WGMUX_NEW" "$A_WOWN_OLD" "$A_WOWN_NEW")
+if [ -n "$D" ]; then
+  row M10b "the same, with greq's WRITE ownership assertion removed: the VALUE gate alone" \
+      "$D" $G_REAL $WIDE $LAND
+else
+  echo "M10b  ANCHOR FAILED -- the wgmux mutation plus the ownership assertion"
+fi
 
 echo
 echo "done.  scratch: $SCRATCH"

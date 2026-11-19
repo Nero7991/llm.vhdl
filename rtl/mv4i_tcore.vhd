@@ -75,6 +75,12 @@ entity mv4i_tcore is
     cb_data : in std_logic_vector(7 downto 0);
     x_we : in std_logic;
     x_waddr, x_wdata : in std_logic_vector(15 downto 0);
+    -- the x GROUP write (plan 2026-11-17-a-job-overhead F3): 8 elements of group
+    -- x_gaddr, lane l iff x_gbe(l), on clk; never in the same cycle as x_we
+    x_gwe     : in  std_logic := '0';
+    x_gaddr   : in  std_logic_vector(15 downto 0) := (others => '0');
+    x_gdata   : in  std_logic_vector(127 downto 0) := (others => '0');
+    x_gbe     : in  std_logic_vector(7 downto 0) := (others => '0');
     m_arvalid : out std_logic_vector(NPORTS_W+NPORTS_S-1 downto 0);
     m_arready : in std_logic_vector(NPORTS_W+NPORTS_S-1 downto 0);
     m_araddr : out std_logic_vector((NPORTS_W+NPORTS_S)*ADDR_W-1 downto 0);
@@ -183,8 +189,9 @@ begin
              d_pulse => a_go);
 
   xmem : entity work.act_mem_dp
-    generic map(ELEMS => MAXCOLS, BLK => BLK, W => 16)
+    generic map(ELEMS => MAXCOLS, BLK => BLK, W => 16, GL => 8)
     port map(wclk => clk, we => x_we, waddr => x_waddr(XA-1 downto 0), wdata => x_wdata,
+             gwe => x_gwe, gaddr => x_gaddr, gdata => x_gdata, gbe => x_gbe,
              rclk => aclk_a, rbaddr => xr_baddr, rdata => x_rdata);
 
   fast : entity work.mv_afast

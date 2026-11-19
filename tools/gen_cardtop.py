@@ -135,7 +135,10 @@ D3_STMT_NEW = """  -- ==========================================================
   -- out of step with the size vector the way a separate constant can.
   -- ======================================================================
   -- the mask llama_top applies, preserved verbatim; see the declarations
-  cm_rega <= "0" & v_reg_a(6 downto 0);
+  -- unit A's x copy names its own source region on the group read port, F3 of
+  -- plan 2026-11-17-a-job-overhead; every other cycle it is the D-vec operand
+  cm_rega <= "0" & ar_reg(6 downto 0) when A_X_WIDE and act_unit = U_A
+             else "0" & v_reg_a(6 downto 0);
   cm_regb <= "0" & v_reg_b(6 downto 0);
   -- `wg_reg`, not `v_reg_d`: the group write port has two clients once
   -- A_DRAIN_WIDE is true, and only `wgmux` knows which one owns the
@@ -211,7 +214,12 @@ GENERIC_ADD = """    B_STATE_AXI : boolean := false;
     -- flags (FLG_X_KEEP) when its own record of A's activation memory confirms it, and
     -- raises err_xkeep_ref on a flag it cannot confirm (and copies anyway).  DEFAULT
     -- FALSE: the flag is ignored and every job copies, as before.
-    A_X_KEEP : boolean := false
+    A_X_KEEP : boolean := false;
+
+    -- Register stages the ENGINE puts on its x group port: fk33_engine X_PIPE, plan
+    -- 2026-11-17-a-job-overhead F3.  a_io raises x_done only after them, so this must
+    -- equal the engine's; hw/jc/card/test_gen_jc_card.py pins the two defaults equal.
+    A_X_PIPE : natural := 1
   );"""
 
 BANNER = """-- rtl/fk33_llama_top.vhd
@@ -332,6 +340,14 @@ D12_PORT_NEW = """    err_e_coll    : out std_logic;   -- OP_E_COLL issued at NC
     a_x_we        : out std_logic;
     a_x_waddr     : out std_logic_vector(15 downto 0);
     a_x_wdata     : out std_logic_vector(15 downto 0);
+    -- THE x GROUP WRITE (F3, plan 2026-11-17-a-job-overhead): LANES = 8 elements of
+    -- group `a_x_gaddr` per cycle, lane l written iff a_x_gbe(l).  FIXED widths, as
+    -- every BD port here (an expression over generics is IP_Flow 19-627); 128 = LANES *
+    -- MANT_W on the card, pinned by CHK_A_X_WIDTH when A_X_WIDE.  Driven only by ga_desc.
+    a_x_gwe       : out std_logic;
+    a_x_gaddr     : out std_logic_vector(15 downto 0);
+    a_x_gdata     : out std_logic_vector(127 downto 0);
+    a_x_gbe       : out std_logic_vector(7 downto 0);
     -- THE LIVE x EXPONENT.  matvec_int4_desc_axi's `x_exp_in`, which the
     -- card's engine now reads (USE_XEXP_PORT => true) INSTEAD of the
     -- descriptor's `x_exp` word.  That word is the one per-token runtime

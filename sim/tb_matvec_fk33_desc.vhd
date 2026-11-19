@@ -175,7 +175,12 @@ entity tb_matvec_fk33_desc is
     -- counter is (a450 final review I1), on clk, and must equal sum(CYCLES) exactly,
     -- answer with mclk stopped and clear on UTIL_CLR.
     TILED   : boolean := false;
-    SPLIT   : boolean := false
+    SPLIT   : boolean := false;
+    -- plan 2026-11-17-a-job-overhead F3: load x through the DUT's group port (A_X_WIDE,
+    -- 8 elements a write, the last group lane-masked, with idle gaps between groups)
+    -- instead of the element port.  Needs TILED.  The values every case checks are the
+    -- same, so a group load that lands one element wrong fails the element-exact oracle.
+    XG      : boolean := false
   );
   port(
     -- Unconnected when this entity is the simulation top, which is how
@@ -470,6 +475,10 @@ architecture sim of tb_matvec_fk33_desc is
   signal x_we    : std_logic := '0';
   signal x_waddr : std_logic_vector(15 downto 0) := (others => '0');
   signal x_wdata : std_logic_vector(15 downto 0) := (others => '0');
+  signal x_gwe   : std_logic := '0';
+  signal x_gaddr : std_logic_vector(15 downto 0) := (others => '0');
+  signal x_gdata : std_logic_vector(127 downto 0) := (others => '0');
+  signal x_gbe   : std_logic_vector(7 downto 0) := (others => '0');
 
   -- -------------------------------------------------------------- result
   signal y_we   : std_logic;
@@ -675,7 +684,7 @@ begin
                 DESC_MAXB => 16, WDOG_LIMIT => 4096,
                 USE_XEXP_PORT => XEXP_PORT,
                 DUAL_CLK => DUAL, CB_STYLE => CB_STYLE, FAST_POP => FASTP,
-                A_TILED => TILED, A_CLK_SPLIT => SPLIT,
+                A_TILED => TILED, A_CLK_SPLIT => SPLIT, A_X_WIDE => XG,
                 C_S_AXI_ADDR_WIDTH => 8)
     port map(
       s_axi_aclk => clk, s_axi_aresetn => aresetn, m_aclk => mclk,
@@ -701,6 +710,7 @@ begin
       m_rdata => m_rdata, m_rlast => m_rlast,
 
       x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+      x_gwe => x_gwe, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
       -- Driven unconditionally.  At USE_XEXP_PORT = false the design ignores
       -- it, so there is nothing to guard; at true it is the ONLY correct
       -- source, because the descriptor word is sabotaged in that case.
@@ -1536,12 +1546,33 @@ begin
 
     -- Activations go in once: act_mem_striped is a RAM and is not cleared by
     -- reset, so every case below runs against the same x vector.
-    for k in 0 to t_cols-1 loop
-      x_we    <= '1';
-      x_waddr <= std_logic_vector(to_unsigned(k, 16));
-      x_wdata <= xv(k);
-      wait until rising_edge(clk);
-    end loop;
+    if XG then
+      -- one group of 8 per write, lanes past t_cols masked, 0..2 idle cycles between
+      for g in 0 to (t_cols + 7) / 8 - 1 loop
+        x_gwe   <= '1';
+        x_gaddr <= std_logic_vector(to_unsigned(g, 16));
+        for l in 0 to 7 loop
+          if g*8 + l < t_cols then
+            x_gbe(l) <= '1';
+            x_gdata(l*16+15 downto l*16) <= xv(g*8 + l);
+          else
+            x_gbe(l) <= '0';
+            x_gdata(l*16+15 downto l*16) <= x"DEAD";
+          end if;
+        end loop;
+        wait until rising_edge(clk);
+        x_gwe <= '0';
+        for i in 1 to g mod 3 loop wait until rising_edge(clk); end loop;
+      end loop;
+      x_gwe <= '0';
+    else
+      for k in 0 to t_cols-1 loop
+        x_we    <= '1';
+        x_waddr <= std_logic_vector(to_unsigned(k, 16));
+        x_wdata <= xv(k);
+        wait until rising_edge(clk);
+      end loop;
+    end if;
     x_we <= '0';
     wait until rising_edge(clk);
 

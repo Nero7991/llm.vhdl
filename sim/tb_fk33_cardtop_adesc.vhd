@@ -82,6 +82,13 @@ architecture tb of tb_fk33_cardtop_adesc is
   -- OUTPUT of ga_desc and of gnd_a, so the driven-ness rule applies to it
   -- exactly as to the a_* set above.
   signal a_x_exp    : std_logic_vector(31 downto 0);
+  -- plan 2026-11-17-a-job-overhead: the x group port (F3) and F2's fault, with both
+  -- levers BUILT (A_X_WIDE, A_X_KEEP true), so a_io's arms drive them, not a tie-off
+  signal a_x_gwe    : std_logic;
+  signal a_x_gaddr  : std_logic_vector(15 downto 0);
+  signal a_x_gdata  : std_logic_vector(127 downto 0);
+  signal a_x_gbe    : std_logic_vector(7 downto 0);
+  signal err_xkeep_ref : std_logic;
 
   -- `driven` is the whole test.  'U' is the undriven case; 'X' would be a
   -- multiple-driver conflict, which is a different defect and equally fatal,
@@ -106,7 +113,9 @@ begin
   dut : entity work.fk33_llama_top
     generic map(
       A_BEHAV => A_BEHAV_G,
-      A_DESC  => A_DESC_G)
+      A_DESC  => A_DESC_G,
+      A_X_KEEP => true,
+      A_X_WIDE => true)
     port map(
       clk => clk, rst => rst,
       -- THE 18 DEFAULTLESS INPUTS, associated with literals rather than with
@@ -125,7 +134,9 @@ begin
       m_arsize => m_arsize, m_arburst => m_arburst, m_rready => m_rready,
       a_awaddr => a_awaddr, a_awvalid => a_awvalid,
       a_wdata => a_wdata, a_wstrb => a_wstrb, a_wvalid => a_wvalid,
-      a_bready => a_bready, a_x_we => a_x_we, a_x_exp => a_x_exp);
+      a_bready => a_bready, a_x_we => a_x_we, a_x_exp => a_x_exp,
+      a_x_gwe => a_x_gwe, a_x_gaddr => a_x_gaddr, a_x_gdata => a_x_gdata,
+      a_x_gbe => a_x_gbe, err_xkeep_ref => err_xkeep_ref);
 
   drv : process
     -- COUNTED IN VARIABLES, never in signals: consecutive checks inside one
@@ -169,6 +180,11 @@ begin
     chk(driven(a_wdata),   "a_wdata has no driver with A_DESC true");
     chk(driven(a_wstrb),   "a_wstrb has no driver with A_DESC true");
     chk(driven(a_x_exp),   "a_x_exp has no driver with A_DESC true");
+    chk(driven(a_x_gwe),   "a_x_gwe has no driver with A_DESC true");
+    chk(driven(a_x_gaddr), "a_x_gaddr has no driver with A_DESC true");
+    chk(driven(a_x_gdata), "a_x_gdata has no driver with A_DESC true");
+    chk(driven(a_x_gbe),   "a_x_gbe has no driver with A_DESC true");
+    chk(driven(err_xkeep_ref), "err_xkeep_ref has no driver with A_DESC true");
 
     report "TB_FK33_CARDTOP_ADESC checks=" & integer'image(checks)
          & " bad=" & integer'image(bad) severity note;
