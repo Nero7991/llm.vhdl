@@ -2158,6 +2158,11 @@ begin
         report "llama_top: seq_vec_res requested the group READ port while "
              & "the mux was pointing at the SwiGLU adapter."
         severity failure;
+      assert not (vrd_en = '1' and ar_sel)
+        report "llama_top: seq_vec_res requested the group READ port while "
+             & "the mux was pointing at unit A's x copy (A_X_WIDE).  It will "
+             & "consume whatever A's address returned."
+        severity failure;
 
       -- (c).  Gated on `rst` because a client's outputs are 'U' before its
       -- own reset releases them, and `w_we = '0'` is FALSE on 'U'; the

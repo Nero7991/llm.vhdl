@@ -2084,6 +2084,17 @@ printf 'srvstories\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 printf 'c4stale\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 
 # ---------------------------------------------------------------------------
+# engxg -- THE GENERATED ENGINE CELL'S x GROUP PATH, BY VALUE.
+# ---------------------------------------------------------------------------
+# Plan 2026-11-17-a-job-overhead F3 (Task 7 fix round 2): hw/fk33/rtl/fk33_engine.vhd's
+# X_PIPE register stages and its `eng` map of x_g* were reached by no value bench (the
+# planner above does not scan hw/fk33/rtl).  sim/engxg/run_engxg.sh analyses the real
+# engine against a probe matvec_int4_desc_axi cut from the real entity and checks every
+# cycle at X_PIPE 1 and 2 (about 10 s).  Teeth: a stage-skewed field or a missing stage
+# fails it within two cycles.
+printf 'engxg\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
+
+# ---------------------------------------------------------------------------
 # elabrows -- a BOOLEAN GENERIC ARM THAT NO SYNTHESISER HAS EVER BEEN GIVEN.
 # ---------------------------------------------------------------------------
 # MEASURED 2026-09-20 by TRACK HDRCOST: `SCORE_HDR_TREE=1` had passed a
@@ -2967,6 +2978,7 @@ declare -A SELFCHECK_CMD=(
   [bdports]="python3 $REPO/sim/check_bd_ports.py"
   [srvstories]="make -s -C $REPO/server test-stories"
   [c4stale]="python3 $REPO/hw/fk33/gen_compose4_top.py --check"
+  [engxg]="bash $REPO/sim/engxg/run_engxg.sh"
   [elabrows]="python3 $REPO/sim/check_elab_rows.py"
   [gdnstale]="python3 $REPO/sim/ooc_gdnadapt_extract.py --check $REPO/rtl/llama_top.vhd"
   [shapechk]="python3 $REPO/sim/check_model_shape.py"
@@ -3107,7 +3119,7 @@ run_one() {   # run_one <suite:name> <top-entity> <vectors-csv> <files...>
   case "${key#*:}" in
     seamgate_*) run_seam "$key"; return ;;
     graygate)   run_graygate "$key"; return ;;
-    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
+    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|engxg|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
   esac
   [ "$vecs" = "-" ] && vecs=""
   local tb="${key#*:}" suite="${key%%:*}"
