@@ -1336,6 +1336,15 @@ def load_pcieep(mhz):
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+    # FK33_A_LEVERS is not one of gen_pcieep's STAMP_ENV_NAMES (its own output does not
+    # depend on it: the x group nets are wired either way), but gen_pcieep's
+    # _refuse_card_levers_mismatch() (review M5, plan 2026-11-17-a-job-overhead) reads it
+    # from the environment, at import time below, to tell a JC import apart from a plain
+    # FK33 build.  Set it here, consistent with a_levers(), before that import runs.
+    if a_levers():
+        os.environ["FK33_A_LEVERS"] = "1"
+    else:
+        os.environ.pop("FK33_A_LEVERS", None)
     saved = sys.argv
     sys.argv = [os.path.join(REPO, "hw", "fk33", "gen_pcieep.py")]
     sys.path.insert(0, os.path.join(REPO, "hw", "fk33"))

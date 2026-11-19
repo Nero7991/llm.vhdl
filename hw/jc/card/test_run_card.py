@@ -748,6 +748,27 @@ def test_levers_reach_gen_fk33_card_and_need_tiled(tmp_path):
     assert 'echo "jc_a_levers=${JC_A_LEVERS:-(unset)}"' in _run_card_text()
 
 
+def test_both_generator_commands_unset_the_callers_fk33_a_levers(tmp_path):
+    """review M3: both GEN_FK33_CARD_CMD and GEN_JC_CARD_CMD must carry `-u FK33_A_LEVERS`
+    unconditionally (levers off here), or a stray FK33_A_LEVERS in the caller's own
+    environment leaks into the generator instead of being pinned by this script."""
+    r = _dry_env(str(tmp_path / "d"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_A_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    assert re.search(r"-u FK33_A_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout), r.stdout
+
+
+def test_bad_levers_value_refused_before_any_generator_command_is_built(tmp_path):
+    """review M3: JC_A_LEVERS=2 must be refused by the early 0|1 case check, before the
+    script ever reaches GEN_FK33_CARD_CMD / GEN_JC_CARD_CMD, not caught later (or not at
+    all) by gen_jc_card.py's own _flag check."""
+    r = _dry_env(str(tmp_path / "e"), {"JC_A_LEVERS": "2"})
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "JC_A_LEVERS=2 is 0 or 1" in (r.stdout + r.stderr), r.stdout + r.stderr
+    assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    assert "gen_jc_card.py" not in r.stdout, r.stdout
+
+
 def test_card_sources_carry_a_io_in_both_lists():
     """rtl/a_io.vhd is instantiated by fk33_llama_top (Task 4): the JC build's CARD_2008
     list and gen_pcieep's CARD_SRCS must both carry it (they are kept in step by hand)."""

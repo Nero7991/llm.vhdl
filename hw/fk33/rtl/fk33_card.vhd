@@ -247,7 +247,7 @@ begin
       NORM_REAL                => true,
       SWG_REAL                 => true,
       NORM_HBM                 => true,
-      C_QKN_IMAGE              => "/home/orencollaco/GitHub/llama.vhdl-ajob/hw/fk33/gen/qkn_9b.hex",
+      C_QKN_IMAGE              => "/home/orencollaco/GitHub/llama.vhdl/hw/fk33/gen/qkn_9b.hex",
       SMP_EN                   => true,
       C_N_ROT                  => 64,
       C_KV_BLOCK               => 32,

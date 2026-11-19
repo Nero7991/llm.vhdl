@@ -1247,6 +1247,43 @@ def _refuse_card_model_mismatch():
           % (MODEL_NAME, MODEL_PKG.default, card_model, MODEL_REGMAX,
              MODEL_HADDR_W, os.path.relpath(MODEL_PKG_OUT, REPO)))
 
+
+def _refuse_card_levers_mismatch(env=None):
+    """review M5 (plan 2026-11-17-a-job-overhead): this module, whether run standalone
+    for the plain FK33 card or imported as a library by hw/jc/card/gen_jc_card.py
+    (load_pcieep), never itself sets the engine's CONFIG.A_X_WIDE -- only gen_jc_card.py's
+    own render_tcl does, and only after telling THIS import FK33_A_LEVERS=1 first.  So a
+    card wrapper whose GENSTAMP says FK33_A_LEVERS=1, combined with an import that was not
+    told the same, means unit A's x group port on the card has no reader: the BD builds
+    (A_X_WIDE stays at its false default) and the write is silently lost.  The plain FK33
+    card never sets FK33_A_LEVERS at all, so this is also the direct refusal the plain
+    (non-JC) path needed: a levers-stamped card under a plain build has nothing on the
+    other end of the environment to agree with it.
+
+    Takes `env` rather than reading os.environ directly (card_lever_refusal's own
+    reason): FK33_A_LEVERS is deliberately NOT one of STAMP_ENV_NAMES, since this
+    file's own output does not depend on its value, so genstamp_teeth's source scan
+    (which matches literal `os.environ.get("FK33_` text) must not see it as a silent
+    stamped-output input -- it gates a REFUSAL, not a byte of the generated Tcl."""
+    env = os.environ if env is None else env
+    path = os.path.join(HERE, "rtl", "fk33_card.vhd")
+    try:
+        rows = genstamp.read_inputs(path)
+    except (OSError, ValueError) as e:
+        sys.exit("ABORT: cannot read the GENSTAMP of %s: %s" % (path, e))
+    card_levers = genstamp.value(rows, "env", "FK33_A_LEVERS", default=None)
+    env_levers = env.get("FK33_A_LEVERS") or None
+    if (card_levers == "1") != (env_levers == "1"):
+        sys.exit("ABORT: hw/fk33/rtl/fk33_card.vhd's GENSTAMP has FK33_A_LEVERS=%s, but "
+                 "this import's environment has FK33_A_LEVERS=%s.  CONFIG.A_X_WIDE is set "
+                 "only by hw/jc/card/gen_jc_card.py (JC_A_LEVERS=1), which also sets "
+                 "FK33_A_LEVERS=1 here before importing; a plain FK33 build never sets "
+                 "either.  Regenerate the card with the SAME FK33_A_LEVERS as this "
+                 "environment:  FK33_A_LEVERS=%s python3 hw/fk33/gen_fk33_card.py"
+                 % (card_levers or "(unset)", env_levers or "(unset)",
+                    env_levers or "(unset)"))
+    print("FK33_A_LEVERS %s (card stamp agrees)" % (card_levers or "(unset)"))
+
 # Listed explicitly, in dependency order, and NOT globbed.  A glob would pull
 # in whichever half-edited file another track has open; sim/ooc_fk33_a.tcl
 # makes the same choice for the same reason, and this list is that script's
@@ -2152,6 +2189,17 @@ def _card_aseam_lines():
           % " ".join("/%s/%s" % (ENG_CELL, ep) for _, ep in CARD_SEAM_XG))
     elif ENG_ON:
         a("# ---- the A seam, card <-> eng --------------------------------------------")
+        a("# The x group pins (F3, plan 2026-11-17-a-job-overhead) are checked against")
+        a("# the live inferred cells here, the FK33_SEAMWIRE pattern, because this is the")
+        a("# only place they are wired straight (one clock domain, no fk33_eng_cdc).")
+        a("foreach fk33_xgp {%s} {"
+          % " ".join(["%s/%s" % (CARD_CELL, cp) for cp, _ in CARD_SEAM_XG]
+                     + ["%s/%s" % (ENG_CELL, ep) for _, ep in CARD_SEAM_XG]))
+        a("    if {![llength [get_bd_pins -quiet $fk33_xgp]]} {")
+        a("        error \"FK33_XGWIRE FAIL: pin $fk33_xgp does not exist on the inferred cell; the x group write would be left with no driver, i.e. ZERO.\"")
+        a("    }")
+        a("}")
+        a("puts \"FK33_XGWIRE %d x group pins exist on both cells\"" % (2 * len(CARD_SEAM_XG)))
         for cp, ep in CARD_SEAM_TO_ENG + CARD_SEAM_FROM_ENG + CARD_SEAM_XG:
             a("connect_bd_net [get_bd_pins %s/%s] [get_bd_pins %s/%s]"
               % (CARD_CELL, cp, ENG_CELL, ep))
@@ -2506,6 +2554,7 @@ else:
     # port of the wrapper that will be inferred.  Refuse at generation time;
     # see check_card_pins for what the alternative silently builds.
     _refuse_card_model_mismatch()
+    _refuse_card_levers_mismatch()
     _refuse_missing_card_pins()
     _refuse_open_card_closure()
     if ENG_SPLIT:
@@ -4863,6 +4912,46 @@ def model_teeth():
           "compiles rtl/model_cfg_pkg.vhd")
 
 
+def levers_teeth():
+    """_refuse_card_levers_mismatch (review M5, plan 2026-11-17-a-job-overhead): a real
+    subprocess refusal, and the control that leaving FK33_A_LEVERS unset on both sides
+    still passes.
+
+    THE OTHER DIRECTION (card stamped FK33_A_LEVERS=1, this import's environment unset)
+    is not run here, the same reason model_teeth's positive 27B arm is not: it needs a
+    card wrapper this selftest does not rewrite.  It was exercised directly in Task 8's
+    fix round (FK33_A_LEVERS=1 python3 hw/fk33/gen_fk33_card.py, then the plain
+    gen_pcieep.py over it with FK33_A_LEVERS unset)."""
+    import subprocess
+    import tempfile
+    me = os.path.abspath(__file__)
+
+    def _run(env, tmp):
+        e = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
+        e.pop("FK33_A_LEVERS", None)
+        e.update(env)
+        return subprocess.run([sys.executable, me, "--emit-to", tmp], env=e,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    base = {"FK33_CARD": "1", "FK33_CB_STYLE": "distributed", "FK33_ENG_CORE_MHZ": "75"}
+    tmp = tempfile.mkdtemp(prefix="leversteeth_")
+    r = _run(dict(base, FK33_A_LEVERS="1"), tmp)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode == 0 or "FK33_A_LEVERS=1" not in out:
+        sys.exit("SELFTEST FAIL: FK33_A_LEVERS=1 over a card wrapper stamped unset was "
+                 "not refused (rc=%d):\n%s" % (r.returncode, out[-800:]))
+    print("LEVERSTEETH refused FK33_A_LEVERS=1 over an unset card stamp")
+    r = _run(dict(base), tmp)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0:
+        sys.exit("SELFTEST FAIL: the default FK33_A_LEVERS control run was refused "
+                 "(rc=%d):\n%s" % (r.returncode, out[-800:]))
+    if "FK33_A_LEVERS (unset) (card stamp agrees)" not in out:
+        sys.exit("SELFTEST FAIL: the default control did not print the FK33_A_LEVERS "
+                 "agreement sentinel:\n%s" % out[-800:])
+    print("LEVERSTEETH control: FK33_A_LEVERS unset on both sides passes")
+
+
 def genstamp_teeth():
     """Two properties, each with its mutant built from the THING.
 
@@ -5181,6 +5270,7 @@ def selftest():
     genstamp_teeth()
     card_lever_teeth()
     model_teeth()
+    levers_teeth()
 
     print("SELFTEST PASS")
 
