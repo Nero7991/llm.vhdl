@@ -102,9 +102,15 @@ TEMP_EXEMPT = {
         'synthesised by the d_aio row (fk33_llama_top with A_DRAIN_WIDE, A_X_KEEP and '
         'A_X_WIDE true), added in Task 9 Step 8; remove this entry there.'),
     'A_X_WIDE': (
-        ('a_io',), 'd_aio',
+        ('a_io', 'fk33_engine', 'fk33_llama_top', 'matvec_int4_desc_axi'),
+        'd_aio',
         'plan 2026-11-17-a-job-overhead: same as A_X_KEEP (Task 4 builds a_io with '
-        'A_X_WIDE => false; the d_aio row of Task 9 Step 8 removes this entry).'),
+        'A_X_WIDE => false). Task 7 (F3) declares it on llama_top / fk33_llama_top (the '
+        'group read client), matvec_int4_desc_axi (tiled only, XW_NEEDS) and fk33_engine '
+        '(forwarded). llama_top also declares it but is not listed: nothing under rtl/ or '
+        'hw/fk33/rtl instantiates llama_top, so it is not in the reachable set this entry '
+        'must equal. Task 9 Step 8 synthesises the true arm in rows a_xw '
+        '(matvec_int4_desc_axi) and d_aio (fk33_llama_top, a_io); remove this entry there.'),
 }
 
 # Arms whose non-default value IS bound by a `sim/ooc_*.tcl` or `*_run.sh`

@@ -210,9 +210,10 @@ A_WOWN_NEW="          assert true"
 
 # mutate_n2 <tag> <file> <old1> <new1> <old2> <new2>: two anchors, each exactly once
 mutate_n2() {
-  local tag="$1" file="$2"
-  local dir="$SCRATCH/${tag}_src"
-  rm -rf "$dir"; mkdir -p "$dir"
+  local tag="$1" file="$2" dir
+  # a FRESH directory per call (mktemp), so nothing is ever removed here: no shell
+  # variable reaches rm (CLAUDE.md), and no stale mutant can be picked up
+  dir=$(mktemp -d "$SCRATCH/${tag}_src.XXXXXX") || { echo ""; return; }
   python3 - "$file" "$dir/$(basename "$file")" "$3" "$4" "$5" "$6" <<'PY'
 import sys
 src, dst, o1, n1, o2, n2 = sys.argv[1:7]
