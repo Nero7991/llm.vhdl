@@ -860,6 +860,15 @@ connect_bd_net [get_bd_pins core_reset/peripheral_reset]   [get_bd_pins card/rst
 connect_bd_net [get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins bcgrant/rstn]
 
 # ---- the A seam, card <-> eng --------------------------------------------
+# The x group pins (F3, plan 2026-11-17-a-job-overhead) are checked against
+# the live inferred cells here, the FK33_SEAMWIRE pattern, because this is the
+# only place they are wired straight (one clock domain, no fk33_eng_cdc).
+foreach fk33_xgp {card/a_x_gwe card/a_x_gaddr card/a_x_gdata card/a_x_gbe eng/d_x_gwe eng/d_x_gaddr eng/d_x_gdata eng/d_x_gbe} {
+    if {![llength [get_bd_pins -quiet $fk33_xgp]]} {
+        error "FK33_XGWIRE FAIL: pin $fk33_xgp does not exist on the inferred cell; the x group write would be left with no driver, i.e. ZERO."
+    }
+}
+puts "FK33_XGWIRE 8 x group pins exist on both cells"
 connect_bd_net [get_bd_pins card/a_job_index] [get_bd_pins eng/job_index]
 connect_bd_net [get_bd_pins card/a_x_we] [get_bd_pins eng/d_x_we]
 connect_bd_net [get_bd_pins card/a_x_waddr] [get_bd_pins eng/d_x_waddr]
