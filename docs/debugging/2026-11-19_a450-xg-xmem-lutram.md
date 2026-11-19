@@ -108,6 +108,15 @@ Teeth: Task 7's gbe-ignore mutant rebuilt in the new code (`lwe(j) := gbe(j mod 
 `SEQUENCE job 0: 100 of 100 elements differ from ref/matvec_int4.c` (KILLED, the same message
 as Task 7; run stopped after job 0).
 
+Full gate at `--jobs 1` on caa31425 (scratch `.../amdp_gate/full`), MEASURED: `OVERALL PASS 204
+FAIL 2 NOVERDICT 0 TIMEOUT 0 BUILD-ERROR 0 NOCHECK 4 SKIPPED 6`. The two reds:
+- `sim:pcieep`: STALE build_fk33_pcieep.tcl, every differing line a path
+  (`/home/orencollaco/GitHub/llama.vhdl` vs this worktree). Worktree path, not this change.
+- `sim:ratestale`: `fresh 110 stale 30 unrated 52`. At 02ddcc4d (a `git archive` of it,
+  same command) it is `fresh 112 stale 28 unrated 52`. The two new stale rows are
+  `vu35p_jc_2l85 a_io_off` and `a_io_on`: a_io_ooc instantiates act_mem_dp, so this change
+  invalidates T1's a_io rating. It needs a re-rate (Vivado, not done here).
+
 Open: the write-side mux (2:1 address and data, lane decode) is not timed here (OOC ports
 unconstrained, and only a routed WNS is a result). It is the logic the LUTRAM version already
 had in front of its write port, which met clk_core in a450_xg_r1 (WNS_CORE 0.914), but the
