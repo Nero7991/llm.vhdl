@@ -139,7 +139,9 @@ def stamp_inputs(env=None):
     link_rate(env)
     link_refclk(env)
     a_split(env)
-    return [("env", CLK_CORE_ENV, env.get(CLK_CORE_ENV) or None),
+    a_levers(env)
+    return [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
+            ("env", CLK_CORE_ENV, env.get(CLK_CORE_ENV) or None),
             ("env", LINK_RATE_ENV, env.get(LINK_RATE_ENV) or None),
             ("env", LINK_REFCLK_ENV, env.get(LINK_REFCLK_ENV) or None),
             ("env", A_TILED_ENV, env.get(A_TILED_ENV) or None),
@@ -158,6 +160,7 @@ def stamp_block(comment, env=None):
 # (docs/superpowers/plans/2026-09-23-27b-two-card.md Task 4, and the GENSTAMP of
 # /mnt/storage/fk33_builds/wt27/hw/fk33/rtl/fk33_card.vhd).  None = unset.
 JC_CARD_ENV = {
+    "FK33_A_LEVERS": None,            # "1" under JC_A_LEVERS=1: see jc_card_env()
     "FK33_A_ROWS_IF": None,
     "FK33_C_KV_BLOCK": "16",
     "FK33_C_MAXPOS": "16384",
@@ -185,7 +188,7 @@ def pcieep_env(mhz):
 
 def _refuse_conflicting_env(mhz, env=None):
     env = os.environ if env is None else env
-    want = dict(JC_CARD_ENV)
+    want = jc_card_env(env)
     want.update(pcieep_env(mhz))
     bad = []
     for k, v in sorted(want.items()):
@@ -375,6 +378,30 @@ def a_split(env=None):
         sys.exit("ABORT: %s=1 needs %s=1: only the tiled A has an aclk_a domain"
                  % (A_SPLIT_ENV, A_TILED_ENV))
     return split
+
+
+A_LEVERS_ENV = "JC_A_LEVERS"
+
+
+def a_levers(env=None):
+    """JC_A_LEVERS=1 (plan 2026-11-17-a-job-overhead): unit A's F1-F3 built into the card
+    top (FK33_A_LEVERS=1 for gen_fk33_card.py) and the engine's x group port read
+    (CONFIG.A_X_WIDE).  Needs JC_A_TILED=1: the group port exists in the tiled A only."""
+    env = os.environ if env is None else env
+    lv = _flag(env, A_LEVERS_ENV)
+    if lv and not a_tiled(env):
+        sys.exit("ABORT: %s=1 needs %s=1: F3's x group port exists in the tiled A only"
+                 % (A_LEVERS_ENV, A_TILED_ENV))
+    return lv
+
+
+def jc_card_env(env=None):
+    """gen_fk33_card.py's environment for this card: JC_CARD_ENV, with FK33_A_LEVERS=1
+    when JC_A_LEVERS=1."""
+    want = dict(JC_CARD_ENV)
+    if a_levers(env):
+        want["FK33_A_LEVERS"] = "1"
+    return want
 
 
 def aurora_core_ports():
@@ -880,10 +907,12 @@ def eng_lines(P, env=None):
         "puts \"JCCARD_LEVER %s FAST_POP $_fp\"" % P.ENG_CELL,
         "",
         "# THE a450 SUBSYSTEM A (JC_A_TILED / JC_A_CLK_SPLIT), set and read back.",
-        "set_property -dict [list CONFIG.A_TILED {%s} CONFIG.A_CLK_SPLIT {%s}] [get_bd_cells %s]"
-        % (str(tiled).lower(), str(split).lower(), P.ENG_CELL),
+        "# A_X_WIDE: F3's x group port (JC_A_LEVERS, plan 2026-11-17-a-job-overhead).",
+        "set_property -dict [list CONFIG.A_TILED {%s} CONFIG.A_CLK_SPLIT {%s} CONFIG.A_X_WIDE {%s}] [get_bd_cells %s]"
+        % (str(tiled).lower(), str(split).lower(), str(a_levers(env)).lower(), P.ENG_CELL),
         "jcc_want %s A_TILED %s" % (P.ENG_CELL, str(tiled).lower()),
         "jcc_want %s A_CLK_SPLIT %s" % (P.ENG_CELL, str(split).lower()),
+        "jcc_want %s A_X_WIDE %s" % (P.ENG_CELL, str(a_levers(env)).lower()),
         "",
 
         "# ON THIS BOARD core_clk AND hbm_aclk ARE THE SAME NET, clk_core.  The engine's",
@@ -1292,11 +1321,11 @@ def render_top(env=None):
 
 
 # ---- running ----------------------------------------------------------------------------
-def card_is_jc(path=CARD_RTL):
-    """(True, rows) if the card wrapper's GENSTAMP equals JC_CARD_ENV."""
+def card_is_jc(path=CARD_RTL, env=None):
+    """(True, rows) if the card wrapper's GENSTAMP equals jc_card_env(env)."""
     rows = genstamp.read_inputs(path)
     got = {n: v for k, n, v in rows if k == "env"}
-    return got == JC_CARD_ENV, got
+    return got == jc_card_env(env), got
 
 
 def load_pcieep(mhz):
@@ -1330,7 +1359,7 @@ def generate_in_place(outdir, pkg_outdir):
     if not ok:
         sys.exit("ABORT: %s was generated with %s, not the Jungle Cat card's %s. "
                  "Regenerate it with gen_fk33_card.py under that environment, or run "
-                 "without --in-place." % (os.path.relpath(CARD_RTL, REPO), got, JC_CARD_ENV))
+                 "without --in-place." % (os.path.relpath(CARD_RTL, REPO), got, jc_card_env()))
     P = load_pcieep(mhz)
     if P.MODEL_NAME != "QWEN38_27B" or P.MODEL_HADDR_W != 15:
         sys.exit("ABORT: gen_pcieep.py resolved model %s HADDR_W %d, not QWEN38_27B / 15"
@@ -1392,7 +1421,7 @@ def generate_via_scratch(outdir, pkg_outdir, scratch):
     _populate(scratch)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FK33_")}
     cenv = dict(env)
-    cenv.update({k: v for k, v in JC_CARD_ENV.items() if v is not None})
+    cenv.update({k: v for k, v in jc_card_env(env).items() if v is not None})
     r = subprocess.run([sys.executable, "hw/fk33/gen_fk33_card.py"], cwd=scratch, env=cenv)
     if r.returncode != 0:
         sys.exit("ABORT: gen_fk33_card.py failed in %s (rc=%d)" % (scratch, r.returncode))

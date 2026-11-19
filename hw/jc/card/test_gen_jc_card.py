@@ -648,6 +648,51 @@ def test_a_flags_default_off_and_refusals():
     assert {"JC_A_TILED", "JC_A_CLK_SPLIT"} <= names
 
 
+# ---- JC_A_LEVERS (plan 2026-11-17-a-job-overhead, Task 8) -----------------------------
+_LEVERS = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_A_LEVERS": "1"}
+
+
+def test_levers_default_off_need_tiled_and_are_stamped():
+    assert not G.a_levers({})
+    with pytest.raises(SystemExit):
+        G.a_levers({"JC_A_LEVERS": "1"})                  # untiled: no group port
+    for bad in ("2", "yes"):
+        with pytest.raises(SystemExit):
+            G.a_levers({"JC_A_TILED": "1", "JC_A_LEVERS": bad})
+    assert "JC_A_LEVERS" in {n for _, n, _ in G.stamp_inputs({})}
+    assert G.jc_card_env({})["FK33_A_LEVERS"] is None
+    assert G.jc_card_env(_LEVERS)["FK33_A_LEVERS"] == "1"
+    assert {k: v for k, v in G.jc_card_env(_LEVERS).items() if k != "FK33_A_LEVERS"} == \
+        {k: v for k, v in G.JC_CARD_ENV.items() if k != "FK33_A_LEVERS"}
+
+
+def test_levers_set_and_read_back_a_x_wide_and_wire_the_group_port():
+    off, on = _render({}), _render(_LEVERS)
+    # one -dict line with A_TILED and A_CLK_SPLIT, the a450 precedent
+    assert re.search(r"^set_property -dict \[list CONFIG\.A_TILED \{false\} CONFIG\.A_CLK_SPLIT "
+                     r"\{false\} CONFIG\.A_X_WIDE \{false\}\] \[get_bd_cells eng\]$", off, re.M)
+    assert re.search(r"^jcc_want eng A_X_WIDE false$", off, re.M)
+    assert re.search(r"^set_property -dict \[list CONFIG\.A_TILED \{true\} CONFIG\.A_CLK_SPLIT "
+                     r"\{true\} CONFIG\.A_X_WIDE \{true\}\] \[get_bd_cells eng\]$", on, re.M)
+    assert re.search(r"^jcc_want eng A_X_WIDE true$", on, re.M)
+    for t in (off, on):           # the nets exist either way; the engine reads them only when true
+        for cp, ep in P.CARD_SEAM_XG:
+            assert "connect_bd_net [get_bd_pins card/%s] [get_bd_pins eng/%s]" % (cp, ep) in t
+        assert "connect_bd_net [get_bd_pins fk33_seam_0/f_xkeep_ref] [get_bd_pins card/err_xkeep_ref]" in t
+
+
+def test_x_pipe_defaults_agree_between_engine_and_card_top():
+    """rtl/a_io.vhd raises x_done X_PIPE cycles after its last group write, so the card
+    top's A_X_PIPE must equal the engine's X_PIPE.  Neither is set in the BD, so the two
+    defaults are what the card runs."""
+    eng = _read(os.path.join(REPO, "hw", "fk33", "rtl", "fk33_engine.vhd"))
+    top = _read(os.path.join(REPO, "rtl", "fk33_llama_top.vhd"))
+    e = re.search(r"^\s*X_PIPE\s*:\s*natural\s*:=\s*(\d+)\s*;", eng, re.M)
+    c = re.search(r"^\s*A_X_PIPE\s*:\s*natural\s*:=\s*(\d+)", top, re.M)
+    assert e and c and e.group(1) == c.group(1), (e and e.group(1), c and c.group(1))
+    assert "X_PIPE" not in _render(_LEVERS).replace("A_X_PIPE", "")
+
+
 def test_tiled_split_off_renders_today_s_clocking():
     t = _render({"JC_A_TILED": "1"})
     assert "clk_wiz_a" not in t and "axi_clock_converter" not in t

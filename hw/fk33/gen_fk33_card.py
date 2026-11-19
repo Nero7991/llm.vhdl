@@ -542,6 +542,22 @@ for _k in TRIMMABLE:
         if _hit != 1:
             sys.exit("FK33_%s: expected exactly 1 generic %s to override, matched %d"
                      % (_k, _g, _hit))
+# THE A LEVERS (plan docs/superpowers/plans/2026-11-17-a-job-overhead.md): FK33_A_LEVERS=1
+# builds unit A's wide drain (F1), x keep (F2) and wide x copy (F3) into the card top.
+# Unset (the default, and every FK33 card) leaves all three false.  Only the Jungle Cat
+# card sets it (hw/jc/card/gen_jc_card.py JC_A_LEVERS=1, which needs JC_A_TILED=1: F3's
+# x group port exists in the tiled A only).  The program picks the path per job
+# (FLG_X_KEEP, FLG_X_NARROW, FLG_Y_NARROW), so one bitstream runs all four silicon
+# attribution programs.
+A_LEVERS_ENV = os.environ.get("FK33_A_LEVERS") or None
+if A_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_A_LEVERS must be unset or 1, got %r" % A_LEVERS_ENV)
+if A_LEVERS_ENV == "1":
+    _i = ARGS.index("A_JOB_STRIDE=16#40000#")
+    ARGS[_i + 1:_i + 1] = ["--generic", "A_DRAIN_WIDE=true",
+                           "--generic", "A_X_KEEP=true",
+                           "--generic", "A_X_WIDE=true"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -556,7 +572,8 @@ for _k in TRIMMABLE:
 # omitted, so the reader learns the knob exists.
 STAMP_INPUTS = ([("env", "FK33_MODEL", MODEL_ENV)]
                 + [("env", "FK33_" + _k, os.environ.get("FK33_" + _k) or None)
-                   for _k in TRIMMABLE])
+                   for _k in TRIMMABLE]
+                + [("env", "FK33_A_LEVERS", A_LEVERS_ENV)])
 
 
 def stamp_cmd(inputs):

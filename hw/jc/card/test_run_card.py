@@ -641,7 +641,7 @@ def test_a450_build_reads_every_tiled_file_as_vhdl2008():
 # ---- a450 Task 9b: split builds use the gate's explore directives ----------------------
 def _dry_env(root, env, flags=()):
     e = dict(os.environ)
-    for k in ("JC_A_TILED", "JC_A_CLK_SPLIT"):
+    for k in ("JC_A_TILED", "JC_A_CLK_SPLIT", "JC_A_LEVERS"):
         e.pop(k, None)
     e.update(env)
     args = ["bash", RUN_CARD, "--dry-run", "--allow-scratch-root", *flags, root]
@@ -731,6 +731,29 @@ def test_build_card_applies_the_overconstraint_like_the_gate_and_releases_it():
     assert "is Vivado's own default user clock uncertainty, not a new, more lenient" in t
     # a split-off BD refuses the option rather than ignoring it
     assert re.search(r'puts "JCCARD_A450_SPLIT off"\s*\n\s*if \{\$ocns ne "none"\} \{ error', t)
+
+
+# ---- plan 2026-11-17 Task 8: JC_A_LEVERS ---------------------------------------------
+def test_levers_reach_gen_fk33_card_and_need_tiled(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_A_LEVERS": "1"}
+    r = _dry_env(str(tmp_path / "a"), lv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_A_LEVERS JC_A_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_MODEL=QWEN38_27B FK33_A_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+    r = _dry_env(str(tmp_path / "b"), {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"})
+    assert r.returncode == 0 and "FK33_A_LEVERS=1" not in r.stdout, r.stdout
+    r = _dry_env(str(tmp_path / "c"), {"JC_A_LEVERS": "1"})
+    assert r.returncode != 0 and "JC_A_LEVERS=1 needs JC_A_TILED=1" in r.stdout, r.stdout
+    assert 'echo "jc_a_levers=${JC_A_LEVERS:-(unset)}"' in _run_card_text()
+
+
+def test_card_sources_carry_a_io_in_both_lists():
+    """rtl/a_io.vhd is instantiated by fk33_llama_top (Task 4): the JC build's CARD_2008
+    list and gen_pcieep's CARD_SRCS must both carry it (they are kept in step by hand)."""
+    assert re.search(r"rtl/a_job_counter\.vhd rtl/a_io\.vhd", _build_card_text())
+    g = open(os.path.join(REPO, "hw", "fk33", "gen_pcieep.py")).read()
+    assert '"a_io.vhd",' in g
 
 
 def test_split_refuses_any_other_impl_and_split_off_keeps_default(tmp_path):

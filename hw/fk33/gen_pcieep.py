@@ -1720,6 +1720,17 @@ CARD_SEAM_TO_ENG = [
     # gated on the same FK33_CARD test.
     ("a_x_exp",     "d_x_exp"),
 ]
+# THE x GROUP WRITE (plan 2026-11-17-a-job-overhead F3), card-out/engine-in.  A table of
+# its own because only the one-clock A seam carries it: fk33_eng_cdc has no such pins, so
+# under FK33_ENG_SPLIT_CLK the engine's four inputs are named in fk33_uncon_optional
+# (their VHDL defaults hold them inert) instead of being wired.  The engine reads them
+# only when CONFIG.A_X_WIDE is true (hw/jc/card/gen_jc_card.py, JC_A_LEVERS=1).
+CARD_SEAM_XG = [
+    ("a_x_gwe",   "d_x_gwe"),
+    ("a_x_gaddr", "d_x_gaddr"),
+    ("a_x_gdata", "d_x_gdata"),
+    ("a_x_gbe",   "d_x_gbe"),
+]
 CARD_SEAM_FROM_ENG = [
     ("a_y_we",     "d_y_we"),
     ("a_y_addr",   "d_y_addr"),
@@ -1757,6 +1768,7 @@ SEAM_FROM_CARD = [
     ("f_unit_stub",  "err_unit_stub"),
     ("f_e_coll",     "err_e_coll"),
     ("f_kv_err",     "kv_err"),
+    ("f_xkeep_ref",  "err_xkeep_ref"),  # F2's fault, plan 2026-11-17-a-job-overhead
 ]
 SEAM_TO_CARD = [
     ("d_go",         "go"),
@@ -1875,6 +1887,7 @@ def card_pins_wanted():
     out += [(cp, "SEAM_TO_CARD") for _, cp in SEAM_TO_CARD]
     out += [(cp, "CARD_SEAM_TO_ENG") for cp, _ in CARD_SEAM_TO_ENG]
     out += [(cp, "CARD_SEAM_FROM_ENG") for cp, _ in CARD_SEAM_FROM_ENG]
+    out += [(cp, "CARD_SEAM_XG") for cp, _ in CARD_SEAM_XG]
     return out
 
 
@@ -2133,9 +2146,13 @@ def _card_aseam_lines():
               % (CARD_CELL, cp, CDC_CELL, cp))
             a("connect_bd_net [get_bd_pins %s/%s] [get_bd_pins %s/%s]"
               % (CDC_CELL, ep, ENG_CELL, ep))
+        a("# the x group write is not carried across fk33_eng_cdc: the engine's inputs keep")
+        a("# their VHDL defaults (inert) and FK33_UNCONNECTED is told they may float")
+        a("lappend fk33_uncon_optional %s"
+          % " ".join("/%s/%s" % (ENG_CELL, ep) for _, ep in CARD_SEAM_XG))
     elif ENG_ON:
         a("# ---- the A seam, card <-> eng --------------------------------------------")
-        for cp, ep in CARD_SEAM_TO_ENG + CARD_SEAM_FROM_ENG:
+        for cp, ep in CARD_SEAM_TO_ENG + CARD_SEAM_FROM_ENG + CARD_SEAM_XG:
             a("connect_bd_net [get_bd_pins %s/%s] [get_bd_pins %s/%s]"
               % (CARD_CELL, cp, ENG_CELL, ep))
     else:
@@ -2695,6 +2712,7 @@ _SEAM_TIES = [
     ("f_unit_stub",  "z1"),
     ("f_e_coll",     "z1"),
     ("f_kv_err",     "z1"),
+    ("f_xkeep_ref",  "z1"),
 ]
 
 
@@ -3032,6 +3050,8 @@ set fk33_uncon_bad {}
 foreach cell [get_bd_cells -hierarchical -quiet -filter {VLNV =~ "*:module_ref:*"}] {
     foreach pin [get_bd_pins -quiet -of_objects $cell -filter {DIR == I && INTF == false}] {
         if {[llength [get_bd_nets -quiet -of_objects $pin]] > 0} { continue }
+        if {[info exists fk33_uncon_optional]
+            && [lsearch -exact $fk33_uncon_optional [get_property PATH $pin]] >= 0} { continue }
         lappend fk33_uncon_bad [get_property PATH $pin]
     }
 }

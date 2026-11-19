@@ -7,6 +7,7 @@
 -- ordinary drift.  Reproduce this exact file with
 --     python3 hw/fk33/gen_fk33_card.py
 -- inputs ((unset) means the generator's own default was taken):
+--     env  FK33_A_LEVERS   = (unset)
 --     env  FK33_A_ROWS_IF  = (unset)
 --     env  FK33_C_KV_BLOCK = (unset)
 --     env  FK33_C_MAXPOS   = (unset)
@@ -246,7 +247,7 @@ begin
       NORM_REAL                => true,
       SWG_REAL                 => true,
       NORM_HBM                 => true,
-      C_QKN_IMAGE              => "/home/orencollaco/GitHub/llama.vhdl/hw/fk33/gen/qkn_9b.hex",
+      C_QKN_IMAGE              => "/home/orencollaco/GitHub/llama.vhdl-ajob/hw/fk33/gen/qkn_9b.hex",
       SMP_EN                   => true,
       C_N_ROT                  => 64,
       C_KV_BLOCK               => 32,

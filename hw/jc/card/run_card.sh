@@ -203,6 +203,13 @@ echo "JCCARD_RUN root=$ROOT part=$PART clk_core_mhz=$CLK_CORE_MHZ mem_high=$MEM_
 echo "JCCARD_LINK_ENV JC_LINK_REFCLK=${JC_LINK_REFCLK:-(unset)} JC_LINK_RATE=${JC_LINK_RATE:-(unset)}"
 # the a450 tiled A (plan 2026-11-12 Tasks 8-9): generator inputs like the two above
 echo "JCCARD_A_ENV JC_A_TILED=${JC_A_TILED:-(unset)} JC_A_CLK_SPLIT=${JC_A_CLK_SPLIT:-(unset)}"
+# plan 2026-11-17-a-job-overhead: unit A's F1-F3 (FK33_A_LEVERS=1 for gen_fk33_card.py,
+# CONFIG.A_X_WIDE on the engine); needs the tiled A
+echo "JCCARD_A_LEVERS JC_A_LEVERS=${JC_A_LEVERS:-(unset)}"
+case "${JC_A_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_A_LEVERS=${JC_A_LEVERS} is 0 or 1" ;; esac
+if [ "${JC_A_LEVERS:-0}" = 1 ] && [ "${JC_A_TILED:-0}" != 1 ]; then
+  jccard_fail "JC_A_LEVERS=1 needs JC_A_TILED=1 (F3's x group port exists in the tiled A only)"
+fi
 echo "JCCARD_IMPL_DIRECTIVES impl=$IMPL $IMPL_DIRECTIVES"
 echo "JCCARD_OVERCONSTRAIN ns=$OC"
 # a450 Task 9b: what build_card.tcl does under the split, stated before it runs (it prints
@@ -273,6 +280,7 @@ else
     echo "jc_link_rate=${JC_LINK_RATE:-(unset)}"
     echo "jc_a_tiled=${JC_A_TILED:-(unset)}"
     echo "jc_a_clk_split=${JC_A_CLK_SPLIT:-(unset)}"
+    echo "jc_a_levers=${JC_A_LEVERS:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
     echo "overconstrain_ns=$OC"
@@ -287,14 +295,17 @@ fi
 # Both generators run with cwd=$SRC (never the caller's cwd: each writes its
 # output relative to its OWN cwd, not an argument, so the wrong cwd here is
 # exactly what would regenerate the LIVE repo's committed files instead).
+# JC_A_LEVERS=1 adds FK33_A_LEVERS=1 (gen_jc_card.py's jc_card_env()).
+FK33_A_LEVERS_SET=()
+[ "${JC_A_LEVERS:-0}" = 1 ] && FK33_A_LEVERS_SET=(FK33_A_LEVERS=1)
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
-  -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF \
-  FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B \
+  -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS \
+  FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B "${FK33_A_LEVERS_SET[@]}" \
   python3 hw/fk33/gen_fk33_card.py)
 GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS \
-  -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL \
+  -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
   JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"

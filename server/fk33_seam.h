@@ -426,6 +426,9 @@ extern "C" {
 #define FK33_FAULT_UNIT_STUB      (1u << 3)  /* a STUB unit produced a result */
 #define FK33_FAULT_E_COLL         (1u << 4)  /* OP_E_COLL issued at NCARDS=1 */
 #define FK33_FAULT_KV             (1u << 5)  /* attn_kv_axi's sticky error */
+#define FK33_FAULT_XKEEP_REF      (1u << 6)  /* a FLG_X_KEEP skip unit A could not
+                                              * confirm: it copied (values right), the
+                                              * PROGRAM is wrong (dprog_oracle C10) */
 
 #define FK33_SEAM_ID_MAGIC        0x4C4C4D32u
 #define FK33_SEAM_VERSION_1       1u
