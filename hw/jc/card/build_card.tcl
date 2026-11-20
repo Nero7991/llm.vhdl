@@ -649,7 +649,13 @@ proc jcc_a450_placed {} {
   set bad [concat $vb $bad]
   puts "JCCARD_A450_PBLOCKS placed pblocks $npb tiles_inside $nt ip_inside $ni min_in_column [format %.3f $smin] failures [llength $bad]"
   foreach b $bad { puts "JCCARD_A450_PBLOCKS_BAD $b" }
-  if {[llength $bad] > 0 || $nt != 24 || $ni != 10} { jcc_fail "a450 floorplan after placement: [llength $bad] failure(s), $nt/24 tiles, $ni/10 IP cells inside" }
+  if {[llength $bad] > 0 || $nt != 24 || $ni != 10} {
+    # keep the refused placement for diagnosis (jccard_ajob1b, 2026-11-20: the refusal left
+    # nothing to inspect and a rerun cost 1.5 h)
+    write_checkpoint -force $::bd/placed_refused.dcp
+    puts "JCCARD_A450_PLACED_DCP $::bd/placed_refused.dcp"
+    jcc_fail "a450 floorplan after placement: [llength $bad] failure(s), $nt/24 tiles, $ni/10 IP cells inside"
+  }
 }
 if {$impl eq "explore"} {
   place_design -directive ExtraTimingOpt
