@@ -500,6 +500,16 @@ if {[catch {
     if {$npb < 2 || [llength $::a450_pb_expect] != 24 || $nip != 10} {
       error "a450 floorplan: $npb column pblocks, [llength $::a450_pb_expect] tiles, $nip IP cells (want >= 2, 24, 10)"
     }
+    # the card (B, C, norms, a_io, the sequencer) in SLR1 (docs/debugging/
+    # 2026-11-20_jccard-ajob-card-into-slr0.md): left free, the placer put 26k of its sites
+    # into SLR0 on jccard_ajob1b/1c and pushed 5 tiles out of their columns; on jccard_a450s3,
+    # which closed the floorplan, it had put 96% of them in SLR1 on its own.
+    set cc [get_cells -quiet "$::a450_bd/card"]
+    if {[llength $cc] != 1} { error "card pblock: [llength $cc] cells named $::a450_bd/card" }
+    set pbc [create_pblock pb_card_slr1]
+    add_cells_to_pblock $pbc $cc
+    resize_pblock $pbc -add "CLOCKREGION_X0Y4:CLOCKREGION_X7Y7"
+    puts "JCCARD_CARD_PBLOCK pb_card_slr1 cell $cc range [get_property GRID_RANGES $pbc]"
   } else {
     puts "JCCARD_A450_SPLIT off"
     if {$ocns ne "none"} { error "-overconstrain $ocns needs the a450 split (aclk_a); this BD has none" }
@@ -649,6 +659,12 @@ proc jcc_a450_placed {} {
   set bad [concat $vb $bad]
   puts "JCCARD_A450_PBLOCKS placed pblocks $npb tiles_inside $nt ip_inside $ni min_in_column [format %.3f $smin] failures [llength $bad]"
   foreach b $bad { puts "JCCARD_A450_PBLOCKS_BAD $b" }
+  set cl [get_cells -quiet -hierarchical -filter "IS_PRIMITIVE && NAME =~ $::a450_bd/card/* && LOC != \"\""]
+  set s0 0; set s1 0
+  foreach r [get_property CLOCK_REGION [get_sites -quiet -of_objects $cl]] {
+    if {[regexp {^X\d+Y(\d+)$} $r -> y] && $y <= 3} { incr s0 } else { incr s1 }
+  }
+  puts "JCCARD_CARD_SLR sites_slr0 $s0 sites_slr1 $s1"
   if {[llength $bad] > 0 || $nt != 24 || $ni != 10} {
     # keep the refused placement for diagnosis (jccard_ajob1b, 2026-11-20: the refusal left
     # nothing to inspect and a rerun cost 1.5 h)
