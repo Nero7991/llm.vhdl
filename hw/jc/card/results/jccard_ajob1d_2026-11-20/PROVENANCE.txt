@@ -1,0 +1,18 @@
+head=2b5fefea5370b22f1573c8abde7fc4b0111cf907
+patch=/home/orencollaco/GitHub/llama.vhdl-ajob/hw/fk33/results/card_build20_2026-09-24/build12_levers_off.patch
+patch_sha256=71d1a2f60338f89a52407f42dff052faea1c90381b3261092dd90bba0926f454
+part=xcvu35p-fsvh2104-2L-e
+clk_core_mhz=125
+nonce=jccard_1795196082_148251
+jc_link_refclk=gtg
+jc_link_rate=10.3125
+jc_a_tiled=1
+jc_a_clk_split=1
+jc_a_levers=1
+impl=explore
+impl_directives=opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore
+overconstrain_ns=2.15
+jc_card_bd.tcl_sha256=4d80f5be869fcb979c99e0442cb3e25bf422d85e762a10ad6b29bde218ff06e0
+jc_card.xdc_sha256=3b2bce51f07ee4bdb18ae037ba16dba57f858824f74120868f879ddd8aa14f34
+jc_card_top.vhd_sha256=dbe7b5290ba41501358619e5a50a2350f9147d4bf5cf21d089bf6509cc3cd9bf
+fk33_card.vhd_sha256=f98c03f18d95d6abac7fd1d61a6d0c281f833b286867158fd6c61e4075c19f64
