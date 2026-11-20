@@ -31,11 +31,11 @@ MAN0=${MAN0:-/mnt/storage/llama-models/qwen38-27b-card0-b0-32-ownpc/manifest.jso
 MAN1=${MAN1:-/mnt/storage/llama-models/qwen38-27b-card1-b33-63-ownpc/manifest.json}
 REF=${REF:-/mnt/storage/fk33_builds/jc_nopad_2026-11-16}
 fail() { echo "PROGSET_FAIL $*"; exit 1; }
-mkdir -p "$OUT"
+mkdir -p "$OUT" || fail "cannot create $OUT"
 for d in A B; do
   if [ $d = A ]; then c=card0; F=(--token --shape 27b --manifest "$MAN0" --blocks-range 0:32 --no-lmhead --x-exp 0)
   else                c=card1; F=(--token --shape 27b --manifest "$MAN1" --blocks-range 33:63 --x-exp 0); fi
-  W="$OUT/$c"; mkdir -p "$W"
+  W="$OUT/$c"; mkdir -p "$W" || fail "cannot create $W"
   python3 "$G" "${F[@]}" --d-table "$W/base.dtbl" --rel-file "$W/token.rel" \
       --arena-image "$W/token.arena" > "$W/base.log" 2>&1 || fail "die $d base: see $W/base.log"
   cmp -s "$W/base.dtbl" "$REF/$c/token.dtbl" && cmp -s "$W/token.rel" "$REF/$c/token.rel" \
@@ -48,7 +48,7 @@ for d in A B; do
         --arena-image "$W/$n.arena" > "$W/$n.log" 2>&1 || fail "die $d $n: see $W/$n.log"
     cmp -s "$W/$n.arena" "$W/token.arena" && cmp -s "$W/$n.rel" "$W/token.rel" \
       || fail "die $d $n: arena or rel differs from the base"
-    rm -f "$W/$n.arena" "$W/$n.rel"
+    # each program's arena and rel are kept (about 160 KB each): no rm with a variable path
     python3 - "$W/base.dtbl" "$W/$n.dtbl" <<'PY' || fail "die $d $n: a byte other than an A flag byte differs"
 import sys
 a = [int(x, 16) for x in open(sys.argv[1]) if x.strip()]
@@ -83,9 +83,10 @@ print("PROGSET_TEETH_STEP %d" % k)
 PY
   python3 "$O" --d-table "$W/t1.dtbl" --xkeep-only > "$W/t1.c10" 2>&1 \
     && fail "die $d t1: C10 passed a forbidden flag"
-  echo "PROGSET_TEETH die $d FAIL_AS_EXPECTED $(grep -m1 -E 'C10-xkeep' "$W/t1.c10")"
+  why=$(grep -m1 -E 'C10-xkeep' "$W/t1.c10") || fail "die $d t1: refused, but not by C10-xkeep (see $W/t1.c10)"
+  echo "PROGSET_TEETH die $d FAIL_AS_EXPECTED $why"
   # the card's configuration is the token program jc_ctxtest.sh and run_prompt read
-  cp "$W/p3.dtbl" "$W/token.dtbl"
+  cp "$W/p3.dtbl" "$W/token.dtbl" || fail "die $d: cannot write token.dtbl"
   echo "PROGSET_TOKEN die $d token.dtbl = p3"
 done
 echo "PROGSET_OK $OUT"
