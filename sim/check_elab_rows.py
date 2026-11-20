@@ -93,25 +93,13 @@ EXEMPT = {
 #   set of reachable declaring entities the entry covers; one more declaring entity
 #   is UNACCOUNTED again, so a lever threaded further up needs this entry widened
 #   on purpose.  The row that ends it must bind the generic on the outermost one.
-TEMP_EXEMPT = {
-    'A_X_KEEP': (
-        ('a_io', 'fk33_llama_top'), 'd_aio',
-        'plan 2026-11-17-a-job-overhead: a_io became reachable from the card top in '
-        'Task 4 with every lever off (A_X_KEEP => false); Task 6 made it a card-top '
-        'generic (default false) passed through to a_io. The true arm is first '
-        'synthesised by the d_aio row (fk33_llama_top with A_DRAIN_WIDE, A_X_KEEP and '
-        'A_X_WIDE true), added in Task 9 Step 8; remove this entry there.'),
-    'A_X_WIDE': (
-        ('a_io', 'fk33_engine', 'fk33_llama_top', 'matvec_int4_desc_axi'),
-        'd_aio',
-        'plan 2026-11-17-a-job-overhead: same as A_X_KEEP (Task 4 builds a_io with '
-        'A_X_WIDE => false). Task 7 (F3) declares it on llama_top / fk33_llama_top (the '
-        'group read client), matvec_int4_desc_axi (tiled only, XW_NEEDS) and fk33_engine '
-        '(forwarded). llama_top also declares it but is not listed: nothing under rtl/ or '
-        'hw/fk33/rtl instantiates llama_top, so it is not in the reachable set this entry '
-        'must equal. Task 9 Step 8 synthesises the true arm in rows a_xw '
-        '(matvec_int4_desc_axi) and d_aio (fk33_llama_top, a_io); remove this entry there.'),
-}
+#
+# A_X_KEEP and A_X_WIDE were here (ending at row d_aio) through Tasks 4, 6 and 7.
+# Task 9 Step 8 added that row (fk33_llama_top with A_DRAIN_WIDE, A_X_KEEP and
+# A_X_WIDE all true) and the entries are deleted in the same commit: the check
+# REFUSES a TEMP_EXEMPT entry whose row already exists (see stale_temp below),
+# so they cannot be left in place.
+TEMP_EXEMPT = {}
 
 # Arms whose non-default value IS bound by a `sim/ooc_*.tcl` or `*_run.sh`
 # harness, read out of a literal in the script text.  Kept as an explicit list
