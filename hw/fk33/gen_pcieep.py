@@ -1248,6 +1248,19 @@ def _refuse_card_model_mismatch():
              MODEL_HADDR_W, os.path.relpath(MODEL_PKG_OUT, REPO)))
 
 
+# Set ONLY by hw/jc/card/gen_jc_card.py's load_pcieep, in the same environment,
+# immediately before it imports this module, and popped right after.  Review
+# I1 (plan 2026-11-17-a-job-overhead final review): a card wrapper stamped
+# FK33_A_LEVERS=1 and an import environment that ALSO sets FK33_A_LEVERS=1
+# "agree" by the stamp-comparison rule below, even on the plain (non-JC) FK33
+# path, which has no tiled A and so never gets CONFIG.A_X_WIDE on the engine.
+# This name deliberately does not start with FK33_, so genstamp_teeth's source
+# scan (`os\.environ\.get\("(FK33_...)"`) cannot mistake it for a silent
+# stamped-output input -- like FK33_A_LEVERS itself, it gates a REFUSAL, not a
+# byte of the generated Tcl.
+JC_IMPORT_MARKER = "_GEN_PCIEEP_JC_IMPORT"
+
+
 def _refuse_card_levers_mismatch(env=None):
     """review M5 (plan 2026-11-17-a-job-overhead): this module, whether run standalone
     for the plain FK33 card or imported as a library by hw/jc/card/gen_jc_card.py
@@ -1255,10 +1268,19 @@ def _refuse_card_levers_mismatch(env=None):
     own render_tcl does, and only after telling THIS import FK33_A_LEVERS=1 first.  So a
     card wrapper whose GENSTAMP says FK33_A_LEVERS=1, combined with an import that was not
     told the same, means unit A's x group port on the card has no reader: the BD builds
-    (A_X_WIDE stays at its false default) and the write is silently lost.  The plain FK33
-    card never sets FK33_A_LEVERS at all, so this is also the direct refusal the plain
-    (non-JC) path needed: a levers-stamped card under a plain build has nothing on the
-    other end of the environment to agree with it.
+    (A_X_WIDE stays at its false default) and the write is silently lost.
+
+    Final review I1 (2026-11-17-a-job-overhead): the stamp-agreement check below is NOT
+    enough, because the plain (non-JC) FK33 path can set FK33_A_LEVERS=1 on both sides
+    (gen_fk33_card.py AND this import) and "agree" with each other while still building
+    an untiled engine that never gets CONFIG.A_X_WIDE -- the wrapper's A_X_WIDE => true
+    then has no reader, and matvec_int4_desc_axi ties xg_we_i to '0' with no fault.  So
+    FK33_A_LEVERS=1 in the environment is refused outright UNLESS JC_IMPORT_MARKER is
+    also set, which only hw/jc/card/gen_jc_card.py's load_pcieep ever sets, and only
+    around its own `import gen_pcieep` -- the tiled A (JC_A_TILED=1) that the x group
+    port needs exists only on that card.  This is the direct refusal the plain (non-JC)
+    path always needed: a levers-stamped card under a plain build has nothing on the
+    other end of the environment that is allowed to agree with it.
 
     Takes `env` rather than reading os.environ directly (card_lever_refusal's own
     reason): FK33_A_LEVERS is deliberately NOT one of STAMP_ENV_NAMES, since this
@@ -1273,6 +1295,15 @@ def _refuse_card_levers_mismatch(env=None):
         sys.exit("ABORT: cannot read the GENSTAMP of %s: %s" % (path, e))
     card_levers = genstamp.value(rows, "env", "FK33_A_LEVERS", default=None)
     env_levers = env.get("FK33_A_LEVERS") or None
+    if env_levers == "1" and (env.get(JC_IMPORT_MARKER) or None) != "1":
+        sys.exit("ABORT: FK33_A_LEVERS=1 in this import's environment, but %s is not "
+                 "set, so this is not hw/jc/card/gen_jc_card.py's own import.  Only the "
+                 "Jungle Cat card's tiled A (JC_A_TILED=1) has the x group port that "
+                 "CONFIG.A_X_WIDE reads; the plain FK33 engine is untiled and ties "
+                 "xg_we_i to '0', so unit A would compute on stale x with no fault.  "
+                 "The plain FK33 card must never set FK33_A_LEVERS; unset it and "
+                 "regenerate:  python3 hw/fk33/gen_fk33_card.py"
+                 % JC_IMPORT_MARKER)
     if (card_levers == "1") != (env_levers == "1"):
         sys.exit("ABORT: hw/fk33/rtl/fk33_card.vhd's GENSTAMP has FK33_A_LEVERS=%s, but "
                  "this import's environment has FK33_A_LEVERS=%s.  CONFIG.A_X_WIDE is set "
@@ -4952,6 +4983,80 @@ def levers_teeth():
     print("LEVERSTEETH control: FK33_A_LEVERS unset on both sides passes")
 
 
+def i1_teeth():
+    """Final review I1 (plan 2026-11-17-a-job-overhead): the direction levers_teeth()
+    cannot reach without rewriting the committed card -- FK33_A_LEVERS=1 stamped on
+    BOTH the plain (non-JC) gen_fk33_card.py and this plain gen_pcieep.py import, which
+    "agree" by _refuse_card_levers_mismatch's stamp comparison alone and must still be
+    refused: the plain FK33 engine has no CONFIG.A_X_WIDE reader, so unit A would
+    compute on stale x with no fault.
+
+    Builds a throwaway copy of just the files gen_fk33_card.py and gen_pcieep.py need
+    (tools/, rtl/, sim/check_bd_ports.py, hw/fk33 minus results/__pycache__) and
+    regenerates the card wrapper there with the lever on -- the same reproduction the
+    final review ran from a `git archive HEAD` scratch tree -- without touching the
+    committed hw/fk33/rtl/fk33_card.vhd."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    root = tempfile.mkdtemp(prefix="i1teeth_")
+    for rel in ("tools", "rtl"):
+        shutil.copytree(os.path.join(REPO, rel), os.path.join(root, rel))
+    os.makedirs(os.path.join(root, "sim"))
+    shutil.copy(os.path.join(REPO, "sim", "check_bd_ports.py"),
+               os.path.join(root, "sim", "check_bd_ports.py"))
+    shutil.copytree(os.path.join(REPO, "hw", "fk33"), os.path.join(root, "hw", "fk33"),
+                    ignore=shutil.ignore_patterns("results", "__pycache__"))
+
+    env = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
+    env.pop("FK33_A_LEVERS", None)
+    env["FK33_A_LEVERS"] = "1"
+    gen_card = os.path.join(root, "hw", "fk33", "gen_fk33_card.py")
+    r = subprocess.run([sys.executable, gen_card], cwd=root, env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0:
+        sys.exit("SELFTEST FAIL: i1_teeth's scratch gen_fk33_card.py run failed "
+                 "(rc=%d), so this arm cannot test anything:\n%s"
+                 % (r.returncode, out[-1200:]))
+    card = os.path.join(root, "hw", "fk33", "rtl", "fk33_card.vhd")
+    rows = genstamp.read_inputs(card)
+    if genstamp.value(rows, "env", "FK33_A_LEVERS", default=None) != "1":
+        sys.exit("SELFTEST FAIL: the scratch card's GENSTAMP does not show "
+                 "FK33_A_LEVERS=1 -- i1_teeth did not build the case it means to test")
+
+    gen_pcieep = os.path.join(root, "hw", "fk33", "gen_pcieep.py")
+    out_dir = os.path.join(root, "outtmp")
+    os.makedirs(out_dir)
+    env2 = dict(env, FK33_CARD="1", FK33_CB_STYLE="distributed", FK33_ENG_CORE_MHZ="75")
+    r = subprocess.run([sys.executable, gen_pcieep, "--emit-to", out_dir], cwd=root,
+                       env=env2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode == 0:
+        sys.exit("SELFTEST FAIL: review I1 reproduced -- FK33_A_LEVERS=1 on BOTH the "
+                 "plain gen_fk33_card.py and this plain gen_pcieep.py import "
+                 "('agreeing' stamps) was NOT refused (rc=0).  The plain FK33 engine "
+                 "never gets CONFIG.A_X_WIDE, so unit A would compute on stale x with "
+                 "no fault.  Output:\n%s" % out[-1200:])
+    print("I1TEETH refused FK33_A_LEVERS=1 agreeing on the plain (non-JC) path")
+
+    # Control: the SAME agreeing stamp, with the private JC import marker set (what
+    # gen_jc_card.py's load_pcieep does for real), must still pass -- the fix refuses
+    # the plain path specifically, not FK33_A_LEVERS=1 agreement itself.
+    env3 = dict(env2)
+    env3["_GEN_PCIEEP_JC_IMPORT"] = "1"
+    r = subprocess.run([sys.executable, gen_pcieep, "--emit-to", out_dir], cwd=root,
+                       env=env3, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0:
+        sys.exit("SELFTEST FAIL: FK33_A_LEVERS=1 agreeing WITH _GEN_PCIEEP_JC_IMPORT=1 "
+                 "set was refused (rc=%d); the JC path must still pass:\n%s"
+                 % (r.returncode, out[-1200:]))
+    print("I1TEETH control: the same agreement passes when "
+         "_GEN_PCIEEP_JC_IMPORT=1 is set")
+
+
 def genstamp_teeth():
     """Two properties, each with its mutant built from the THING.
 
@@ -5271,6 +5376,7 @@ def selftest():
     card_lever_teeth()
     model_teeth()
     levers_teeth()
+    i1_teeth()
 
     print("SELFTEST PASS")
 

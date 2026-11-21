@@ -1341,10 +1341,20 @@ def load_pcieep(mhz):
     # _refuse_card_levers_mismatch() (review M5, plan 2026-11-17-a-job-overhead) reads it
     # from the environment, at import time below, to tell a JC import apart from a plain
     # FK33 build.  Set it here, consistent with a_levers(), before that import runs.
+    #
+    # Final review I1: FK33_A_LEVERS=1 agreeing on BOTH sides is no longer enough by
+    # itself -- gen_pcieep.py now also refuses it outright unless the private
+    # _GEN_PCIEEP_JC_IMPORT marker is set, which is true ONLY of this one import site.
+    # Set it in the same breath as FK33_A_LEVERS, and pop it right after the import
+    # (success or failure) so it never leaks into any later subprocess gen_pcieep.py
+    # call made with a copy of this environment.
+    JC_IMPORT_MARKER = "_GEN_PCIEEP_JC_IMPORT"
     if a_levers():
         os.environ["FK33_A_LEVERS"] = "1"
+        os.environ[JC_IMPORT_MARKER] = "1"
     else:
         os.environ.pop("FK33_A_LEVERS", None)
+        os.environ.pop(JC_IMPORT_MARKER, None)
     saved = sys.argv
     sys.argv = [os.path.join(REPO, "hw", "fk33", "gen_pcieep.py")]
     sys.path.insert(0, os.path.join(REPO, "hw", "fk33"))
@@ -1353,6 +1363,7 @@ def load_pcieep(mhz):
     finally:
         sys.path.pop(0)
         sys.argv = saved
+        os.environ.pop(JC_IMPORT_MARKER, None)
     if set(P.STAMP_ENV_NAMES) != set(want):
         sys.exit("ABORT: gen_pcieep.py's inputs are now %s; gen_jc_card.py pins %s. "
                  "Pin the new one(s) in pcieep_env()." % (sorted(P.STAMP_ENV_NAMES), sorted(want)))
