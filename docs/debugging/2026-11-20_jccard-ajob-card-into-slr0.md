@@ -82,3 +82,11 @@ matches step 5.
 - Whether the card in SLR1 closes clk_core with a_io's x group port crossing to A's
   xmem in SLR0 (one SLR crossing on a 2.5 ns path with an 8.0 ns period; ESTIMATE: fine).
 - Whether aclk_a closes with the tiles back inside: the next build answers it.
+
+## CORRECTION 2026-11-20 (after jccard_ajob1d)
+
+Both items under "Open" are answered by `jccard_ajob1d` (2b5fefea, with this fix):
+`JCCARD_CARD_SLR sites_slr0 0 sites_slr1 51897`, 24/24 tiles in column (min 0.860),
+aclk_a +0.072 ns at 2.222 ns (0.000 at the 2.15 overconstraint), JCCARD_WNS 0.036,
+WHS 0.006, JCCARD_DONE (MEASURED). On silicon, K1 is identical and the context test passes
+(`2026-11-20_jc-a-job-overhead-silicon.md`). The Open list above is superseded, not deleted.
