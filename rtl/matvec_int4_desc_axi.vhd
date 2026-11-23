@@ -246,6 +246,10 @@ entity matvec_int4_desc_axi is
     -- without A_TILED it would be ignored, without DUAL_CLK the tiles would be clocked by
     -- m_aclk's default '0').
     A_CLK_SPLIT : boolean := false;
+    -- the x GROUP write port (plan 2026-11-17-a-job-overhead F3): x_g* write 8 elements a
+    -- cycle into the tiled array's activation memory.  A_TILED only (XW_NEEDS refuses it
+    -- on matvec_int4, whose act_mem_striped has no group port).  false: x_g* are ignored.
+    A_X_WIDE    : boolean := false;
     C_S_AXI_DATA_WIDTH : integer := 32;
     C_S_AXI_ADDR_WIDTH : integer := 8
   );
@@ -324,6 +328,12 @@ entity matvec_int4_desc_axi is
     x_we      : in  std_logic := '0';
     x_waddr   : in  std_logic_vector(15 downto 0) := (others => '0');
     x_wdata   : in  std_logic_vector(15 downto 0) := (others => '0');
+    -- the x GROUP write (plan 2026-11-17-a-job-overhead F3): 8 elements of group
+    -- x_gaddr, lane l iff x_gbe(l), on clk; never in the same cycle as x_we
+    x_gwe     : in  std_logic := '0';
+    x_gaddr   : in  std_logic_vector(15 downto 0) := (others => '0');
+    x_gdata   : in  std_logic_vector(127 downto 0) := (others => '0');
+    x_gbe     : in  std_logic_vector(7 downto 0) := (others => '0');
     -- per-token activation block exponent; used only when USE_XEXP_PORT
     x_exp_in  : in  std_logic_vector(31 downto 0) := (others => '0');
 
@@ -366,6 +376,10 @@ architecture rtl of matvec_int4_desc_axi is
   -- this "bound check failure"; the assert in the body says why for GHDL.
   constant SPLIT_NEEDS : natural :=
     0 - boolean'pos(A_CLK_SPLIT and not (A_TILED and DUAL_CLK));
+  -- F3 (plan 2026-11-17-a-job-overhead): the group write exists in the tiled array only
+  constant XW_NEEDS : natural := 0 - boolean'pos(A_X_WIDE and not A_TILED);
+  -- the group write as the tiled array sees it: held at zero unless A_X_WIDE
+  signal xg_we_i : std_logic;
   function util_none return std_logic is
   begin
     if U_BEATS then return '0'; else return '1'; end if;
@@ -708,6 +722,10 @@ architecture rtl of matvec_int4_desc_axi is
       x_we      : in  std_logic;
       x_waddr   : in  std_logic_vector(15 downto 0);
       x_wdata   : in  std_logic_vector(15 downto 0);
+      x_gwe     : in  std_logic;
+      x_gaddr   : in  std_logic_vector(15 downto 0);
+      x_gdata   : in  std_logic_vector(127 downto 0);
+      x_gbe     : in  std_logic_vector(7 downto 0);
       m_arvalid : out std_logic_vector(NPORTS_W+NPORTS_S-1 downto 0);
       m_arready : in  std_logic_vector(NPORTS_W+NPORTS_S-1 downto 0);
       m_araddr  : out std_logic_vector((NPORTS_W+NPORTS_S)*ADDR_W-1 downto 0);
@@ -738,6 +756,9 @@ begin
   assert not A_CLK_SPLIT or (A_TILED and DUAL_CLK)
     report "matvec_int4_desc_axi: A_CLK_SPLIT needs A_TILED and DUAL_CLK (SPLIT_NEEDS)"
     severity failure;
+  assert not (A_X_WIDE and not A_TILED)
+    report "matvec_int4_desc_axi: A_X_WIDE needs A_TILED (XW_NEEDS)" severity failure;
+  xg_we_i <= x_gwe when A_X_WIDE else '0';
   assert ADDR_W >= 32 and ADDR_W <= 64
     report "matvec_int4_desc_axi: ADDR_W must be 32..64; DESC_PTR is a " &
            "32-bit LO/HI register pair and the descriptor's bases are 64-bit"
@@ -887,6 +908,7 @@ begin
                s_base => s_base, s_beats => v_sbeats,
                cb_we => cb_we, cb_addr => cb_addr, cb_data => cb_data,
                x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+               x_gwe => xg_we_i, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
                m_arvalid => m_arvalid, m_arready => m_arready,
                m_araddr => m_araddr, m_arlen => m_arlen,
                m_arsize => m_arsize, m_arburst => m_arburst,

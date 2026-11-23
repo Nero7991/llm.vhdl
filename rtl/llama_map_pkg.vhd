@@ -102,6 +102,16 @@ package llama_map_pkg is
   constant FLG_TO_SMP : natural := 2;
   constant FLG_CB     : natural := 4;
   constant FLG_E_NEXT : natural := 8;
+  -- A jobs only (plan 2026-11-17-a-job-overhead).  An A unit built without the matching
+  -- lever ignores the bit; seq_desc_fetch does not refuse unknown bits, so an old
+  -- program on a new bitstream never skips and a new program on an old one copies.
+  --   FLG_X_KEEP    x is the previous A job's x: skip the copy if rtl/a_io.vhd's record
+  --                 confirms it (F2); a flag it cannot confirm is copied and faulted
+  --   FLG_Y_NARROW  drain y one row per cycle even on an A_DRAIN_WIDE card (F1 off)
+  --   FLG_X_NARROW  copy x one element per cycle even on an A_X_WIDE card (F3 off)
+  constant FLG_X_KEEP   : natural := 16;
+  constant FLG_Y_NARROW : natural := 32;
+  constant FLG_X_NARROW : natural := 64;
 
   -- ======================================================================
   -- THE SHAPE

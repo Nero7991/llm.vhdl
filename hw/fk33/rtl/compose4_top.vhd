@@ -28,7 +28,7 @@
 -- before comparing it to a pb_core budget.
 --
 -- Instances, and the generics each carries:
---   a_eng    fk33_engine      867 ports, 864 exported   CB_STYLE="distributed"
+--   a_eng    fk33_engine      871 ports, 868 exported   CB_STYLE="distributed"
 --   b_gdn    gdn_block         65 ports,  63 exported   (defaults)
 --   c_attn   attn_block        70 ports,  68 exported   HEAD_DIM=256 LAYERS=8 N_KVH=4 N_QH=16
 --   d_fetch  seq_desc_fetch    51 ports,  49 exported   (defaults)
@@ -112,6 +112,10 @@ entity compose4_top is
     a_eng_d_x_we           : in    std_logic;
     a_eng_d_x_waddr        : in    std_logic_vector(15 downto 0);
     a_eng_d_x_wdata        : in    std_logic_vector(15 downto 0);
+    a_eng_d_x_gwe          : in    std_logic;
+    a_eng_d_x_gaddr        : in    std_logic_vector(15 downto 0);
+    a_eng_d_x_gdata        : in    std_logic_vector(127 downto 0);
+    a_eng_d_x_gbe          : in    std_logic_vector(7 downto 0);
     a_eng_d_x_exp          : in    std_logic_vector(31 downto 0);
     a_eng_d_y_we           : out   std_logic;
     a_eng_d_y_addr         : out   std_logic_vector(15 downto 0);
@@ -1347,6 +1351,10 @@ begin
       d_x_we => a_eng_d_x_we,
       d_x_waddr => a_eng_d_x_waddr,
       d_x_wdata => a_eng_d_x_wdata,
+      d_x_gwe => a_eng_d_x_gwe,
+      d_x_gaddr => a_eng_d_x_gaddr,
+      d_x_gdata => a_eng_d_x_gdata,
+      d_x_gbe => a_eng_d_x_gbe,
       d_x_exp => a_eng_d_x_exp,
       d_y_we => a_eng_d_y_we,
       d_y_addr => a_eng_d_y_addr,

@@ -1,0 +1,9 @@
+PREDICT die A p0 predicted 22913289 measured 22913712 diff 423 OK
+PREDICT die A p1 predicted 21151751 measured 21151946 diff 195 OK
+PREDICT die A p2 predicted 20260697 measured 20261020 diff 323 OK
+PREDICT die A p3 predicted 19285085 measured 19285763 diff 678 OK
+PREDICT die B p0 predicted 21693037 measured 21694083 diff 1046 OK
+PREDICT die B p1 predicted 20039167 measured 20040003 diff 836 OK
+PREDICT die B p2 predicted 19137871 measured 19138631 diff 760 OK
+PREDICT die B p3 predicted 18216908 measured 18217913 diff 1005 OK
+PREDICT_DONE off 0

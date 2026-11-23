@@ -1,0 +1,98 @@
+-- sim/engxg/tb_engine_xg.vhd.in -- the x GROUP port through the GENERATED engine cell
+-- (hw/fk33/rtl/fk33_engine.vhd: its X_PIPE register stages and its `eng` port map),
+-- plan docs/superpowers/plans/2026-11-17-a-job-overhead.md F3, Task 7 fix round 2 (I2).
+--
+-- A TEMPLATE: sim/engxg/run_engxg.sh fills the TIES marker in the port map (every engine input without a default,
+-- tied to zero, read from the real entity) and analyses the REAL fk33_engine.vhd against
+-- a PROBE matvec_int4_desc_axi: the real entity declaration, cut from
+-- rtl/matvec_int4_desc_axi.vhd at run time, with an architecture that copies x_gwe,
+-- x_gaddr, x_gdata and x_gbe onto engxg_probe_pkg's signals.  So the thing under test is
+-- exactly the engine's generated text between d_x_g* and the eng instance's x_g* pins;
+-- what desc_axi does with them is tb_matvec_fk33_desc_tiled_xg's job.
+--
+-- The check: a random (we, addr, data, be) every core_clk cycle, driven on the falling
+-- edge; sampled one ns later (after the drive, before the next rising edge), when the
+-- probe must show the value driven X_PIPE cycles earlier.  A stage short or long, or a
+-- field taken from the wrong stage, differs within a few cycles.  Not in sim/ itself:
+-- the regress planner would make a tb_* there a GHDL row it cannot resolve
+-- (fk33_engine lives in hw/fk33/rtl, which it does not scan).
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.engxg_probe_pkg.all;
+
+entity tb_engine_xg is
+  generic (X_PIPE : natural := 1; NCYC : positive := 4000);
+end entity;
+
+architecture sim of tb_engine_xg is
+  signal clk  : std_logic := '0';
+  signal done : boolean := false;
+  signal gwe  : std_logic := '0';
+  signal ga   : std_logic_vector(15 downto 0) := (others => '0');
+  signal gd   : std_logic_vector(127 downto 0) := (others => '0');
+  signal gbe  : std_logic_vector(7 downto 0) := (others => '0');
+begin
+  clk <= not clk after 5 ns when not done else '0';
+
+  dut : entity work.fk33_engine
+    generic map(A_TILED => true, A_CLK_SPLIT => true, A_X_WIDE => true, X_PIPE => X_PIPE)
+    port map(
+@TIES@
+      core_clk => clk, hbm_aclk => clk, core_aresetn => '1',
+      d_x_gwe => gwe, d_x_gaddr => ga, d_x_gdata => gd, d_x_gbe => gbe);
+
+  stim : process
+    type rec_t is record
+      we : std_logic;
+      a  : std_logic_vector(15 downto 0);
+      d  : std_logic_vector(127 downto 0);
+      be : std_logic_vector(7 downto 0);
+    end record;
+    type hist_t is array (natural range <>) of rec_t;
+    variable h : hist_t(0 to NCYC-1);
+    variable s : unsigned(31 downto 0) := x"1234_5678";
+    variable nchk, nerr : natural := 0;
+    impure function rnd return std_logic_vector is
+    begin
+      s := s xor shift_left(s, 13); s := s xor shift_right(s, 17); s := s xor shift_left(s, 5);
+      return std_logic_vector(s);
+    end function;
+    variable w : std_logic_vector(31 downto 0);
+    variable e : rec_t;
+  begin
+    for k in 0 to NCYC-1 loop
+      wait until falling_edge(clk);
+      w := rnd;
+      h(k).we := w(0);
+      h(k).a  := rnd(15 downto 0);
+      h(k).d  := rnd & rnd & rnd & rnd;
+      h(k).be := rnd(7 downto 0);
+      gwe <= h(k).we; ga <= h(k).a; gd <= h(k).d; gbe <= h(k).be;
+      wait for 1 ns;
+      if k >= X_PIPE then
+        e := h(k - X_PIPE);
+        nchk := nchk + 1;
+        if pr_gwe /= e.we or pr_gaddr /= e.a or pr_gdata /= e.d or pr_gbe /= e.be then
+          nerr := nerr + 1;
+          if nerr <= 5 then
+            report "ENGXG MISMATCH cycle " & integer'image(k) & " X_PIPE=" &
+                   integer'image(X_PIPE) & ": probe we/a/be " & to_string(pr_gwe) & " " &
+                   to_hstring(pr_gaddr) & " " & to_hstring(pr_gbe) & ", want " &
+                   to_string(e.we) & " " & to_hstring(e.a) & " " & to_hstring(e.be)
+              severity error;
+          end if;
+        end if;
+      end if;
+    end loop;
+    if nerr = 0 and nchk = NCYC - X_PIPE then
+      report "ENGXG PASS X_PIPE=" & integer'image(X_PIPE) & " checks=" & integer'image(nchk)
+        severity note;
+    else
+      report "ENGXG FAIL X_PIPE=" & integer'image(X_PIPE) & " checks=" &
+             integer'image(nchk) & " errors=" & integer'image(nerr) severity failure;
+    end if;
+    done <= true;
+    wait;
+  end process;
+end architecture;

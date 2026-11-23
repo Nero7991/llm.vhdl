@@ -350,6 +350,13 @@ entity fk33_engine is
     -- hunk matches the three lines after it.
     A_TILED : boolean := false;
     A_CLK_SPLIT : boolean := false;
+    -- THE x GROUP PORT, plan docs/superpowers/plans/2026-11-17-a-job-overhead.md F3:
+    -- forwarded to matvec_int4_desc_axi, which refuses it unless A_TILED (XW_NEEDS).
+    -- false: d_x_g* are ignored.  X_PIPE register stages sit between d_x_g* and the
+    -- activation memory so the block-design crossing is register to register; the card
+    -- top's A_X_PIPE must equal it (rtl/a_io.vhd raises x_done only after them).
+    A_X_WIDE : boolean := false;
+    X_PIPE : natural := 1;
 
     -- LEVER AIDLE, forwarded to matvec_int4_desc_axi -> matvec_int4 ->
     -- weight_streamer -> all {NLANE} read ports, and to this engine's own
@@ -483,6 +490,13 @@ entity fk33_engine is
     d_x_we         : in  std_logic := '0';
     d_x_waddr      : in  std_logic_vector(15 downto 0) := (others => '0');
     d_x_wdata      : in  std_logic_vector(15 downto 0) := (others => '0');
+    -- THE x GROUP WRITE (F3): 8 elements of group d_x_gaddr, lane l iff d_x_gbe(l).
+    -- Fixed widths (a block-design port).  Inert unless A_X_WIDE; never in the same
+    -- cycle as d_x_we or the host's x write (act_mem_dp asserts it).
+    d_x_gwe        : in  std_logic := '0';
+    d_x_gaddr      : in  std_logic_vector(15 downto 0) := (others => '0');
+    d_x_gdata      : in  std_logic_vector(127 downto 0) := (others => '0');
+    d_x_gbe        : in  std_logic_vector(7 downto 0) := (others => '0');
     -- The live x exponent for the job, read by the unit only when
     -- USE_XEXP_PORT is true (above).  Held stable by the driver for the whole
     -- job: fk33_llama_top's ga_desc latches it before `u_start` rises and
@@ -569,6 +583,15 @@ architecture rtl of fk33_engine is
   signal x_we_mux    : std_logic;
   signal x_waddr_mux : std_logic_vector(15 downto 0);
   signal x_wdata_mux : std_logic_vector(15 downto 0);
+  -- the x group write's X_PIPE register stages (F3); stage 0 is the port
+  type xg_t is record
+    we : std_logic;
+    a  : std_logic_vector(15 downto 0);
+    d  : std_logic_vector(127 downto 0);
+    be : std_logic_vector(7 downto 0);
+  end record;
+  type xga_t is array (0 to X_PIPE) of xg_t;
+  signal xg : xga_t := (others => ('0', (others => '0'), (others => '0'), (others => '0')));
 
   -- results.  Left unconnected on purpose: the host reads results through the
   -- engine's own Y_IDX / Y_LO / Y_HI / Y_EXP registers, and exporting a
@@ -730,6 +753,16 @@ begin
   x_waddr_mux <= d_x_waddr when d_x_we = '1' else x_waddr;
   x_wdata_mux <= d_x_wdata when d_x_we = '1' else x_wdata;
 
+  xg(0) <= (d_x_gwe, d_x_gaddr, d_x_gdata, d_x_gbe);
+  xgp : for i in 1 to X_PIPE generate
+    process(core_clk) is
+    begin
+      if rising_edge(core_clk) then
+        xg(i) <= xg(i-1);
+      end if;
+    end process;
+  end generate;
+
   collide : process(core_clk) is
   begin
     if rising_edge(core_clk) then
@@ -760,6 +793,7 @@ begin
       FAST_POP      => FAST_POP,
       A_TILED       => A_TILED,
       A_CLK_SPLIT   => A_CLK_SPLIT,
+      A_X_WIDE      => A_X_WIDE,
       DUAL_CLK      => true,
       C_S_AXI_DATA_WIDTH => 32,
       C_S_AXI_ADDR_WIDTH => 8
@@ -804,6 +838,10 @@ begin
       x_we     => x_we_mux,
       x_waddr  => x_waddr_mux,
       x_wdata  => x_wdata_mux,
+      x_gwe    => xg(X_PIPE).we,
+      x_gaddr  => xg(X_PIPE).a,
+      x_gdata  => xg(X_PIPE).d,
+      x_gbe    => xg(X_PIPE).be,
       x_exp_in => d_x_exp,
 
       y_we     => y_we,

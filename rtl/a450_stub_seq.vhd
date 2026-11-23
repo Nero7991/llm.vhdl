@@ -14,7 +14,10 @@ entity a450_stub_seq is
     NPORTS_W : positive := 24;
     NPORTS_S : positive := 3;
     ADDR_W   : positive := 40;
-    ROWS_IF  : positive := 48
+    ROWS_IF  : positive := 48;
+    -- plan 2026-11-17-a-job-overhead T2: load x 8 elements a write through the tiled
+    -- array's group port (A_X_WIDE on the card) instead of the element port
+    XG       : boolean := false
   );
   port(
     clk, rst  : in  std_logic;
@@ -35,6 +38,10 @@ entity a450_stub_seq is
     x_we      : out std_logic;
     x_waddr   : out std_logic_vector(15 downto 0);
     x_wdata   : out std_logic_vector(15 downto 0);
+    x_gwe     : out std_logic := '0';
+    x_gaddr   : out std_logic_vector(15 downto 0) := (others => '0');
+    x_gdata   : out std_logic_vector(127 downto 0) := (others => '0');
+    x_gbe     : out std_logic_vector(7 downto 0) := (others => '0');
     y_we      : in  std_logic;
     y_data    : in  std_logic_vector(ROWS_IF*64-1 downto 0);
     y_exp     : in  std_logic_vector(31 downto 0);
@@ -81,7 +88,7 @@ begin
   begin
     if rising_edge(clk) then
       lf <= lf(30 downto 0) & (lf(31) xor lf(21) xor lf(1) xor lf(0));
-      start <= '0'; cb_we <= '0'; x_we <= '0';
+      start <= '0'; cb_we <= '0'; x_we <= '0'; x_gwe <= '0';
       -- observe everything the DUT emits
       if y_we = '1' then
         v := acc;
@@ -96,10 +103,23 @@ begin
          xor fold(6) xor fold(7) xor err xor sat_event;
       case st is
         when T_X =>
-          x_we <= '1';
-          x_waddr <= std_logic_vector(to_unsigned(cnt, 16));
-          x_wdata <= std_logic_vector(lf(15 downto 0));
-          if cnt = 63 then cnt <= 0; st <= T_CB; else cnt <= cnt + 1; end if;
+          if XG then
+            -- 64 elements as 8 groups, every lane a different function of lf so no
+            -- two lanes fold together, and a random lane enable
+            x_gwe   <= '1';
+            x_gaddr <= std_logic_vector(to_unsigned(cnt, 16));
+            for l in 0 to 7 loop
+              x_gdata(l*16+15 downto l*16) <=
+                std_logic_vector(lf(15 downto 0) xor to_unsigned(l * 4099 + 1, 16));
+            end loop;
+            x_gbe   <= std_logic_vector(lf(23 downto 16));
+            if cnt = 7 then cnt <= 0; st <= T_CB; else cnt <= cnt + 1; end if;
+          else
+            x_we <= '1';
+            x_waddr <= std_logic_vector(to_unsigned(cnt, 16));
+            x_wdata <= std_logic_vector(lf(15 downto 0));
+            if cnt = 63 then cnt <= 0; st <= T_CB; else cnt <= cnt + 1; end if;
+          end if;
         when T_CB =>
           cb_we <= '1';
           cb_addr <= std_logic_vector(to_unsigned(cnt, 4));

@@ -83,6 +83,24 @@ EXEMPT = {
         'false is the pair bench only.',
 }
 
+# TEMPORARY EXEMPTIONS, each scoped to the ONE entity named and each with the row
+# that ends it.  Unlike EXEMPT these are not decisions that the arm needs no row:
+# the row is planned and has not landed.  The check REFUSES once that row exists
+# (by its label in row_gen() or by the generic appearing in any row), so an
+# entry here cannot outlive its row silently: delete it in the commit that adds
+# the row.
+#   name -> (entities, row label that removes it, reason).  `entities` is the exact
+#   set of reachable declaring entities the entry covers; one more declaring entity
+#   is UNACCOUNTED again, so a lever threaded further up needs this entry widened
+#   on purpose.  The row that ends it must bind the generic on the outermost one.
+#
+# A_X_KEEP and A_X_WIDE were here (ending at row d_aio) through Tasks 4, 6 and 7.
+# Task 9 Step 8 added that row (fk33_llama_top with A_DRAIN_WIDE, A_X_KEEP and
+# A_X_WIDE all true) and the entries are deleted in the same commit: the check
+# REFUSES a TEMP_EXEMPT entry whose row already exists (see stale_temp below),
+# so they cannot be left in place.
+TEMP_EXEMPT = {}
+
 # Arms whose non-default value IS bound by a `sim/ooc_*.tcl` or `*_run.sh`
 # harness, read out of a literal in the script text.  Kept as an explicit list
 # rather than re-derived, because several of those scripts take their top and
@@ -193,6 +211,23 @@ def rows_covered(path):
     return names
 
 
+def row_labels(path):
+    """Row labels defined in elab_check_run.sh's row_gen() (`label) echo ...;;`)."""
+    labels = set()
+    inside = False
+    for raw in open(path, errors='replace'):
+        if raw.startswith('row_gen()'):
+            inside = True
+            continue
+        if inside and raw.startswith('}'):
+            break
+        if inside:
+            m = re.match(r'^\s*([\w|]+)\)\s*echo\b', raw)
+            if m:
+                labels.update(m.group(1).split('|'))
+    return labels
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--repo', default=os.path.join(os.path.dirname(
@@ -210,6 +245,20 @@ def main():
               'other half of this check' % runner)
         return 1
     covered = rows_covered(runner)
+    labels = row_labels(runner)
+
+    # a temporary exemption whose ending row has landed is a refusal, not a pass
+    stale_temp = []
+    for nm, (ent, row, _why) in sorted(TEMP_EXEMPT.items()):
+        if row in labels or nm in covered:
+            stale_temp.append((nm, ent, row))
+    if stale_temp:
+        for nm, ent, row in stale_temp:
+            print('ELABROWS FAIL: TEMP_EXEMPT %s (on %s) outlived its row: row %r or a '
+                  'binding of %s now exists in sim/elab_check_run.sh. Delete the entry '
+                  'from TEMP_EXEMPT in sim/check_elab_rows.py.'
+                  % (nm, ','.join(ent), row, nm))
+        return 1
 
     findings = []
     census = []
@@ -230,6 +279,10 @@ def main():
                 status = 'elab-row'
             elif nm in EXEMPT:
                 status = 'exempt'
+            elif nm in TEMP_EXEMPT and sorted(reach) == sorted(TEMP_EXEMPT[nm][0]):
+                # scoped: only while the reachable declaring entities are exactly the
+                # ones named, so a later entity declaring the same name is not covered
+                status = 'temp-exempt'
             else:
                 status = 'UNACCOUNTED'
                 findings.append((nm, missing, sorted(ents)))
@@ -261,6 +314,9 @@ def main():
              sum(1 for r in census if r[2] == 'ooc-covered'),
              sum(1 for r in census if r[2] == 'exempt'),
              sum(1 for r in census if r[2] == 'unreachable-entity')))
+    temp = [r[0] for r in census if r[2] == 'temp-exempt']
+    if temp:
+        print('ELABROWS TEMP_EXEMPT (pending rows, see TEMP_EXEMPT): %s' % ', '.join(temp))
     return 0
 
 

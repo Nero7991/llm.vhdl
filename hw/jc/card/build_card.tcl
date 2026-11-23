@@ -43,6 +43,13 @@ set clk_mhz   [expr {$clk_idx >= 0 ? [lindex $argv [expr {$clk_idx + 1}]] : 200}
 # implementation strategy from run_card.sh --impl (default | congestion | explore)
 set impl_idx  [lsearch -exact $argv -impl]
 set impl      [expr {$impl_idx >= 0 ? [lindex $argv [expr {$impl_idx + 1}]] : "default"}]
+# aclk_a setup over-constraint from run_card.sh --overconstrain-ns (plan 2026-11-17-a-job-
+# overhead Task 1; the a450 gate's option, hw/jc/a450/build_a450.tcl): `none` or a period
+# in ns.  Placement and routing see aclk_a's setup paths at that period (added setup
+# uncertainty on aclk_a -> aclk_a); it is RELEASED before the routed checkpoint, so every
+# report, the JCCARD_WNS gate and the bitstream are timed at the real period.
+set oc_idx    [lsearch -exact $argv -overconstrain]
+set ocns      [expr {$oc_idx >= 0 ? [lindex $argv [expr {$oc_idx + 1}]] : "none"}]
 set TCK_P 37.037
 set DNA_DIV 10
 set CORE_LOADER "*u_jc_core/"
@@ -65,6 +72,10 @@ if {![string is integer -strict $clk_mhz] || $clk_mhz < 50 || $clk_mhz > 250} { 
 puts "JCCARD_CLK_CORE_MHZ $clk_mhz"
 if {$impl ni {default congestion explore}} { jcc_fail "-impl $impl is not default, congestion or explore" }
 puts "JCCARD_IMPL $impl"
+if {$ocns ne "none" && (![string is double -strict $ocns] || $ocns <= 0)} {
+  jcc_fail "-overconstrain '$ocns' is not none or a positive period in ns"
+}
+puts "JCCARD_OVERCONSTRAIN_ARG $ocns"
 
 # BSCAN census, as a proc so it can be run twice (Task 9 fix round 1, CRITICAL C2):
 # once right after opt_design (cheap: the design is not yet placed or routed) and
@@ -185,7 +196,7 @@ update_compile_order -fileset sources_1
 #    and it refuses the build if rtl/model_cfg_pkg.vhd (the 9B binding) is already
 #    in sources_1 -- so this script must never add that file.
 set CARD_2008 {
-  rtl/bc_port_grant.vhd rtl/a_desc_adapter.vhd rtl/a_job_counter.vhd rtl/attn_emit.vhd
+  rtl/bc_port_grant.vhd rtl/a_desc_adapter.vhd rtl/a_job_counter.vhd rtl/a_io.vhd rtl/attn_emit.vhd
   rtl/fixed_luts_pkg.vhd rtl/attn_gate.vhd rtl/attn_kv_quant.vhd rtl/attn_mac_array.vhd
   rtl/divider_rs.vhd rtl/attn_recip.vhd rtl/attn_rope.vhd rtl/attn_score_q12.vhd
   rtl/attn_softmax.vhd rtl/imrope_pkg.vhd rtl/attn_twiddle.vhd rtl/fixed_pkg.vhd
@@ -461,9 +472,19 @@ if {[catch {
   set ::a450_split 0
   if {[llength [get_cells -quiet -hierarchical -filter {NAME =~ "*/clk_wiz_a/*" && IS_PRIMITIVE == 1 && REF_NAME =~ "MMCM*"}]] > 0} {
     source $repo/hw/jc/a450/a450_cdc.tcl
-    a450_cdc "*/eng/inst/eng/g_tiled.dut/g_split.u/back/go_r_reg/C" \
-             "*/eng/inst/eng/g_tiled.dut/g_split.u/fast/dist/s_start_reg/C"
+    lassign [a450_cdc "*/eng/inst/eng/g_tiled.dut/g_split.u/back/go_r_reg/C" \
+             "*/eng/inst/eng/g_tiled.dut/g_split.u/fast/dist/s_start_reg/C"] ::a450_cc ::a450_ca
     set ::a450_split 1
+    # the over-constraint, as the gate applies it (build_a450.tcl): extra setup
+    # uncertainty on aclk_a -> aclk_a only; the CDC bounds keep the real period
+    if {$ocns ne "none"} {
+      set oc_p [get_property PERIOD $::a450_ca]
+      set ::jcc_oc_extra [expr {$oc_p - $ocns}]
+      if {$::jcc_oc_extra <= 0} { error "-overconstrain $ocns is not below the aclk_a period $oc_p" }
+      set ::jcc_oc_clk [get_property NAME $::a450_ca]
+      set_clock_uncertainty -setup $::jcc_oc_extra -from $::a450_ca -to $::a450_ca
+      puts "JCCARD_OVERCONSTRAIN aclk_a $::jcc_oc_clk period $oc_p timed at $ocns: setup uncertainty +$::jcc_oc_extra (place and route only)"
+    }
     set ::a450_tc [regsub {/back/go_r_reg/C$} [get_pins -hierarchical -filter {NAME =~ */eng/inst/eng/g_tiled.dut/g_split.u/back/go_r_reg/C}] {}]
     set ::a450_bd [regsub {/eng/inst/eng/g_tiled\.dut/g_split\.u$} $::a450_tc {}]
     if {$::a450_bd eq $::a450_tc} { error "a450: block design instance not found above $::a450_tc" }
@@ -479,8 +500,19 @@ if {[catch {
     if {$npb < 2 || [llength $::a450_pb_expect] != 24 || $nip != 10} {
       error "a450 floorplan: $npb column pblocks, [llength $::a450_pb_expect] tiles, $nip IP cells (want >= 2, 24, 10)"
     }
+    # the card (B, C, norms, a_io, the sequencer) in SLR1 (docs/debugging/
+    # 2026-11-20_jccard-ajob-card-into-slr0.md): left free, the placer put 26k of its sites
+    # into SLR0 on jccard_ajob1b/1c and pushed 5 tiles out of their columns; on jccard_a450s3,
+    # which closed the floorplan, it had put 96% of them in SLR1 on its own.
+    set cc [get_cells -quiet "$::a450_bd/card"]
+    if {[llength $cc] != 1} { error "card pblock: [llength $cc] cells named $::a450_bd/card" }
+    set pbc [create_pblock pb_card_slr1]
+    add_cells_to_pblock $pbc $cc
+    resize_pblock $pbc -add "CLOCKREGION_X0Y4:CLOCKREGION_X7Y7"
+    puts "JCCARD_CARD_PBLOCK pb_card_slr1 cell $cc range [get_property GRID_RANGES $pbc]"
   } else {
     puts "JCCARD_A450_SPLIT off"
+    if {$ocns ne "none"} { error "-overconstrain $ocns needs the a450 split (aclk_a); this BD has none" }
   }
 
   # the GTG MMCM's site and dedicated route (jc_card.xdc; finding 3): read back, because a
@@ -627,7 +659,19 @@ proc jcc_a450_placed {} {
   set bad [concat $vb $bad]
   puts "JCCARD_A450_PBLOCKS placed pblocks $npb tiles_inside $nt ip_inside $ni min_in_column [format %.3f $smin] failures [llength $bad]"
   foreach b $bad { puts "JCCARD_A450_PBLOCKS_BAD $b" }
-  if {[llength $bad] > 0 || $nt != 24 || $ni != 10} { jcc_fail "a450 floorplan after placement: [llength $bad] failure(s), $nt/24 tiles, $ni/10 IP cells inside" }
+  set cl [get_cells -quiet -hierarchical -filter "IS_PRIMITIVE && NAME =~ $::a450_bd/card/* && LOC != \"\""]
+  set s0 0; set s1 0
+  foreach r [get_property CLOCK_REGION [get_sites -quiet -of_objects $cl]] {
+    if {[regexp {^X\d+Y(\d+)$} $r -> y] && $y <= 3} { incr s0 } else { incr s1 }
+  }
+  puts "JCCARD_CARD_SLR sites_slr0 $s0 sites_slr1 $s1"
+  if {[llength $bad] > 0 || $nt != 24 || $ni != 10} {
+    # keep the refused placement for diagnosis (jccard_ajob1b, 2026-11-20: the refusal left
+    # nothing to inspect and a rerun cost 1.5 h)
+    write_checkpoint -force $::bd/placed_refused.dcp
+    puts "JCCARD_A450_PLACED_DCP $::bd/placed_refused.dcp"
+    jcc_fail "a450 floorplan after placement: [llength $bad] failure(s), $nt/24 tiles, $ni/10 IP cells inside"
+  }
 }
 if {$impl eq "explore"} {
   place_design -directive ExtraTimingOpt
@@ -650,10 +694,43 @@ if {$impl eq "explore"} {
   route_design
 }
 set post_wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
-puts "JCCARD_POST_ROUTE_WNS $post_wns"
+# Task 1 fix round 1 (I1): these two reports are captured before the over-constraint is
+# released (below, just before the checkpoint) -- while it is still in force they are
+# timed at the tightened aclk_a period, not the real one.  Give them a distinct, _OC
+# name whenever that is the case, so no tool mistakes either for a real-period result;
+# JCCARD_WNS below, after release, is the only aclk_a-period truth for the gate.
+if {[info exists ::jcc_oc_clk]} {
+  puts "JCCARD_POST_ROUTE_WNS_OC $post_wns"
+} else {
+  puts "JCCARD_POST_ROUTE_WNS $post_wns"
+}
 if {$impl eq "explore" || ($impl eq "congestion" && $post_wns < 0)} {
   phys_opt_design -directive AggressiveExplore
-  puts "JCCARD_POST_ROUTE_PHYSOPT_WNS [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]"
+  set post_physopt_wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+  if {[info exists ::jcc_oc_clk]} {
+    puts "JCCARD_POST_ROUTE_PHYSOPT_WNS_OC $post_physopt_wns"
+  } else {
+    puts "JCCARD_POST_ROUTE_PHYSOPT_WNS $post_physopt_wns"
+  }
+}
+# release the over-constraint (Task 1): the checkpoint, every report, JCCARD_WNS and the
+# bitstream are timed at the real aclk_a period.  Refused unless the worst aclk_a ->
+# aclk_a setup slack moves by exactly the uncertainty removed, which is the proof it was
+# in force through place and route.
+# I2 (fix round 1, controller-rejected: no change to the landing value): -setup 0 here
+# is Vivado's own default user clock uncertainty, not a new, more lenient override --
+# no XDC in this repo sets one on aclk_a (grep -rn "set_clock_uncertainty" hw/jc/
+# hw/fk33/ shows none before this diff), so releasing to 0 restores the same default
+# aclk_a already ran under before --overconstrain-ns was applied, not a looser one.
+if {[info exists ::jcc_oc_clk]} {
+  set oc_c [get_clocks $::jcc_oc_clk]
+  set oc_w0 [get_property SLACK [get_timing_paths -setup -from $oc_c -to $oc_c -max_paths 1 -nworst 1]]
+  set_clock_uncertainty -setup 0 -from $oc_c -to $oc_c
+  set oc_w1 [get_property SLACK [get_timing_paths -setup -from $oc_c -to $oc_c -max_paths 1 -nworst 1]]
+  puts "JCCARD_OVERCONSTRAIN_RELEASED aclk_a slack $oc_w0 at the over-constraint, $oc_w1 at the real period (removed $::jcc_oc_extra)"
+  if {$oc_w0 eq "" || $oc_w1 eq "" || abs(($oc_w1 - $oc_w0) - $::jcc_oc_extra) > 0.002} {
+    jcc_fail "over-constraint release: aclk_a slack moved [expr {$oc_w1 - $oc_w0}], expected $::jcc_oc_extra"
+  }
 }
 write_checkpoint -force $bd/jc_card_routed.dcp
 # the link bounds must still be in force on the routed design (written first, so a refusal

@@ -1489,7 +1489,7 @@ SLOW_TBS="sim:tb_gdn_block sim:tb_gdn_block_vec sim:tb_gdn_emit_chain
           tb:tb_llama_engine_axi tb:tb_layer tb:tb_layer_fsm tb:tb_matmul
           tb:tb_weights_pkg
           sim:tb_mv4i_tiled sim:tb_mv4i_tiled_hbmnr sim:tb_matvec_fk33_desc_tiled
-          sim:tb_mv4i_tiled_hbmrst"
+          sim:tb_mv4i_tiled_hbmrst sim:tb_matvec_fk33_desc_tiled_xg"
 # NORMALISED to single-space separated, and this is load bearing.  SLOW_TBS is
 # written across several lines for readability, so the separator between the
 # last entry on one line and the first on the next is a NEWLINE.  A membership
@@ -2084,6 +2084,17 @@ printf 'srvstories\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 printf 'c4stale\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 
 # ---------------------------------------------------------------------------
+# engxg -- THE GENERATED ENGINE CELL'S x GROUP PATH, BY VALUE.
+# ---------------------------------------------------------------------------
+# Plan 2026-11-17-a-job-overhead F3 (Task 7 fix round 2): hw/fk33/rtl/fk33_engine.vhd's
+# X_PIPE register stages and its `eng` map of x_g* were reached by no value bench (the
+# planner above does not scan hw/fk33/rtl).  sim/engxg/run_engxg.sh analyses the real
+# engine against a probe matvec_int4_desc_axi cut from the real entity and checks every
+# cycle at X_PIPE 1 and 2 (about 10 s).  Teeth: a stage-skewed field or a missing stage
+# fails it within two cycles.
+printf 'engxg\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
+
+# ---------------------------------------------------------------------------
 # elabrows -- a BOOLEAN GENERIC ARM THAT NO SYNTHESISER HAS EVER BEEN GIVEN.
 # ---------------------------------------------------------------------------
 # MEASURED 2026-09-20 by TRACK HDRCOST: `SCORE_HDR_TREE=1` had passed a
@@ -2369,6 +2380,7 @@ tb_timeout() {   # <suite:name> -> seconds for its `ghdl -r`; never below --time
     # quiet including analysis; the margin is for a loaded gate
     sim:tb_mv4i_tiled_hbmrst)        [ "$t" -lt 1800 ] && t=1800 ;;
     sim:tb_matvec_fk33_desc_tiled)   [ "$t" -lt 7200 ] && t=7200 ;;
+    sim:tb_matvec_fk33_desc_tiled_xg) [ "$t" -lt 7200 ] && t=7200 ;;
   esac
   echo "$t"
 }
@@ -2476,6 +2488,7 @@ tb_args() {   # extra `ghdl -r` arguments for $1
     sim:tb_matvec_fk33_desc_xexp) echo "--stop-time=200ms --stop-delta=1000000" ;;
     # The a450 tiled A behind the same descriptor plane (plan 2026-11-12 Task 8).
     sim:tb_matvec_fk33_desc_tiled) echo "--stop-time=200ms --stop-delta=1000000" ;;
+    sim:tb_matvec_fk33_desc_tiled_xg) echo "--stop-time=200ms --stop-delta=1000000" ;;
     # sim/run_matvec.sh stages 4 and 4b, first row of each sweep.
     sim:tb_act_mem)          echo "-gELEMS=544 -gBLK=32 -gLANES=4 --stop-time=500ms" ;;
     sim:tb_axi_rd_port)      echo "-gMAXOUT=2 -gDEPTH=64 -gSTALL=3 --stop-time=200ms" ;;
@@ -2740,7 +2753,7 @@ tb_prereq() {   # <suite:name> -> a path that must be readable, or the row skips
   case "$1" in
     sim:tb_matvec_fk33|sim:tb_matvec_fk33_desc|\
     sim:tb_matvec_fk33_desc_dual|sim:tb_matvec_fk33_desc_xexp|\
-    sim:tb_matvec_fk33_desc_tiled)
+    sim:tb_matvec_fk33_desc_tiled|sim:tb_matvec_fk33_desc_tiled_xg)
       echo "${MV4I_FK33_FILE:-/mnt/storage/llama-models/qwen35-9b-mv4i/blk.11.attn_k.weight.mv4i}" ;;
     *) : ;;
   esac
@@ -2763,7 +2776,7 @@ tb_pass_marker() {
     # Printed only after all 22 cases have been judged and the failure count
     # asserted to zero, so a truncated run is a NOVERDICT rather than a pass.
     sim:tb_matvec_fk33_desc|sim:tb_matvec_fk33_desc_dual|sim:tb_matvec_fk33_desc_xexp|\
-    sim:tb_matvec_fk33_desc_tiled)
+    sim:tb_matvec_fk33_desc_tiled|sim:tb_matvec_fk33_desc_tiled_xg)
                          echo 'every checked mutation is refused' ;;
     sim:tb_hbm_tg)       echo 'recovers a known bandwidth at every port count' ;;
     # The tb/ suite states its verdict as "PASS:<unit>" almost everywhere and
@@ -2965,6 +2978,7 @@ declare -A SELFCHECK_CMD=(
   [bdports]="python3 $REPO/sim/check_bd_ports.py"
   [srvstories]="make -s -C $REPO/server test-stories"
   [c4stale]="python3 $REPO/hw/fk33/gen_compose4_top.py --check"
+  [engxg]="bash $REPO/sim/engxg/run_engxg.sh"
   [elabrows]="python3 $REPO/sim/check_elab_rows.py"
   [gdnstale]="python3 $REPO/sim/ooc_gdnadapt_extract.py --check $REPO/rtl/llama_top.vhd"
   [shapechk]="python3 $REPO/sim/check_model_shape.py"
@@ -3105,7 +3119,7 @@ run_one() {   # run_one <suite:name> <top-entity> <vectors-csv> <files...>
   case "${key#*:}" in
     seamgate_*) run_seam "$key"; return ;;
     graygate)   run_graygate "$key"; return ;;
-    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
+    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|engxg|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
   esac
   [ "$vecs" = "-" ] && vecs=""
   local tb="${key#*:}" suite="${key%%:*}"

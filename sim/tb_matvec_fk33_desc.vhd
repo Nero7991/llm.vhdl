@@ -175,7 +175,13 @@ entity tb_matvec_fk33_desc is
     -- counter is (a450 final review I1), on clk, and must equal sum(CYCLES) exactly,
     -- answer with mclk stopped and clear on UTIL_CLR.
     TILED   : boolean := false;
-    SPLIT   : boolean := false
+    SPLIT   : boolean := false;
+    -- plan 2026-11-17-a-job-overhead F3: load x through the DUT's group port (A_X_WIDE,
+    -- 8 elements a write, every third group split into two writes with complementary
+    -- lane enables and x"DEAD" in the disabled lanes, idle gaps between groups)
+    -- instead of the element port.  Needs TILED.  The values every case checks are the
+    -- same, so a group load that lands one element wrong fails the element-exact oracle.
+    XG      : boolean := false
   );
   port(
     -- Unconnected when this entity is the simulation top, which is how
@@ -470,6 +476,14 @@ architecture sim of tb_matvec_fk33_desc is
   signal x_we    : std_logic := '0';
   signal x_waddr : std_logic_vector(15 downto 0) := (others => '0');
   signal x_wdata : std_logic_vector(15 downto 0) := (others => '0');
+  signal x_gwe   : std_logic := '0';
+  signal x_gaddr : std_logic_vector(15 downto 0) := (others => '0');
+  signal x_gdata : std_logic_vector(127 downto 0) := (others => '0');
+  signal x_gbe   : std_logic_vector(7 downto 0) := (others => '0');
+  -- the first write's lane enables for a split group (XG); the second write takes the
+  -- complement.  Halves, alternate lanes, pairs, one lane.
+  type xg_split_t is array (0 to 3) of std_logic_vector(7 downto 0);
+  constant xg_split : xg_split_t := ("00001111", "01010101", "00110011", "10000000");
 
   -- -------------------------------------------------------------- result
   signal y_we   : std_logic;
@@ -675,7 +689,7 @@ begin
                 DESC_MAXB => 16, WDOG_LIMIT => 4096,
                 USE_XEXP_PORT => XEXP_PORT,
                 DUAL_CLK => DUAL, CB_STYLE => CB_STYLE, FAST_POP => FASTP,
-                A_TILED => TILED, A_CLK_SPLIT => SPLIT,
+                A_TILED => TILED, A_CLK_SPLIT => SPLIT, A_X_WIDE => XG,
                 C_S_AXI_ADDR_WIDTH => 8)
     port map(
       s_axi_aclk => clk, s_axi_aresetn => aresetn, m_aclk => mclk,
@@ -701,6 +715,7 @@ begin
       m_rdata => m_rdata, m_rlast => m_rlast,
 
       x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+      x_gwe => x_gwe, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
       -- Driven unconditionally.  At USE_XEXP_PORT = false the design ignores
       -- it, so there is nothing to guard; at true it is the ONLY correct
       -- source, because the descriptor word is sabotaged in that case.
@@ -1232,6 +1247,8 @@ begin
   -- The driver: build, program, run, judge -- once per case.
   -- =====================================================================
   drv : process
+    -- the XG load's own accounting (enabled lanes, disabled lanes, writes)
+    variable xg_nlane, xg_noff, xg_nwr : natural := 0;
     variable rd : std_logic_vector(31 downto 0);
     variable ec : integer;
     variable st : std_logic_vector(31 downto 0);
@@ -1536,12 +1553,60 @@ begin
 
     -- Activations go in once: act_mem_striped is a RAM and is not cleared by
     -- reset, so every case below runs against the same x vector.
-    for k in 0 to t_cols-1 loop
-      x_we    <= '1';
-      x_waddr <= std_logic_vector(to_unsigned(k, 16));
-      x_wdata <= xv(k);
-      wait until rising_edge(clk);
-    end loop;
+    if XG then
+      -- One group of 8 per write, with 0..2 idle cycles between groups.  Every third
+      -- group (g mod 3 = 1) goes in as TWO writes with complementary lane enables,
+      -- the first under xg_split(g/3 mod 4) and the second under its complement, and
+      -- x"DEAD" in each write's DISABLED lanes.  So a group port that ignores x_gbe
+      -- (or ties it high anywhere between here and act_mem_dp) leaves x"DEAD" in the
+      -- first write's lanes and fails the element-exact oracle.  This matters because
+      -- the trace this row reads has t_cols = 4096: every group is full, and without
+      -- the split no write would ever carry a disabled lane.  Lanes past t_cols are
+      -- disabled as well (no such lane at 4096; kept for other shapes).
+      for g in 0 to (t_cols + 7) / 8 - 1 loop
+        for wr in 0 to 1 loop
+          if wr = 0 or g mod 3 = 1 then
+            x_gwe   <= '1';
+            x_gaddr <= std_logic_vector(to_unsigned(g, 16));
+            for l in 0 to 7 loop
+              -- lane l is enabled in this write when it is a real element and, for a
+              -- split group, belongs to this write's half of the mask
+              if g*8 + l < t_cols and
+                 (g mod 3 /= 1 or ((xg_split((g/3) mod 4)(l) = '1') = (wr = 0))) then
+                x_gbe(l) <= '1';
+                x_gdata(l*16+15 downto l*16) <= xv(g*8 + l);
+                xg_nlane := xg_nlane + 1;
+              else
+                x_gbe(l) <= '0';
+                x_gdata(l*16+15 downto l*16) <= x"DEAD";
+                xg_noff := xg_noff + 1;
+              end if;
+            end loop;
+            wait until rising_edge(clk);
+            x_gwe <= '0';
+            xg_nwr := xg_nwr + 1;
+          end if;
+        end loop;
+        for i in 1 to g mod 3 loop wait until rising_edge(clk); end loop;
+      end loop;
+      x_gwe <= '0';
+      -- the load must have written every element exactly once and carried disabled
+      -- lanes, or the claim above is not what ran
+      assert xg_nlane = t_cols and xg_noff > 0
+        report "XG load: " & integer'image(xg_nlane) & " lanes enabled for " &
+               integer'image(t_cols) & " columns, " & integer'image(xg_noff) &
+               " disabled -- MISMATCH" severity failure;
+      report "XG load: " & integer'image(xg_nwr) & " group writes, " &
+             integer'image(xg_nlane) & " lanes enabled, " & integer'image(xg_noff) &
+             " lanes disabled (x""DEAD"")" severity note;
+    else
+      for k in 0 to t_cols-1 loop
+        x_we    <= '1';
+        x_waddr <= std_logic_vector(to_unsigned(k, 16));
+        x_wdata <= xv(k);
+        wait until rising_edge(clk);
+      end loop;
+    end if;
     x_we <= '0';
     wait until rising_edge(clk);
 

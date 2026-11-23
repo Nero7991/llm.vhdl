@@ -113,8 +113,8 @@ row_top() {
   case "$1" in
     teeth|c_base|c_tree) echo attn_block;;
     swg_base|swg_w1|swg_w8) echo swiglu_mem;;
-    a_base|a_chkjob|a_tiled|a_tsplit) echo matvec_int4_desc_axi;;
-    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor) echo fk33_llama_top;;
+    a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled) echo matvec_int4_desc_axi;;
+    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio) echo fk33_llama_top;;
     *) return 1;;
   esac
 }
@@ -136,9 +136,15 @@ row_gen() {
     # plane, with the tiles on s_axi_aclk (the Task 8 card) and on m_aclk (Task 9)
     a_tiled)  echo "$AGEN A_TILED=true A_CLK_SPLIT=false";;
     a_tsplit) echo "$AGEN A_TILED=true A_CLK_SPLIT=true";;
+    # plan 2026-11-17-a-job-overhead F3: the x group port, tiled (must elaborate) and
+    # on the non-tiled arm (XW_NEEDS must refuse it: the teeth of that guard)
+    a_xw)     echo "$AGEN A_TILED=true A_CLK_SPLIT=true A_X_WIDE=true";;
+    a_xw_untiled) echo "$AGEN A_X_WIDE=true";;
     d_card)   echo "$DCARD";;
     d_hostwin) echo "$DCARD HOST_WINDOW=true";;
     d_adw)    echo "$DCARD A_DRAIN_WIDE=true";;
+    # plan 2026-11-17-a-job-overhead: all three of unit A's levers, as JC_A_LEVERS=1
+    d_aio)    echo "$DCARD A_DRAIN_WIDE=true A_X_KEEP=true A_X_WIDE=true";;
     d_swgw1)  echo "$DCARD SWG_WIDE=true SWG_LANES=1";;
     d_swgw8)  echo "$DCARD SWG_WIDE=true SWG_LANES=8";;
     d_normanchor) echo "$DCARD NORM_ANCHOR=true";;
@@ -149,10 +155,10 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled) echo fail;; *) echo pass;; esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit}"
+ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled d_aio}"
 
 vivado_present() {
   local p e

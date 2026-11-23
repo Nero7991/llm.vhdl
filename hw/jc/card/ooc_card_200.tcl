@@ -109,7 +109,7 @@ set VHDL_FILES [list \
   rtl/a_util_ctr.vhd rtl/matvec_int4_desc_axi.vhd \
   hw/fk33/rtl/fk33_engine.vhd \
   rtl/fk33_seam.vhd \
-  rtl/bc_port_grant.vhd rtl/a_desc_adapter.vhd rtl/a_job_counter.vhd rtl/attn_emit.vhd \
+  rtl/bc_port_grant.vhd rtl/a_desc_adapter.vhd rtl/a_job_counter.vhd rtl/a_io.vhd rtl/attn_emit.vhd \
   rtl/fixed_luts_pkg.vhd rtl/attn_gate.vhd rtl/attn_kv_quant.vhd rtl/attn_mac_array.vhd \
   rtl/divider_rs.vhd rtl/attn_recip.vhd rtl/attn_rope.vhd rtl/attn_score_q12.vhd \
   rtl/attn_softmax.vhd rtl/imrope_pkg.vhd rtl/attn_twiddle.vhd rtl/fixed_pkg.vhd \

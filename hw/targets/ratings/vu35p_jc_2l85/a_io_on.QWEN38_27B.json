@@ -1,0 +1,51 @@
+{
+  "achieved_mhz": 218.53146853146856,
+  "ceiling_mhz": 637.3486297004462,
+  "deps": [
+    "rtl/a_io.vhd",
+    "rtl/a_io_ooc.vhd",
+    "rtl/act_mem_dp.vhd",
+    "rtl/llama_map_pkg.vhd",
+    "rtl/model_cfg_pkg.vhd",
+    "rtl/region_mem.vhd",
+    "rtl/util_pkg.vhd"
+  ],
+  "device": "vu35p_jc_2l85",
+  "evidence": "MEASURED, one draw; below the routed noise floor (0.4-0.75 ns) differences are not results",
+  "fmax_is_lower_bound": false,
+  "key": "871fe6988f8aa539f098d77885ea3dc66346b31bb9bbd579c32fb32469347d0b",
+  "levers": [],
+  "limited_by": "routing",
+  "mem": {
+    "cap": "6G",
+    "lane": "local",
+    "peak": 6411866112,
+    "swap_peak": 0
+  },
+  "model": "QWEN38_27B",
+  "part": "xcvu35p-fsvh2104-2L-e",
+  "route": {
+    "end": "u_dut/rm/g_region[1].bank_reg_1_2/ENARDEN",
+    "levels": 11,
+    "start": "u_dut/u/ew_addr_reg[2]/C",
+    "unrouted": 0,
+    "whs": 0.02,
+    "wns": -0.576
+  },
+  "route_mhz": 218.53146853146856,
+  "row": "a_io_on",
+  "synth": {
+    "levels": 13,
+    "wns": 0.157
+  },
+  "target_ns": 4.0,
+  "tier": "anchor",
+  "util": {
+    "BRAM": 200,
+    "DSP": 0,
+    "FF": 2515,
+    "LUT": 18971,
+    "URAM": 0
+  },
+  "vivado": "2023.2"
+}

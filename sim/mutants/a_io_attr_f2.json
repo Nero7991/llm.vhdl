@@ -1,0 +1,71 @@
+{
+ "tb": "tb_a_io",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/model_cfg_pkg.vhd",
+  "rtl/llama_map_pkg.vhd",
+  "rtl/region_mem.vhd",
+  "rtl/act_mem_dp.vhd",
+  "rtl/a_io.vhd",
+  "sim/tb_a_io.vhd"
+ ],
+ "stop_time": "50ms",
+ "timeout_s": 1800,
+ "generics": [
+  "-gKEEP=false"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "M9",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the record ignores the element write port",
+   "old": "(t_el_we = '1' and t_el_wreg = r) or ",
+   "new": ""
+  },
+  {
+   "tag": "M10",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the record ignores the group write port",
+   "old": " or (t_g_we = '1' and to_integer(t_g_wreg) = r)",
+   "new": ""
+  },
+  {
+   "tag": "M11",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "go does not clear the record",
+   "old": "if rst = '1' or tok_go = '1' then",
+   "new": "if rst = '1' then"
+  },
+  {
+   "tag": "M12",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the record does not compare the source region",
+   "old": " and t_src = j_src",
+   "new": ""
+  },
+  {
+   "tag": "M13",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the record does not compare n_cols",
+   "old": " and t_cols = j_cols",
+   "new": ""
+  },
+  {
+   "tag": "M14",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the flag is honoured blindly (no refusal)",
+   "old": "if A_X_KEEP and j_xkeep = '1' and t_ok = '1' then",
+   "new": "if A_X_KEEP and j_xkeep = '1' then"
+  }
+ ]
+}

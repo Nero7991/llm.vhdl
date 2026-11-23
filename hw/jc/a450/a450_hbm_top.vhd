@@ -976,6 +976,11 @@ architecture rtl of a450_hbm_top is
   signal cb_addr : std_logic_vector(3 downto 0);
   signal cb_data : std_logic_vector(7 downto 0);
   signal x_waddr, x_wdata : std_logic_vector(15 downto 0);
+  -- the x group write (plan 2026-11-17-a-job-overhead T2): the stub loads x through it
+  signal x_gwe : std_logic;
+  signal x_gaddr : std_logic_vector(15 downto 0);
+  signal x_gdata : std_logic_vector(127 downto 0);
+  signal x_gbe : std_logic_vector(7 downto 0);
   signal m_arvalid, m_arready, m_rvalid, m_rready, m_rlast : std_logic_vector(27-1 downto 0);
   signal m_araddr : std_logic_vector(27*33-1 downto 0);
   signal m_arlen : std_logic_vector(27*8-1 downto 0);
@@ -1000,6 +1005,7 @@ begin
              x_exp => x_exp, out_mode => out_mode, w_base => w_base, w_beats => w_beats,
              s_base => s_base, s_beats => s_beats, cb_we => cb_we, cb_addr => cb_addr,
              cb_data => cb_data, x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+             x_gwe => x_gwe, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
              m_arvalid => m_arvalid, m_arready => m_arready, m_araddr => m_araddr,
              m_arlen => m_arlen, m_arsize => m_arsize, m_arburst => m_arburst,
              m_rvalid => m_rvalid, m_rready => m_rready, m_rdata => m_rdata,
@@ -1008,12 +1014,13 @@ begin
              dbg_rtile => open, dbg_words => open);
 
   stub : entity work.a450_stub_seq
-    generic map(NPORTS_W => 24, NPORTS_S => 3, ADDR_W => 33, ROWS_IF => 48)
+    generic map(NPORTS_W => 24, NPORTS_S => 3, ADDR_W => 33, ROWS_IF => 48, XG => true)
     port map(clk => clk_core, rst => rst, start => start, n_rows => n_rows, n_cols => n_cols,
              out_shift => out_shift, w_exp => w_exp, x_exp => x_exp, out_mode => out_mode,
              w_base => w_base, w_beats => w_beats, s_base => s_base, s_beats => s_beats,
              cb_we => cb_we, cb_addr => cb_addr, cb_data => cb_data,
              x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+             x_gwe => x_gwe, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
              y_we => y_we, y_data => y_data, y_exp => y_exp, done => done, err => err,
              sat_event => sat, jobs => open, obs => s_obs);
 

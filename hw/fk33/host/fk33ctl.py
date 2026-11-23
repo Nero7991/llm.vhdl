@@ -122,7 +122,8 @@ SEAM_FAULT = ((1 << 0, "SMP_OVF    the logits FIFO lost beats"),
               (1 << 2, "GATE_DROP  the region lock refused a write"),
               (1 << 3, "UNIT_STUB  a STUB unit produced a result"),
               (1 << 4, "E_COLL     OP_E_COLL issued at NCARDS=1"),
-              (1 << 5, "KV         attn_kv_axi's sticky error"))
+              (1 << 5, "KV         attn_kv_axi's sticky error"),
+              (1 << 6, "XKEEP_REF  a FLG_X_KEEP skip A could not confirm (copied anyway; the program is wrong)"))
 SEAM_ERR = {0: "NONE", 1: "POS", 2: "NSTEP", 3: "ALIGN", 4: "STACK",
             5: "RSVD", 6: "DESC", 7: "HALT", 8: "SEQ"}
 

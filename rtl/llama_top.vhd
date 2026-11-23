@@ -853,6 +853,13 @@ entity llama_top is
     -- did; see `CHK_A_DRAIN_WIDE` for the one shape rule TRUE imposes.
     A_DRAIN_WIDE : boolean := false;
 
+    -- UNIT A's x COPY ON THE GROUP READ PORT: plan 2026-11-17-a-job-overhead, F3.
+    -- TRUE makes unit A the group READ port's third client (`rgmux`, `greq`), driven by
+    -- the card's `ga_desc` through rtl/a_io.vhd.  Nothing in this file drives `ar_*`:
+    -- `ga_real` copies x one element per cycle and ignores the generic, so llama_top's
+    -- own configurations are unchanged whatever its value.  DEFAULT FALSE.
+    A_X_WIDE : boolean := false;
+
     -- SUBSYSTEM B's LANE COUNTS.  These are the exact set `sim/tb_gdn_block.vhd`
     -- defaults to and `sim/run_gdn_block.sh` runs, which matters: the minimum
     -- legal `RECUR_SLOTS` in `gdn_recur_pipe` is SHAPE-DEPENDENT, so a smaller
@@ -1486,6 +1493,11 @@ architecture rtl of llama_top is
   signal aw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal aw_data : std_logic_vector(LANES*MANT_W-1 downto 0)
                  := (others => '0');
+  -- Unit A's group-READ face, driven by the card's a_io when A_X_WIDE (F3).  Tied off
+  -- here, like `aw_*`, so every other configuration presents a constant to `rgmux`.
+  signal ar_en   : std_logic := '0';
+  signal ar_reg  : unsigned(7 downto 0) := (others => '0');
+  signal ar_addr : unsigned(GA_W-1 downto 0) := (others => '0');
   -- `seq_vec_res`'s half of the group READ port, renamed from the bare
   -- `r_en`/`r_addr` for the same reason its write face was renamed to
   -- `vw_*`: the instantiation must name the CLIENT's port, not the region
@@ -1883,9 +1895,13 @@ begin
   -- straight through.  Same selection rule as `wgmux`, and with SWG_WIDE
   -- false this process reduces to two wires -- textually what the file had.
   -- ----------------------------------------------------------------------
-  rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr) is
+  rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr,
+                  ar_en, ar_addr) is
   begin
-    if SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
+    if A_X_WIDE and act_unit = U_A then
+      r_en   <= ar_en;
+      r_addr <= ar_addr;
+    elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
       r_en   <= swr_en;
       r_addr <= swr_addr;
     else
@@ -1936,10 +1952,15 @@ begin
   -- ----------------------------------------------------------------------
   greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel : boolean;
+    variable a_sel, s_sel, ar_sel : boolean;
   begin
     if rising_edge(clk) then
       a_sel := A_DRAIN_WIDE and act_unit = U_A;
+      ar_sel := A_X_WIDE and act_unit = U_A;
+      assert not (ar_en = '1' and not ar_sel)
+        report "llama_top: unit A requested the group READ port while the mux was "
+             & "pointing elsewhere.  A's x copy reads another client's address."
+        severity failure;
       s_sel := SWG_WIDE and act_unit = U_V and act_vop = V_SWG;
       nw := 0;
       if aw_we = '1' then nw := nw + 1; end if;
@@ -1972,6 +1993,11 @@ begin
       assert not (vrd_en = '1' and s_sel)
         report "llama_top: seq_vec_res requested the group READ port while "
              & "the mux was pointing at the SwiGLU adapter."
+        severity failure;
+      assert not (vrd_en = '1' and ar_sel)
+        report "llama_top: seq_vec_res requested the group READ port while "
+             & "the mux was pointing at unit A's x copy (A_X_WIDE).  It will "
+             & "consume whatever A's address returned."
         severity failure;
 
       -- (c).  Gated on `rst` because a client's outputs are 'U' before its
@@ -2006,7 +2032,12 @@ begin
             severity failure;
         end if;
 
-        if swr_en = '1' then
+        if ar_en = '1' then
+          assert r_en = '1' and r_addr = ar_addr
+            report "llama_top: unit A was the only client requesting the group "
+                 & "READ port and the port is not carrying its address."
+            severity failure;
+        elsif swr_en = '1' then
           assert r_en = '1' and r_addr = swr_addr
             report "llama_top: the SwiGLU adapter was the only client "
                  & "requesting the group READ port and the port is not "

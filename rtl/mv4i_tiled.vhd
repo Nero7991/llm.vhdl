@@ -70,6 +70,12 @@ entity mv4i_tiled is
     x_we      : in  std_logic;
     x_waddr   : in  std_logic_vector(15 downto 0);
     x_wdata   : in  std_logic_vector(15 downto 0);
+    -- the x GROUP write (plan 2026-11-17-a-job-overhead F3): 8 elements of group
+    -- x_gaddr, lane l iff x_gbe(l), on clk; never in the same cycle as x_we
+    x_gwe     : in  std_logic := '0';
+    x_gaddr   : in  std_logic_vector(15 downto 0) := (others => '0');
+    x_gdata   : in  std_logic_vector(127 downto 0) := (others => '0');
+    x_gbe     : in  std_logic_vector(7 downto 0) := (others => '0');
     m_arvalid : out std_logic_vector(NPORTS_W+NPORTS_S-1 downto 0);
     m_arready : in  std_logic_vector(NPORTS_W+NPORTS_S-1 downto 0);
     m_araddr  : out std_logic_vector((NPORTS_W+NPORTS_S)*ADDR_W-1 downto 0);
@@ -110,6 +116,7 @@ begin
                x_exp => x_exp, out_mode => out_mode, w_base => w_base, w_beats => w_beats,
                s_base => s_base, s_beats => s_beats, cb_we => cb_we, cb_addr => cb_addr,
                cb_data => cb_data, x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+               x_gwe => x_gwe, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
                m_arvalid => m_arvalid, m_arready => m_arready, m_araddr => m_araddr,
                m_arlen => m_arlen, m_arsize => m_arsize, m_arburst => m_arburst,
                m_rvalid => m_rvalid, m_rready => m_rready, m_rdata => m_rdata,
@@ -129,6 +136,7 @@ begin
                x_exp => x_exp, out_mode => out_mode, w_base => w_base, w_beats => w_beats,
                s_base => s_base, s_beats => s_beats, cb_we => cb_we, cb_addr => cb_addr,
                cb_data => cb_data, x_we => x_we, x_waddr => x_waddr, x_wdata => x_wdata,
+               x_gwe => x_gwe, x_gaddr => x_gaddr, x_gdata => x_gdata, x_gbe => x_gbe,
                m_arvalid => m_arvalid, m_arready => m_arready, m_araddr => m_araddr,
                m_arlen => m_arlen, m_arsize => m_arsize, m_arburst => m_arburst,
                m_rvalid => m_rvalid, m_rready => m_rready, m_rdata => m_rdata,

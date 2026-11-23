@@ -344,7 +344,12 @@ entity fk33_seam is
     f_gate_drop  : in  std_logic := '0';
     f_unit_stub  : in  std_logic := '0';
     f_e_coll     : in  std_logic := '0';
-    f_kv_err     : in  std_logic := '0'
+    f_kv_err     : in  std_logic := '0';
+    -- bit 6 (plan 2026-11-17-a-job-overhead F2): the program asked unit A to skip an x
+    -- copy that A's own record of its activation memory could not confirm.  A copied
+    -- anyway, so the VALUES are right and the PROGRAM is wrong (tools/dprog_oracle.py
+    -- C10 refuses such a program).  Sticky until seq_rst, in the card.
+    f_xkeep_ref  : in  std_logic := '0'
   );
 end entity;
 
@@ -1143,6 +1148,7 @@ begin
               rv(3) := f_unit_stub;
               rv(4) := f_e_coll;
               rv(5) := f_kv_err;
+              rv(6) := f_xkeep_ref;
             when A_WIN_DATA   =>
               case to_integer(r_win_sel) is
                 when W_DESC =>

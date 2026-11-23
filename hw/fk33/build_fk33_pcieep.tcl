@@ -259,6 +259,7 @@ update_compile_order -fileset sources_1
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/bc_port_grant.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/a_desc_adapter.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/a_job_counter.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/a_io.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/attn_emit.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_luts_pkg.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/attn_gate.vhd
@@ -312,6 +313,7 @@ add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/hw/fk33/rtl/fk33_card.v
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/bc_port_grant.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/a_desc_adapter.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/a_job_counter.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/a_io.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/attn_emit.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/fixed_luts_pkg.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/attn_gate.vhd}]
@@ -363,13 +365,13 @@ set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vh
 # READ BACK.  A path that did not match leaves the file at VHDL-93 and
 # the failure is 400 lines later in a generated bd.v, naming neither
 # the file nor the standard.
-foreach f {/home/orencollaco/GitHub/llama.vhdl/rtl/bc_port_grant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_desc_adapter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_job_counter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_luts_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_gate.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_quant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_mac_array.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/divider_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_recip.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_rope.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_score_q12.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_softmax.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/imrope_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_twiddle.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_head_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_silu.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_y_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_emit_chain.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_capture.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_recur_pipe.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_scalar.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/l2norm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_job_seq.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_tap_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_w_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_store.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/model_cfg_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/llama_map_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/region_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/vec_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/swiglu_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/sampler_stream.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_desc_fetch.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_opdec.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_region_lock.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_issue.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_res.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fk33_llama_top.vhd} {
+foreach f {/home/orencollaco/GitHub/llama.vhdl/rtl/bc_port_grant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_desc_adapter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_job_counter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_io.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_luts_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_gate.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_quant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_mac_array.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/divider_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_recip.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_rope.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_score_q12.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_softmax.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/imrope_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_twiddle.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_head_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_silu.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_y_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_emit_chain.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_capture.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_recur_pipe.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_scalar.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/l2norm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_job_seq.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_tap_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_w_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_store.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/model_cfg_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/llama_map_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/region_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/vec_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/swiglu_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/sampler_stream.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_desc_fetch.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_opdec.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_region_lock.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_issue.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_res.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fk33_llama_top.vhd} {
     set t [get_property FILE_TYPE [get_files -quiet $f]]
     if {$t ne "VHDL 2008"} {
         error "FK33_CARD FAIL: $f is FILE_TYPE \"$t\", not VHDL 2008."
     }
 }
-puts "FK33_CARD 51 sources set to VHDL 2008 (the two wrapper tops stay VHDL-93)"
+puts "FK33_CARD 52 sources set to VHDL 2008 (the two wrapper tops stay VHDL-93)"
 update_compile_order -fileset sources_1
 
 #create_project $ProjectName ./$ProjectName -part xcvu33p-fsvh2104-2-e-es1
@@ -1338,6 +1340,7 @@ set_property -dict [list CONFIG.CONST_WIDTH {32} CONFIG.CONST_VAL {0}] [get_bd_c
 # f_unit_stub is driven by card/err_unit_stub (FK33_CARD): no tie-off.
 # f_e_coll is driven by card/err_e_coll (FK33_CARD): no tie-off.
 # f_kv_err is driven by card/kv_err (FK33_CARD): no tie-off.
+# f_xkeep_ref is driven by card/err_xkeep_ref (FK33_CARD): no tie-off.
 
 set_property CONFIG.CAPS_CTX {65536} [get_bd_cells fk33_seam_0]
 set_property CONFIG.CAPS_EMBD {4096} [get_bd_cells fk33_seam_0]
@@ -1395,6 +1398,15 @@ connect_bd_net [get_bd_pins core_reset/peripheral_reset]   [get_bd_pins card/rst
 connect_bd_net [get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins bcgrant/rstn]
 
 # ---- the A seam, card <-> eng --------------------------------------------
+# The x group pins (F3, plan 2026-11-17-a-job-overhead) are checked against
+# the live inferred cells here, the FK33_SEAMWIRE pattern, because this is the
+# only place they are wired straight (one clock domain, no fk33_eng_cdc).
+foreach fk33_xgp {card/a_x_gwe card/a_x_gaddr card/a_x_gdata card/a_x_gbe eng/d_x_gwe eng/d_x_gaddr eng/d_x_gdata eng/d_x_gbe} {
+    if {![llength [get_bd_pins -quiet $fk33_xgp]]} {
+        error "FK33_XGWIRE FAIL: pin $fk33_xgp does not exist on the inferred cell; the x group write would be left with no driver, i.e. ZERO."
+    }
+}
+puts "FK33_XGWIRE 8 x group pins exist on both cells"
 connect_bd_net [get_bd_pins card/a_job_index] [get_bd_pins eng/job_index]
 connect_bd_net [get_bd_pins card/a_x_we] [get_bd_pins eng/d_x_we]
 connect_bd_net [get_bd_pins card/a_x_waddr] [get_bd_pins eng/d_x_waddr]
@@ -1407,6 +1419,10 @@ connect_bd_net [get_bd_pins card/a_y_mask] [get_bd_pins eng/d_y_mask]
 connect_bd_net [get_bd_pins card/a_y_exp] [get_bd_pins eng/d_y_exp]
 connect_bd_net [get_bd_pins card/a_job_done] [get_bd_pins eng/d_job_done]
 connect_bd_net [get_bd_pins card/a_job_err] [get_bd_pins eng/d_job_err]
+connect_bd_net [get_bd_pins card/a_x_gwe] [get_bd_pins eng/d_x_gwe]
+connect_bd_net [get_bd_pins card/a_x_gaddr] [get_bd_pins eng/d_x_gaddr]
+connect_bd_net [get_bd_pins card/a_x_gdata] [get_bd_pins eng/d_x_gdata]
+connect_bd_net [get_bd_pins card/a_x_gbe] [get_bd_pins eng/d_x_gbe]
 
 # THE CARD'S AXI-LITE MASTER ONTO THE ENGINE'S CONTROL SLAVE.  Two masters
 # now want eng/s_axi: the host, to place DESC_PTR and the arena base before
@@ -1435,17 +1451,17 @@ connect_bd_intf_net [get_bd_intf_pins engctl/M00_AXI]   [get_bd_intf_pins eng/s_
 # and the seam register behind it would then drive nothing.  The names
 # were checked against fk33_card.vhd when this file was generated; this
 # checks them against the entity Vivado actually inferred.
-foreach fk33_sp {fk33_seam_0/d_busy fk33_seam_0/d_tok_done fk33_seam_0/d_err fk33_seam_0/d_err_code fk33_seam_0/d_err_step fk33_seam_0/d_steps_done fk33_seam_0/d_raddr fk33_seam_0/d_ren fk33_seam_0/hr_data fk33_seam_0/obs_issue fk33_seam_0/obs_tok_pos fk33_seam_0/smp_token fk33_seam_0/smp_n fk33_seam_0/smp_exp fk33_seam_0/d_x_exp_out fk33_seam_0/f_smp_ovf fk33_seam_0/f_lost_beat fk33_seam_0/f_gate_drop fk33_seam_0/f_unit_stub fk33_seam_0/f_e_coll fk33_seam_0/f_kv_err fk33_seam_0/d_go fk33_seam_0/d_abort fk33_seam_0/d_tbl_len fk33_seam_0/d_host_x_exp fk33_seam_0/d_rel_mask fk33_seam_0/d_tok_ack fk33_seam_0/d_rdata fk33_seam_0/d_rvalid fk33_seam_0/hw_we fk33_seam_0/hw_reg fk33_seam_0/hw_addr fk33_seam_0/hw_data fk33_seam_0/hr_reg fk33_seam_0/hr_addr fk33_seam_0/d_a_arena fk33_seam_0/d_bst_base fk33_seam_0/d_bcb_base fk33_seam_0/d_seq_rst fk33_seam_0/d_kv_k_base fk33_seam_0/d_kv_v_base} {
+foreach fk33_sp {fk33_seam_0/d_busy fk33_seam_0/d_tok_done fk33_seam_0/d_err fk33_seam_0/d_err_code fk33_seam_0/d_err_step fk33_seam_0/d_steps_done fk33_seam_0/d_raddr fk33_seam_0/d_ren fk33_seam_0/hr_data fk33_seam_0/obs_issue fk33_seam_0/obs_tok_pos fk33_seam_0/smp_token fk33_seam_0/smp_n fk33_seam_0/smp_exp fk33_seam_0/d_x_exp_out fk33_seam_0/f_smp_ovf fk33_seam_0/f_lost_beat fk33_seam_0/f_gate_drop fk33_seam_0/f_unit_stub fk33_seam_0/f_e_coll fk33_seam_0/f_kv_err fk33_seam_0/f_xkeep_ref fk33_seam_0/d_go fk33_seam_0/d_abort fk33_seam_0/d_tbl_len fk33_seam_0/d_host_x_exp fk33_seam_0/d_rel_mask fk33_seam_0/d_tok_ack fk33_seam_0/d_rdata fk33_seam_0/d_rvalid fk33_seam_0/hw_we fk33_seam_0/hw_reg fk33_seam_0/hw_addr fk33_seam_0/hw_data fk33_seam_0/hr_reg fk33_seam_0/hr_addr fk33_seam_0/d_a_arena fk33_seam_0/d_bst_base fk33_seam_0/d_bcb_base fk33_seam_0/d_seq_rst fk33_seam_0/d_kv_k_base fk33_seam_0/d_kv_v_base} {
     if {![llength [get_bd_pins -quiet $fk33_sp]]} {
         error "FK33_SEAMWIRE FAIL: seam pin $fk33_sp does not exist on the inferred fk33_seam.  Its card pin would be left with no driver, i.e. ZERO."
     }
 }
-foreach fk33_cp {card/busy card/tok_done card/err card/err_code card/err_step card/steps_done card/d_raddr card/d_ren card/hr_data card/obs_issue card/obs_tok_pos card/smp_token card/smp_n card/smp_exp card/x_exp_out card/err_smp_ovf card/err_lost_beat card/err_gate_drop card/err_unit_stub card/err_e_coll card/kv_err card/go card/abort card/tbl_len card/host_x_exp card/rel_mask card/tok_ack card/d_rdata card/d_rvalid card/hw_we card/hw_reg card/hw_addr card/hw_data card/hr_reg card/hr_addr card/a_arena_base card/bst_state_base card/bst_const_base card/seq_rst card/kv_k_base card/kv_v_base} {
+foreach fk33_cp {card/busy card/tok_done card/err card/err_code card/err_step card/steps_done card/d_raddr card/d_ren card/hr_data card/obs_issue card/obs_tok_pos card/smp_token card/smp_n card/smp_exp card/x_exp_out card/err_smp_ovf card/err_lost_beat card/err_gate_drop card/err_unit_stub card/err_e_coll card/kv_err card/err_xkeep_ref card/go card/abort card/tbl_len card/host_x_exp card/rel_mask card/tok_ack card/d_rdata card/d_rvalid card/hw_we card/hw_reg card/hw_addr card/hw_data card/hr_reg card/hr_addr card/a_arena_base card/bst_state_base card/bst_const_base card/seq_rst card/kv_k_base card/kv_v_base} {
     if {![llength [get_bd_pins -quiet $fk33_cp]]} {
         error "FK33_SEAMWIRE FAIL: card pin $fk33_cp does not exist on the inferred fk33_card.  The seam register behind it would reach nothing, and a card input with a VHDL default draws no BD 41-759 when left unconnected."
     }
 }
-puts "FK33_SEAMWIRE 41 seam<->card pins exist on both cells"
+puts "FK33_SEAMWIRE 42 seam<->card pins exist on both cells"
 connect_bd_net [get_bd_pins fk33_seam_0/d_busy] [get_bd_pins card/busy]
 connect_bd_net [get_bd_pins fk33_seam_0/d_tok_done] [get_bd_pins card/tok_done]
 connect_bd_net [get_bd_pins fk33_seam_0/d_err] [get_bd_pins card/err]
@@ -1467,6 +1483,7 @@ connect_bd_net [get_bd_pins fk33_seam_0/f_gate_drop] [get_bd_pins card/err_gate_
 connect_bd_net [get_bd_pins fk33_seam_0/f_unit_stub] [get_bd_pins card/err_unit_stub]
 connect_bd_net [get_bd_pins fk33_seam_0/f_e_coll] [get_bd_pins card/err_e_coll]
 connect_bd_net [get_bd_pins fk33_seam_0/f_kv_err] [get_bd_pins card/kv_err]
+connect_bd_net [get_bd_pins fk33_seam_0/f_xkeep_ref] [get_bd_pins card/err_xkeep_ref]
 connect_bd_net [get_bd_pins fk33_seam_0/d_go] [get_bd_pins card/go]
 connect_bd_net [get_bd_pins fk33_seam_0/d_abort] [get_bd_pins card/abort]
 connect_bd_net [get_bd_pins fk33_seam_0/d_tbl_len] [get_bd_pins card/tbl_len]
@@ -2020,6 +2037,8 @@ set fk33_uncon_bad {}
 foreach cell [get_bd_cells -hierarchical -quiet -filter {VLNV =~ "*:module_ref:*"}] {
     foreach pin [get_bd_pins -quiet -of_objects $cell -filter {DIR == I && INTF == false}] {
         if {[llength [get_bd_nets -quiet -of_objects $pin]] > 0} { continue }
+        if {[info exists fk33_uncon_optional]
+            && [lsearch -exact $fk33_uncon_optional [get_property PATH $pin]] >= 0} { continue }
         lappend fk33_uncon_bad [get_property PATH $pin]
     }
 }

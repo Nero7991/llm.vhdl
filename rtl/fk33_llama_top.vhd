@@ -888,6 +888,13 @@ entity fk33_llama_top is
     -- did; see `CHK_A_DRAIN_WIDE` for the one shape rule TRUE imposes.
     A_DRAIN_WIDE : boolean := false;
 
+    -- UNIT A's x COPY ON THE GROUP READ PORT: plan 2026-11-17-a-job-overhead, F3.
+    -- TRUE makes unit A the group READ port's third client (`rgmux`, `greq`), driven by
+    -- the card's `ga_desc` through rtl/a_io.vhd.  Nothing in this file drives `ar_*`:
+    -- `ga_real` copies x one element per cycle and ignores the generic, so llama_top's
+    -- own configurations are unchanged whatever its value.  DEFAULT FALSE.
+    A_X_WIDE : boolean := false;
+
     -- SUBSYSTEM B's LANE COUNTS.  These are the exact set `sim/tb_gdn_block.vhd`
     -- defaults to and `sim/run_gdn_block.sh` runs, which matters: the minimum
     -- legal `RECUR_SLOTS` in `gdn_recur_pipe` is SHAPE-DEPENDENT, so a smaller
@@ -969,7 +976,18 @@ entity fk33_llama_top is
     -- a_job_counter's N_JOBS and the arena tools/gen_layer_program.py emits.
     -- DERIVED at the 9B shape: 311 A jobs x 512 B = 159,232 B, DMA'd once per
     -- model load rather than once per token.
-    A_N_JOBS : positive := 311
+    A_N_JOBS : positive := 311;
+
+    -- F2 (plan 2026-11-17-a-job-overhead): rtl/a_io.vhd skips an x copy the program
+    -- flags (FLG_X_KEEP) when its own record of A's activation memory confirms it, and
+    -- raises err_xkeep_ref on a flag it cannot confirm (and copies anyway).  DEFAULT
+    -- FALSE: the flag is ignored and every job copies, as before.
+    A_X_KEEP : boolean := false;
+
+    -- Register stages the ENGINE puts on its x group port: fk33_engine X_PIPE, plan
+    -- 2026-11-17-a-job-overhead F3.  a_io raises x_done only after them, so this must
+    -- equal the engine's; hw/jc/card/test_gen_jc_card.py pins the two defaults equal.
+    A_X_PIPE : natural := 1
   );
   port(
     clk : in std_logic;
@@ -1277,6 +1295,14 @@ entity fk33_llama_top is
     a_x_we        : out std_logic;
     a_x_waddr     : out std_logic_vector(15 downto 0);
     a_x_wdata     : out std_logic_vector(15 downto 0);
+    -- THE x GROUP WRITE (F3, plan 2026-11-17-a-job-overhead): LANES = 8 elements of
+    -- group `a_x_gaddr` per cycle, lane l written iff a_x_gbe(l).  FIXED widths, as
+    -- every BD port here (an expression over generics is IP_Flow 19-627); 128 = LANES *
+    -- MANT_W on the card, pinned by CHK_A_X_WIDTH when A_X_WIDE.  Driven only by ga_desc.
+    a_x_gwe       : out std_logic;
+    a_x_gaddr     : out std_logic_vector(15 downto 0);
+    a_x_gdata     : out std_logic_vector(127 downto 0);
+    a_x_gbe       : out std_logic_vector(7 downto 0);
     -- THE LIVE x EXPONENT.  matvec_int4_desc_axi's `x_exp_in`, which the
     -- card's engine now reads (USE_XEXP_PORT => true) INSTEAD of the
     -- descriptor's `x_exp` word.  That word is the one per-token runtime
@@ -1287,6 +1313,9 @@ entity fk33_llama_top is
     -- rises, and held until the next S_GO, so it is stable for the whole job
     -- the way `ga_real` holds `r_xexp` for `matvec_int4`.
     a_x_exp       : out std_logic_vector(31 downto 0);
+    -- F2's sticky fault: a FLG_X_KEEP job whose skip the RTL could not confirm (it
+    -- copied, so the values are right; the PROGRAM is wrong).  Cleared by seq_rst.
+    err_xkeep_ref : out std_logic;
     a_y_we        : in  std_logic := '0';
     a_y_addr      : in  std_logic_vector(15 downto 0) := (others => '0');
     a_y_data      : in  std_logic_vector(A_ROWS_IF*64-1 downto 0) := (others => '0');
@@ -1612,6 +1641,11 @@ architecture rtl of fk33_llama_top is
   signal aw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal aw_data : std_logic_vector(LANES*MANT_W-1 downto 0)
                  := (others => '0');
+  -- Unit A's group-READ face, driven by the card's a_io when A_X_WIDE (F3).  Tied off
+  -- here, like `aw_*`, so every other configuration presents a constant to `rgmux`.
+  signal ar_en   : std_logic := '0';
+  signal ar_reg  : unsigned(7 downto 0) := (others => '0');
+  signal ar_addr : unsigned(GA_W-1 downto 0) := (others => '0');
   -- `seq_vec_res`'s half of the group READ port, renamed from the bare
   -- `r_en`/`r_addr` for the same reason its write face was renamed to
   -- `vw_*`: the instantiation must name the CLIENT's port, not the region
@@ -2025,9 +2059,13 @@ begin
   -- straight through.  Same selection rule as `wgmux`, and with SWG_WIDE
   -- false this process reduces to two wires -- textually what the file had.
   -- ----------------------------------------------------------------------
-  rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr) is
+  rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr,
+                  ar_en, ar_addr) is
   begin
-    if SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
+    if A_X_WIDE and act_unit = U_A then
+      r_en   <= ar_en;
+      r_addr <= ar_addr;
+    elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
       r_en   <= swr_en;
       r_addr <= swr_addr;
     else
@@ -2078,10 +2116,15 @@ begin
   -- ----------------------------------------------------------------------
   greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel : boolean;
+    variable a_sel, s_sel, ar_sel : boolean;
   begin
     if rising_edge(clk) then
       a_sel := A_DRAIN_WIDE and act_unit = U_A;
+      ar_sel := A_X_WIDE and act_unit = U_A;
+      assert not (ar_en = '1' and not ar_sel)
+        report "llama_top: unit A requested the group READ port while the mux was "
+             & "pointing elsewhere.  A's x copy reads another client's address."
+        severity failure;
       s_sel := SWG_WIDE and act_unit = U_V and act_vop = V_SWG;
       nw := 0;
       if aw_we = '1' then nw := nw + 1; end if;
@@ -2114,6 +2157,11 @@ begin
       assert not (vrd_en = '1' and s_sel)
         report "llama_top: seq_vec_res requested the group READ port while "
              & "the mux was pointing at the SwiGLU adapter."
+        severity failure;
+      assert not (vrd_en = '1' and ar_sel)
+        report "llama_top: seq_vec_res requested the group READ port while "
+             & "the mux was pointing at unit A's x copy (A_X_WIDE).  It will "
+             & "consume whatever A's address returned."
         severity failure;
 
       -- (c).  Gated on `rst` because a client's outputs are 'U' before its
@@ -2148,7 +2196,12 @@ begin
             severity failure;
         end if;
 
-        if swr_en = '1' then
+        if ar_en = '1' then
+          assert r_en = '1' and r_addr = ar_addr
+            report "llama_top: unit A was the only client requesting the group "
+                 & "READ port and the port is not carrying its address."
+            severity failure;
+        elsif swr_en = '1' then
           assert r_en = '1' and r_addr = swr_addr
             report "llama_top: the SwiGLU adapter was the only client "
                  & "requesting the group READ port and the port is not "
@@ -2315,7 +2368,10 @@ begin
   -- out of step with the size vector the way a separate constant can.
   -- ======================================================================
   -- the mask llama_top applies, preserved verbatim; see the declarations
-  cm_rega <= "0" & v_reg_a(6 downto 0);
+  -- unit A's x copy names its own source region on the group read port, F3 of
+  -- plan 2026-11-17-a-job-overhead; every other cycle it is the D-vec operand
+  cm_rega <= "0" & ar_reg(6 downto 0) when A_X_WIDE and act_unit = U_A
+             else "0" & v_reg_a(6 downto 0);
   cm_regb <= "0" & v_reg_b(6 downto 0);
   -- `wg_reg`, not `v_reg_d`: the group write port has two clients once
   -- A_DRAIN_WIDE is true, and only `wgmux` knows which one owns the
@@ -4993,14 +5049,14 @@ begin
   -- `d_job_done`/`d_job_err` out, plus its AXI-Lite control map at 0x12000.
   --
   -- WHAT THIS BRANCH KEEPS FROM `ga_real`, verbatim in behaviour:
-  --   S_XRD    reads the source region and streams x into A, with the same
-  --            two-cycle pipeline offset (`k-2`), because `el_rdata` is a
-  --            registered read and the card changes nothing about that.
+  --   S_XRD    waits while rtl/a_io.vhd reads the source region and streams
+  --            x into A (since plan 2026-11-17-a-job-overhead, R1; the copy
+  --            and its two-cycle registered-read offset are a_io's now).
   --   S_SDRAIN waits for the SAMPLER and not for A on a FLG_TO_SMP job, for
   --            the reason `ga_real` states: done at A would let the next go
   --            clear the FIFO with beats still in it, a lost result that no
   --            counter shows.
-  --   S_DRAIN  writes the row buffer back through uw_*.
+  --   S_DRAIN  waits while a_io writes the row buffer back through uw_*.
   --   S_DONE   holds `dn` as a LEVEL until `u_ack`.  Seam rule (2).
   --
   -- WHAT IT DROPS, and why each is safe:
@@ -5046,55 +5102,34 @@ begin
     signal r_xexp   : std_logic_vector(31 downto 0) := (others => '0');
 
     -- ==================================================================
-    -- THE y BUFFER, STORED ONE BEAT PER WORD.
-    --
-    -- ROOT CAUSE, MEASURED 2026-09-16.  This used to be
-    -- `variable yb : buf_t(0 to A_MAXROWS-1)` written inside
-    -- `for rr in 0 to A_ROWS_IF-1 loop` at a DYNAMIC index
-    -- `a := to_integer(unsigned(a_y_addr)) + rr`.  That is A_ROWS_IF
-    -- INDEPENDENT WRITE PORTS, and the port count -- not the size -- is what
-    -- stopped the card building:
-    --
-    --   A_ROWS_IF =  4 (default)  ->  4 ports, Vivado gives up FAST with
-    --                                 [Synth 8-3391], elaboration fails ~3.5 min
-    --   A_ROWS_IF = 48 (the card) -> 48 ports, elaboration NEVER RETURNS,
-    --                                 with no diagnostic of any kind
-    --
-    -- The size theory was refuted by its own control: `A_MAXROWS` forced from
-    -- 12,288 to 512, a 24x reduction, HANGS EXACTLY AS HARD.  Shrinking the
-    -- array does not reduce the number of write ports.  Note that 8-3391's
-    -- text blames the bit count and even suggests `dissolveMemorySizeLimit`;
-    -- taking that advice would have changed nothing.
-    --
-    -- WHY ONE WORD PER BEAT IS AN IDENTITY, from `rtl/matvec_core.vhd`'s
-    -- stated contract rather than from inspection:
-    --   * ":97  Result, ROWS_IF rows per beat, y_addr = BASE row of the tile"
-    --   * `rbase := <tile> * ROWS_IF` at :1065, :1106 and :1300, so `y_addr`
-    --     is ALWAYS a multiple of A_ROWS_IF and the beat index is exactly
-    --     `y_addr / A_ROWS_IF`.  No partial or overlapping beat exists.
-    --   * ":1308  if rbase + rr < n_rows then y_mask(rr) <= '1'", so a lane is
-    --     masked ONLY when its row is past `n_rows`, i.e. only in the final
-    --     tile.  S_DRAIN reads rows 0 .. j_rows-1 and therefore NEVER reads a
-    --     masked lane.  That is why the word below is written WHOLE, with the
-    --     mask deliberately not applied: a per-lane write enable would put
-    --     A_ROWS_IF enables back on the memory and undo the fix, and the lanes
-    --     it would protect are unreadable by construction.
-    --
-    -- A SIGNAL, NOT A VARIABLE, for the reason `zb` and B's `yb` record: a
-    -- variable reads back its own same-cycle write, which no block RAM
-    -- implements, so no `ram_style` can apply to one.  Every write here
-    -- happens on `a_y_we` during S_RUN and the only read is in S_DRAIN,
-    -- entered after `ad_done`, so writes are complete before the first read.
-    -- They overlap only when a beat arrives outside the run window, which
-    -- already sets `f_lost_a` and already reports -- that beat was lost
-    -- regardless, because `d_y_we` has no ready.
+    -- THE y BUFFER IS IN rtl/a_io.vhd (plan 2026-11-17-a-job-overhead, R1),
+    -- with the copy-in and the drain that read and write the region file.  It
+    -- is still one beat per word, written with ONE dynamic index (the reason,
+    -- MEASURED 2026-09-16: A_ROWS_IF independent write ports stopped the card
+    -- elaborating), and still a signal with ram_style block.  `a_y_addr` is
+    -- the tile's BASE row, always a multiple of A_ROWS_IF, so the word index is
+    -- an exact division; the mask is not applied because the drain never reads
+    -- a masked lane (rows past n_rows exist only in the last tile).
     -- ==================================================================
     constant A_YWORDS : positive := (A_MAXROWS + A_ROWS_IF - 1) / A_ROWS_IF;
-    type ybw_t is array (0 to A_YWORDS-1)
-      of std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
-    signal ybw : ybw_t;
-    attribute ram_style : string;
-    attribute ram_style of ybw : signal is "block";
+    -- the job as a_io sees it: latched at issue, held until the next issue
+    signal aj_src, aj_dst : natural range 0 to 255 := 0;
+    signal aj_off, aj_rows, aj_cols : natural range 0 to 65535 := 0;
+    signal aj_xkeep, aj_ynar, aj_xnar : std_logic := '0';
+    signal aj_dst_ok : std_logic := '0';
+    signal io_xgo, io_dgo : std_logic := '0';
+    signal io_xdone, io_ddone : std_logic;
+    -- a_io refused the copy (j_cols > MAXCOLS, nothing copied); `aj_xerr` holds it
+    -- for the job and joins `ad_err` at A's done (tools/gen_cardtop.py GA_XERR_LINES)
+    signal io_xerr : std_logic;
+    signal aj_xerr : std_logic := '0';
+    signal io_ywe   : std_logic;
+    signal io_yword : natural range 0 to A_YWORDS-1;
+    signal io_ydata : std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
+    signal io_xref  : std_logic;
+    -- F3's fixed port widths are LANES * MANT_W = 128 and LANES = 8 on the card
+    constant CHK_A_X_WIDTH : natural :=
+      0 - boolean'pos(A_X_WIDE) * (abs (LANES * MANT_W - 128) + abs (LANES - 8));
 
   begin
     rstn_s <= not rst;
@@ -5151,27 +5186,59 @@ begin
         job_done  => a_job_done, job_err  => a_job_err,
         jobs_issued => a_jobs_issued);
 
+    -- The y beats go straight into a_io's buffer on the cycle they arrive, as
+    -- they went into `ybw` before (no added latency between the last beat and
+    -- A's done).  A beat past the buffer is dropped here and reported below.
+    io_yword <= to_integer(unsigned(a_y_addr)) / A_ROWS_IF
+                when to_integer(unsigned(a_y_addr)) / A_ROWS_IF < A_YWORDS else 0;
+    io_ywe   <= a_y_we and aj_dst_ok
+                when to_integer(unsigned(a_y_addr)) / A_ROWS_IF < A_YWORDS else '0';
+    gyd : for rr in 0 to A_ROWS_IF-1 generate
+      io_ydata((rr+1)*MANT_W-1 downto rr*MANT_W) <= a_y_data(rr*64+MANT_W-1 downto rr*64);
+    end generate;
+
+    -- THE COPY-IN AND THE DRAIN (plan 2026-11-17-a-job-overhead, ruling R1).
+    -- The ordering rule above is a_io's contract: x_done rises on the edge the
+    -- activation memory samples the last x write, and S_GO is entered only after.
+    u_io : entity work.a_io
+      generic map (
+        NREGION => NREGION, REGMAX => REGMAX, LANES => LANES, MANT_W => MANT_W,
+        GA_W => GA_W, ROWS_IF => A_ROWS_IF, MAXROWS => A_MAXROWS, MAXCOLS => REGMAX,
+        A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => A_X_WIDE,
+        X_PIPE => A_X_PIPE)
+      port map (
+        clk => clk, rst => rst, tok_go => go,
+        j_src => aj_src, j_dst => aj_dst, j_off => aj_off, j_rows => aj_rows,
+        j_cols => aj_cols, j_xkeep => aj_xkeep, j_ynarrow => aj_ynar,
+        j_xnarrow => aj_xnar,
+        x_go => io_xgo, x_done => io_xdone, x_err => io_xerr,
+        d_go => io_dgo, d_done => io_ddone,
+        yw_we => io_ywe, yw_word => io_yword, yw_data => io_ydata,
+        er_en => ur_en(U_A), er_reg => ur_reg(U_A), er_addr => ur_addr(U_A),
+        el_rdata => el_rdata,
+        ew_en => uw_en(U_A), ew_reg => uw_reg(U_A), ew_addr => uw_addr(U_A),
+        ew_data => uw_data(U_A),
+        gr_en => ar_en, gr_reg => ar_reg, gr_addr => ar_addr,
+        x_rdata => x_rdata,
+        gw_we => aw_we, gw_reg => aw_reg, gw_addr => aw_addr, gw_be => aw_be,
+        gw_data => aw_data,
+        t_el_we => el_we, t_el_wreg => el_wreg, t_g_we => w_we, t_g_wreg => cm_regd,
+        xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
+        xg_we => a_x_gwe, xg_addr => a_x_gaddr, xg_data => a_x_gdata,
+        xg_be => a_x_gbe,
+        f_xkeep_ref => io_xref, fault_clr => seq_rst);
+    err_xkeep_ref <= io_xref;
+
     ap : process(clk) is
       type st_t is (S_IDLE, S_XRD, S_GO, S_RUN, S_SDRAIN, S_DRAIN, S_DONE);
       variable st : st_t := S_IDLE;
-      -- `yb` is gone; it is the signal `ybw` declared above this process.
-      variable j_src, j_dst, j_off, j_rows, j_cols : natural := 0;
-      variable k, r : natural := 0;
-      -- The write-side beat index, and the read-side cursor pair.  `rword` and
-      -- `rlane` exist so S_DRAIN never divides: `r` rises by one and they
-      -- track it, exactly as `zword`/`zlane` do for `zb`.
+      variable j_dst : natural := 0;
+      -- the beat index of `a_y_addr`, for the past-the-buffer check
       variable w     : natural;
-      variable ywstg : std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
-      variable rword : natural range 0 to A_YWORDS-1 := 0;
-      variable rlane : natural range 0 to A_ROWS_IF-1 := 0;
-      -- The wide drain's lane offset inside the LANES-wide group.
-      variable lane0 : natural range 0 to LANES-1 := 0;
     begin
       if rising_edge(clk) then
-        ur_en(U_A) <= '0';
-        uw_en(U_A) <= '0';
-        aw_we      <= '0';
-        xw_we      <= '0';
+        io_xgo     <= '0';
+        io_dgo     <= '0';
         smp_be_we  <= '0';
         jc_retire  <= '0';
         ad_ack     <= '0';
@@ -5184,17 +5251,28 @@ begin
           if go = '1' then smp_base <= (others => '0'); end if;
 
           if job_issue_oh(U_A) = '1' then
-            j_src  := to_integer(job_src(6 downto 0));
-            j_dst  := to_integer(job_dst(6 downto 0));
-            j_off  := to_integer(job_dst_off(15 downto 0));
-            j_rows := to_integer(job_n_rows(15 downto 0));
-            j_cols := to_integer(job_n_cols(15 downto 0));
+            j_dst   := to_integer(job_dst(6 downto 0));
+            aj_src  <= to_integer(job_src(6 downto 0));
+            aj_dst  <= j_dst;
+            aj_off  <= to_integer(job_dst_off(15 downto 0));
+            aj_rows <= to_integer(job_n_rows(15 downto 0));
+            aj_cols <= to_integer(job_n_cols(15 downto 0));
+            -- FLG_X_KEEP, FLG_Y_NARROW, FLG_X_NARROW (llama_map_pkg); inert in
+            -- a_io unless its lever is built (A_X_KEEP, A_DRAIN_WIDE, A_X_WIDE).
+            -- The bit number is DERIVED from the package's one-hot mask, never a
+            -- literal; tools/gen_cardtop.py GA_DESC_FLAGS refuses a literal index
+            -- and a mask that is not a single bit of job_flags.
+            aj_xkeep <= job_flags(clog2(FLG_X_KEEP));
+            aj_ynar  <= job_flags(clog2(FLG_Y_NARROW));
+            aj_xnar  <= job_flags(clog2(FLG_X_NARROW));
+            if j_dst < NREGION then aj_dst_ok <= '1'; else aj_dst_ok <= '0'; end if;
             ep     <= job_epoch;
             rdy    <= '0';
-            k      := 0;
+            io_xgo <= '1';
+            aj_xerr <= '0';
             st     := S_XRD;
             if SMP_EN then
-              j_smp <= job_flags(1);          -- FLG_TO_SMP, llama_map_pkg:102
+              j_smp <= job_flags(clog2(FLG_TO_SMP));
             else
               j_smp <= '0';
             end if;
@@ -5234,11 +5312,7 @@ begin
             w := to_integer(unsigned(a_y_addr)) / A_ROWS_IF;
             if j_dst < NREGION then
               if w < A_YWORDS then
-                for rr in 0 to A_ROWS_IF-1 loop
-                  ywstg((rr+1)*MANT_W-1 downto rr*MANT_W)
-                    := a_y_data(rr*64+MANT_W-1 downto rr*64);
-                end loop;
-                ybw(w) <= ywstg;
+                null;                 -- written by a_io (io_ywe)
               else
                 f_lost_a <= '1';
                 report "fk33_llama_top: unit A produced tile "
@@ -5252,21 +5326,15 @@ begin
             when S_IDLE => null;
 
             when S_XRD =>
-              if k < j_cols then
-                ur_en(U_A)   <= '1';
-                ur_reg(U_A)  <= j_src;
-                ur_addr(U_A) <= k;
-              end if;
-              if k >= 2 then
-                xw_we   <= '1';
-                xw_addr <= std_logic_vector(to_unsigned(k-2, 16));
-                xw_data <= std_logic_vector(el_rdata);
-              end if;
-              if k = j_cols+1 then
-                k := 0;
+              -- a_io copies x (or keeps it); every element is in A when this rises
+              if io_xdone = '1' then
+                -- A REFUSED COPY STILL STARTS A, as an oversized job did before
+                -- a_io: A applies its own n_cols check (ED_COLS_MAX) to the
+                -- descriptor and the job retires through the adapter; skipping A
+                -- would leave a_job_counter one job behind the arena.  x_err is
+                -- held so the refusal reaches D even when A's check passes.
+                aj_xerr <= io_xerr;
                 st := S_GO;
-              else
-                k := k + 1;
               end if;
 
             when S_GO =>
@@ -5287,7 +5355,7 @@ begin
               r_xexp <= std_logic_vector(resize(exp_rd_data, 32));
               -- `u_start` is a LEVEL held until the adapter is ready, which is
               -- the contract a_desc_adapter states for it.  Every x element is
-              -- already in A: S_XRD ran to k = j_cols+1.
+              -- already in A: a_io raised x_done.
               ad_start <= '1';
               if j_smp = '1' then smp_run <= '1'; end if;
               if ad_ready = '0' then
@@ -5299,7 +5367,7 @@ begin
               if ad_done = '1' then
                 ad_ack    <= '1';
                 jc_retire <= '1';
-                uerr      <= uerr or ad_err;
+                uerr      <= uerr or ad_err or aj_xerr;
                 if j_smp = '1' then
                   -- THE NEXT FLG_TO_SMP JOB'S ROWS START WHERE THIS ONE'S
                   -- ENDED.  `ga_real` has carried this line since the sampler
@@ -5319,10 +5387,10 @@ begin
                   -- Advanced HERE, after the last beat has been pushed with
                   -- the old base, so a window boundary cannot renumber a
                   -- window boundary -- the placement `ga_real` states.
-                  smp_base <= smp_base + j_rows;
+                  smp_base <= smp_base + aj_rows;
                   st := S_SDRAIN;
                 elsif j_dst < NREGION then
-                  r := 0; st := S_DRAIN;
+                  io_dgo <= '1'; st := S_DRAIN;
                 else
                   st := S_DONE;
                 end if;
@@ -5332,78 +5400,17 @@ begin
               smp_run <= '0';
               if smp_empty = '1' then
                 if j_dst < NREGION then
-                  r := 0; st := S_DRAIN;
+                  io_dgo <= '1'; st := S_DRAIN;
                 else
                   st := S_DONE;
                 end if;
               end if;
 
             when S_DRAIN =>
-              -- PATH-INDEPENDENT RESET.  S_DRAIN is entered from TWO places
-              -- (S_RUN directly, and S_SDRAIN on a FLG_TO_SMP job), and
-              -- resetting the cursors at the entry sites instead of here is
-              -- the exact bug the first `zb` rewrite shipped: one path reset
-              -- them and the other did not, which passed structurally and
-              -- computed wrong numbers.  `r = 0` is true on the first cycle
-              -- of S_DRAIN whichever way it was reached.
-              if r = 0 then rword := 0; rlane := 0; end if;
-              if A_DRAIN_WIDE and (j_off mod A_DW_GRP) = 0 then
-                -- ==========================================================
-                -- THE GROUP PATH.  TRACK WIDEDRAIN lever L1, and THIS is the
-                -- copy that runs on the card: `ga_real` is guarded
-                -- `if not A_BEHAV and not A_DESC` and the card sets A_DESC.
-                -- A_ROWS_IF is 48 here and LANES is 8, so A_DW_GRP is 8 and
-                -- a cycle carries a whole group out of one `ybw` word.
-                -- ==========================================================
-                lane0 := (j_off + r) mod LANES;
-                aw_we   <= '1';
-                aw_reg  <= to_unsigned(j_dst, 8);
-                aw_addr <= to_unsigned((j_off + r) / LANES, GA_W);
-                for i in 0 to LANES-1 loop
-                  if i >= lane0 and i < lane0 + A_DW_GRP
-                     and (r + i - lane0) < j_rows then
-                    aw_be(i) <= '1';
-                    aw_data((i+1)*MANT_W-1 downto i*MANT_W)
-                      <= ybw(rword)((rlane+i-lane0+1)*MANT_W-1
-                                    downto (rlane+i-lane0)*MANT_W);
-                  else
-                    aw_be(i) <= '0';
-                    aw_data((i+1)*MANT_W-1 downto i*MANT_W) <= (others => '0');
-                  end if;
-                end loop;
-                if rlane = A_ROWS_IF-A_DW_GRP then
-                  rlane := 0;
-                  if rword /= A_YWORDS-1 then rword := rword + 1; end if;
-                else
-                  rlane := rlane + A_DW_GRP;
-                end if;
-                if r + A_DW_GRP >= j_rows then
-                  st := S_DONE;
-                else
-                  r := r + A_DW_GRP;
-                end if;
-              else
-                -- THE SHIPPING PATH, unchanged.  Also the run-time fallback
-                -- for a descriptor whose `j_off` is not a multiple of
-                -- A_DW_GRP: the group port has no address for it, and slower
-                -- is not the same problem as wrong.
-                uw_en(U_A)   <= '1';
-                uw_reg(U_A)  <= j_dst;
-                uw_addr(U_A) <= j_off + r;
-                uw_data(U_A) <=
-                  signed(ybw(rword)((rlane+1)*MANT_W-1 downto rlane*MANT_W));
-                -- NO CLAMP on `rword`.  It is a constrained `natural range`,
-                -- so an overrun is a loud range error in simulation rather
-                -- than a silently saturated read -- the second lesson from
-                -- `zb`, where a clamp the author added turned a detectable
-                -- fault into wrong numbers.
-                if rlane = A_ROWS_IF-1 then
-                  rlane := 0;
-                  if rword /= A_YWORDS-1 then rword := rword + 1; end if;
-                else
-                  rlane := rlane + 1;
-                end if;
-                if r = j_rows-1 then st := S_DONE; else r := r + 1; end if;
+              -- a_io drains the y buffer (wide when A_DRAIN_WIDE and the job
+              -- allows it, else one row per cycle); the last write is out
+              if io_ddone = '1' then
+                st := S_DONE;
               end if;
 
             when S_DONE =>
@@ -5432,8 +5439,13 @@ begin
     a_job_index   <= (others => '0');
     a_jobs_issued <= (others => '0');
     a_x_we     <= '0';
+    err_xkeep_ref <= '0';
     a_x_waddr  <= (others => '0');
     a_x_wdata  <= (others => '0');
+    a_x_gwe    <= '0';
+    a_x_gaddr  <= (others => '0');
+    a_x_gdata  <= (others => '0');
+    a_x_gbe    <= (others => '0');
     a_x_exp    <= (others => '0');
   end generate;
   ga_real : if not A_BEHAV and not A_DESC generate
