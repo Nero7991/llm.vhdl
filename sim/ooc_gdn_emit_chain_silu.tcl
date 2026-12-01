@@ -47,7 +47,7 @@ foreach SL $sllist {
   puts "======== gdn_emit_chain SILU_LANES=$SL ========"
   create_project -in_memory -part $part
   foreach f {util_pkg fixed_luts_pkg fixed_pkg \
-             gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_emit_chain} {
+             gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_eng_pkg gdn_emit_chain} {
     read_vhdl -vhdl2008 [file join $rtldir $f.vhd]
   }
   synth_design -mode out_of_context -top gdn_emit_chain -part $part \

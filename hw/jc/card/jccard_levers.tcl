@@ -76,10 +76,77 @@ proc jccard_lever_status {name text} {
   return [list on "[llength $toks] occurrence(s), all bound to 1/true"]
 }
 
+# {ok|bad detail}: every `Parameter $name bound to: <v>` token equals $want, at least one
+# found (plan 2026-11-23-b-lanes-nwide: RECUR_LANES, an integer generic).  A missing line
+# is bad, exactly as for a boolean lever: an absence proves nothing.
+proc jccard_param_check {name want text} {
+  set toks [jccard_lever_tokens $name $text]
+  if {[llength $toks] == 0} { return [list bad "no bind line found"] }
+  set uniq [lsort -unique $toks]
+  if {[llength $uniq] != 1 || [lindex $uniq 0] ne $want} {
+    return [list bad "bound {$toks}, expected every occurrence $want"]
+  }
+  return [list ok "[llength $toks] occurrence(s), all bound to $want"]
+}
+
+# ---- plan 2026-11-23-b-lanes-nwide Task 21: B's NB_ENG and CLK_SPLIT -----------------------
+# jccard_b_nb_eng_want <levers> <stamp>: the NB_ENG every bind line must carry.  <stamp> is
+# jc_card_bd.tcl's GENSTAMP value of JC_B_NB_ENG ("(unset)" when unset).  Under JC_B_LEVERS=1
+# the card is NB_ENG 1 (spec rev 4 section 2.8; gen_jc_card.py's default, 3 refused there),
+# so an unset stamp means 1 and a stamped 3 is an error here too (a BD generated before the
+# retirement).  With the levers off the unsplit B has one engine (the RTL default, 1).
+proc jccard_b_nb_eng_want {levers stamp} {
+  if {!$levers} { return 1 }
+  if {$stamp in {"" "(unset)" 1}} { return 1 }
+  error "JC_B_NB_ENG stamp '$stamp' on a levers card: NB_ENG 1 only (3 is retired, spec rev 4 section 2.8)"
+}
+
+# jccard_b_lever_checks <levers> <nb_want> <text>: {{name value ok detail} ...} for NB_ENG and
+# CLK_SPLIT, read from the synthesis trace by their INNER names, every occurrence (R3's
+# method: gdn_block / gdn_emit_chain / gdn_state_store carry NB_ENG, gdn_state_store
+# CLK_SPLIT; the card top's B_* generics have no bind line).  Under the levers both must be
+# present: NB_ENG equal to <nb_want> everywhere, CLK_SPLIT on everywhere.  With the levers
+# off a missing line is allowed (the unsplit B's store may bind none), but a line that is
+# there must read NB_ENG <nb_want> / CLK_SPLIT off.  `ok` is 1 or 0.
+proc jccard_b_lever_checks {levers nb_want text} {
+  set out {}
+  set toks [jccard_lever_tokens NB_ENG $text]
+  if {!$levers && [llength $toks] == 0} {
+    lappend out [list NB_ENG $nb_want 1 "no bind line (levers off: allowed)"]
+  } else {
+    lassign [jccard_param_check NB_ENG $nb_want $text] st det
+    lappend out [list NB_ENG $nb_want [expr {$st eq "ok"}] $det]
+  }
+  lassign [jccard_lever_status CLK_SPLIT $text] st det
+  if {$levers} {
+    lappend out [list CLK_SPLIT $st [expr {$st eq "on"}] $det]
+  } elseif {$st eq "missing"} {
+    lappend out [list CLK_SPLIT off 1 "no bind line (levers off: allowed)"]
+  } else {
+    lappend out [list CLK_SPLIT $st [expr {$st eq "off"}] $det]
+  }
+  return $out
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
 if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info script]]} {
+  # `tclsh jccard_levers.tcl b_checks <levers 0|1> <nb_stamp> <file>`: one CHECK line per
+  # generic ("CHECK <name> <value> <ok> <detail>"), or "ERROR <message>" for a bad stamp
+  if {[llength $argv] == 4 && [lindex $argv 0] eq "b_checks"} {
+    lassign $argv - lv stamp f
+    if {[catch {jccard_b_nb_eng_want $lv $stamp} nw]} { puts "ERROR $nw"; exit 0 }
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_b_lever_checks $lv $nw $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
+  if {[llength $argv] == 3} {
+    set res [jccard_param_check [lindex $argv 0] [lindex $argv 2] [read [open [lindex $argv 1]]]]
+    puts "STATUS [lindex $res 0]"
+    puts "DETAIL [lindex $res 1]"
+    exit 0
+  }
   if {[llength $argv] != 2} {
     puts "usage: tclsh jccard_levers.tcl <parameter-name> <log-excerpt-file>"
     exit 2

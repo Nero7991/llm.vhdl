@@ -1,0 +1,11 @@
+# verbatim excerpt, /mnt/storage/fk33_builds/jccard_ajob1d/proj/jc_card.runs/jcc_card_0_synth_1/jcc_card_0.vds:
+# every RECUR_LANES and NWIDE bind line (jccard_ajob1d: B at 4 lanes, NWIDE off). Copied for
+# hw/jc/card/test_jccard_levers.py (plan 2026-11-23-b-lanes-nwide Task 6); real Vivado output.
+	Parameter RECUR_LANES bound to: 4 - type: integer 
+	Parameter RECUR_LANES bound to: 4 - type: integer 
+	Parameter NWIDE bound to: 0 - type: bool 
+	Parameter RECUR_LANES bound to: 4 - type: integer 
+	Parameter RECUR_LANES bound to: 4 - type: integer 
+	Parameter RECUR_LANES bound to: 4 - type: integer 
+	Parameter RECUR_LANES bound to: 4 - type: integer 
+	Parameter RECUR_LANES bound to: 4 - type: integer 

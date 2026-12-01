@@ -1,0 +1,42 @@
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg REF_NAME=DSP48E2 AREG=2 BREG=0 ACASCREG=2 BCASCREG=0 A_INPUT=DIRECT B_INPUT=DIRECT
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_ALU_INST REF_NAME=DSP_ALU AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_A_B_DATA_INST REF_NAME=DSP_A_B_DATA AREG=2 BREG=0 ACASCREG=2 BCASCREG=0 A_INPUT=DIRECT B_INPUT=DIRECT
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_C_DATA_INST REF_NAME=DSP_C_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_MULTIPLIER_INST REF_NAME=DSP_MULTIPLIER AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_M_DATA_INST REF_NAME=DSP_M_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_OUTPUT_INST REF_NAME=DSP_OUTPUT AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_PREADD_DATA_INST REF_NAME=DSP_PREADD_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_PREADD_INST REF_NAME=DSP_PREADD AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1 REF_NAME=DSP48E2 AREG=0 BREG=2 ACASCREG=0 BCASCREG=2 A_INPUT=DIRECT B_INPUT=DIRECT
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_ALU_INST REF_NAME=DSP_ALU AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_A_B_DATA_INST REF_NAME=DSP_A_B_DATA AREG=0 BREG=2 ACASCREG=0 BCASCREG=2 A_INPUT=DIRECT B_INPUT=DIRECT
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_C_DATA_INST REF_NAME=DSP_C_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_MULTIPLIER_INST REF_NAME=DSP_MULTIPLIER AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_M_DATA_INST REF_NAME=DSP_M_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_OUTPUT_INST REF_NAME=DSP_OUTPUT AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_PREADD_DATA_INST REF_NAME=DSP_PREADD_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_PREADD_INST REF_NAME=DSP_PREADD AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg REF_NAME=DSP48E2 AREG=0 BREG=2 ACASCREG=0 BCASCREG=2 A_INPUT=DIRECT B_INPUT=DIRECT
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_ALU_INST REF_NAME=DSP_ALU AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_A_B_DATA_INST REF_NAME=DSP_A_B_DATA AREG=0 BREG=2 ACASCREG=0 BCASCREG=2 A_INPUT=DIRECT B_INPUT=DIRECT
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_C_DATA_INST REF_NAME=DSP_C_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_MULTIPLIER_INST REF_NAME=DSP_MULTIPLIER AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_M_DATA_INST REF_NAME=DSP_M_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_OUTPUT_INST REF_NAME=DSP_OUTPUT AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_PREADD_DATA_INST REF_NAME=DSP_PREADD_DATA AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_CELL b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_PREADD_INST REF_NAME=DSP_PREADD AREG= BREG= ACASCREG= BCASCREG= A_INPUT= B_INPUT=
+DC14_PATH gsplit1.lbase_k_reg slack 3.014 req 5.000 exception MaxDelay Path 5.000ns -datapath_only start b225_i/card/inst/u/gb_split.u_bsplit/j_layer_reg[3]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_A_B_DATA_INST/A[3] endclk clk_out2_b225_clk_wiz_a_0
+DC14_PATH gsplit1.lbase_m1 slack 4.179 req 5.000 exception MaxDelay Path 5.000ns -datapath_only start b225_i/card/inst/u/gb_split.u_bsplit/j_layer_reg[2]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_A_B_DATA_INST/B[2] endclk clk_out2_b225_clk_wiz_a_0
+DC14_PATH gsplit1.lbase_m_reg slack 2.869 req 5.000 exception MaxDelay Path 5.000ns -datapath_only start b225_i/card/inst/u/gb_split.u_bsplit/j_layer_reg[3]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_A_B_DATA_INST/B[3] endclk clk_out2_b225_clk_wiz_a_0
+DC14_BJ_LAYER cells 6
+DC14_BJ b225_i/card/inst/u/gb_split.u_bsplit/bj_layer_reg[0] loads 8
+DC14_BJ b225_i/card/inst/u/gb_split.u_bsplit/bj_layer_reg[1] loads 7
+DC14_BJ b225_i/card/inst/u/gb_split.u_bsplit/bj_layer_reg[2] loads 9
+DC14_BJ b225_i/card/inst/u/gb_split.u_bsplit/bj_layer_reg[3] loads 8
+DC14_BJ b225_i/card/inst/u/gb_split.u_bsplit/bj_layer_reg[4] loads 5
+DC14_BJ b225_i/card/inst/u/gb_split.u_bsplit/bj_layer_reg[5] loads 4
+DC14_WBCLK slack 0.000 levels 14 start b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_emit/si_data_reg[5]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_emit/u_silu/xq_reg[0][9]/D
+DC14_WBCLK slack 0.014 levels 14 start b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_emit/si_data_reg[5]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_emit/u_silu/xq_reg[0][10]/D
+DC14_WBCLK slack 0.030 levels 14 start b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_emit/si_data_reg[5]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_emit/u_silu/xq_reg[0][6]/D
+DC14_USCAL slack 0.129 levels 22 start b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/sp_b_e_reg[4]/C end b225_i/card/inst/u/gb_split.u_bsplit/u_gdn/u_scal/ip_z_reg[11]/R
+DC14_DONE

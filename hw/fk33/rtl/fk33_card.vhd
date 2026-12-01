@@ -9,6 +9,8 @@
 -- inputs ((unset) means the generator's own default was taken):
 --     env  FK33_A_LEVERS   = (unset)
 --     env  FK33_A_ROWS_IF  = (unset)
+--     env  FK33_B_LEVERS   = (unset)
+--     env  FK33_B_NB_ENG   = (unset)
 --     env  FK33_C_KV_BLOCK = (unset)
 --     env  FK33_C_MAXPOS   = (unset)
 --     env  FK33_MODEL      = (unset)

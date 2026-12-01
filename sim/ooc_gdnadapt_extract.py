@@ -61,7 +61,7 @@ usage: ooc_gdnadapt_extract.py <path/to/llama_top.vhd> <out.vhd> [ENTITY]
 import re
 import sys
 
-START_RE = re.compile(r"^  gb_real : if not B_BEHAV generate\s*$")
+START_RE = re.compile(r"^  gb_real : if not B_BEHAV and not B_CLK_SPLIT generate\s*$")
 # THE COUNTING MUST BE SYMMETRIC, and it was not.  This used to be
 # `^  end generate;\s*$` -- pinned to TWO spaces, i.e. only `gb_real`'s own
 # end.  But the opening test increments `depth` for a generate at ANY indent,
@@ -128,6 +128,7 @@ use std.textio.all;
 use work.util_pkg.all;
 use work.model_cfg_pkg.all;
 use work.llama_map_pkg.all;
+use work.gdn_eng_pkg.all;
 
 entity {ent} is
   generic(
@@ -167,6 +168,17 @@ entity {ent} is
     B_L2_LANES    : positive := 4;
     B_SILU_LANES  : positive := 8;
     B_RMS_LANES   : positive := 4;
+    -- llama_top's B_NWIDE (plan 2026-11-23-b-lanes-nwide), read inside gb_real's
+    -- gen_st_tier; default true as in llama_top.
+    B_NWIDE       : boolean  := true;
+    -- llama_top's B_NB_ENG (plan 2026-11-23-b-lanes-nwide Task 10), read inside gb_real
+    -- (gdn_block, gdn_state_store, the z order); default 1 as in llama_top.
+    B_NB_ENG      : positive := 1;
+    -- llama_top's B_CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 15): `gb_real`'s own
+    -- generate line now reads it (`if not B_BEHAV and not B_CLK_SPLIT`), and that line is
+    -- the first line of the body below.  Default false as in llama_top, so the body
+    -- elaborates exactly as before; the split B is rtl/gdn_bsplit.vhd, not this block.
+    B_CLK_SPLIT   : boolean  := false;
     -- Flattened-port widths.  Defaults cover the 9B region file
     -- (`region_max` is 12288 today, 17408 at 27B) and NREGION.
     AW          : positive := 16;
@@ -305,6 +317,10 @@ architecture rtl of {ent} is
   -- block text below needs no edit.  Line numbers are where each lives in
   -- llama_top.vhd at the time of extraction.
   constant NPORT     : natural  := NUNIT + NVOP;               -- :1092
+  -- B_CLK_SPLIT true would elaborate NO B here: the body is `gb_real`, whose generate is
+  -- `not B_CLK_SPLIT`, and the split B is rtl/gdn_bsplit.vhd (its own entity).  Refused
+  -- loudly rather than synthesised empty (plan 2026-11-23-b-lanes-nwide Task 15, review M4).
+  constant bad_ooc_gdnadapt_is_the_unsplit_b : natural := 0 - boolean'pos(B_CLK_SPLIT);
   -- A conditional expression is not legal in a constant declaration, so the
   -- override goes through a function.
   function pick_maxrows return positive is

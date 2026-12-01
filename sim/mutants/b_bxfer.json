@@ -1,0 +1,89 @@
+{
+ "tb": "tb_gdn_bxfer",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/async_fifo.vhd",
+  "rtl/gdn_bxfer.vhd",
+  "sim/tb_gdn_bxfer.vhd"
+ ],
+ "stop_time": "6ms",
+ "timeout_s": 600,
+ "pass_re": "\\(report note\\): tb_gdn_bxfer: PASS, ",
+ "generics": [],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "X1",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "load room guard one level late (the full off-by-one; survives, finding P11)",
+   "old": "        if l_lvl >= DEPTH - 6 then room <= '0'; else room <= '1'; end if;\n",
+   "new": "        if l_lvl >= DEPTH - 5 then room <= '0'; else room <= '1'; end if;\n",
+   "expect": "PASS"
+  },
+  {
+   "tag": "X1W",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "load room guard 9 levels late",
+   "old": "        if l_lvl >= DEPTH - 6 then room <= '0'; else room <= '1'; end if;\n",
+   "new": "        if l_lvl >= DEPTH + 3 then room <= '0'; else room <= '1'; end if;\n",
+   "expect": "KILLED",
+   "kill_re": "a load word reached a full FIFO"
+  },
+  {
+   "tag": "X2",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "mr_avail ignores the in-flight request (the empty off-by-one)",
+   "old": "        if (avail = '1' and n >= 2) or (avail = '0' and n >= 1) then\n",
+   "new": "        if n >= 1 then\n",
+   "expect": "KILLED",
+   "kill_re": "a save beat was requested from an empty queue"
+  },
+  {
+   "tag": "X3",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "save room guard one level late (the full off-by-one; survives, finding P11)",
+   "old": "        if s_lvl >= DEPTH - 6 then sroom <= '0'; else sroom <= '1'; end if;\n",
+   "new": "        if s_lvl >= DEPTH - 5 then sroom <= '0'; else sroom <= '1'; end if;\n",
+   "expect": "PASS"
+  },
+  {
+   "tag": "X3W",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "save room guard 9 levels late",
+   "old": "        if s_lvl >= DEPTH - 6 then sroom <= '0'; else sroom <= '1'; end if;\n",
+   "new": "        if s_lvl >= DEPTH + 3 then sroom <= '0'; else sroom <= '1'; end if;\n",
+   "expect": "KILLED",
+   "kill_re": "a save word reached a full FIFO"
+  },
+  {
+   "tag": "X1D",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "X1W with the full-FIFO assertion disabled",
+   "old": "        if l_lvl >= DEPTH - 6 then room <= '0'; else room <= '1'; end if;\n        assert not (l_wv = '1' and l_wr = '0')\n",
+   "new": "        if l_lvl >= DEPTH + 3 then room <= '0'; else room <= '1'; end if;\n        assert true or not (l_wv = '1' and l_wr = '0')\n",
+   "expect": "KILLED",
+   "kill_re": "tb_gdn_bxfer: (LOAD MISMATCH|LOAD tag|TIMEOUT)"
+  },
+  {
+   "tag": "X2D",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "X2 with the empty-queue assertion disabled",
+   "old": "  signal bq_n  : natural range 0 to 8 := 0;\n  signal avail : std_logic := '0';\n  signal r1    : std_logic_vector(AXI_DW-1 downto 0) := (others => '0');\nbegin\n  -- ================= LOAD, aclk: pair beats into words =================\n  lpack : process(aclk)\n  begin\n    if rising_edge(aclk) then\n      l_wv <= '0';\n      if load_wrst = '1' then\n        lo_v <= '0'; room <= '0';\n      else\n        if mw_en = '1' then\n          if lo_v = '1' then\n            -- synthesis translate_off\n            assert lo_tag = mw_tag\n              report \"gdn_bxfer: the pairing register's high beat (tag \"\n                   & integer'image(mw_tag) & \") does not match its low beat's tag (\"\n                   & integer'image(lo_tag) & \"): mw_last was missed on an odd-length tag\"\n              severity failure;\n            -- synthesis translate_on\n            l_wd <= pack(mw_tag, '0', mw_data & lo);\n            l_wv <= '1';\n            lo_v <= '0';\n          elsif mw_last = '1' then\n            l_wd <= pack(mw_tag, '1', (AXI_DW-1 downto 0 => '0') & mw_data);\n            l_wv <= '1';\n          else\n            lo   <= mw_data;\n            lo_v <= '1';\n            -- synthesis translate_off\n            lo_tag <= mw_tag;\n            -- synthesis translate_on\n          end if;\n        end if;\n        if l_lvl >= DEPTH - 6 then room <= '0'; else room <= '1'; end if;\n        assert not (l_wv = '1' and l_wr = '0')\n          report \"gdn_bxfer: a load word reached a full FIFO\" severity failure;\n      end if;\n    end if;\n  end process;\n  mw_room <= room;\n\n  lq : entity work.async_fifo\n    generic map(W => FW, DEPTH => DEPTH, OUT_MARGIN => 3, FAST_POP => true)\n    port map(wclk => aclk, wrst => load_wrst, w_valid => l_wv, w_data => l_wd, w_ready => l_wr,\n             w_level => l_lvl, clr => '0', clr_done => open,\n             rclk => bclk, rrst => load_rrst, q_valid => l_qv, q_data => l_qd, q_ready => lw_ready);\n  lw_valid <= l_qv;\n  lw_data  <= l_qd(2*AXI_DW-1 downto 0);\n  lw_half  <= l_qd(2*AXI_DW);\n  lw_tag   <= to_integer(unsigned(l_qd(FW-1 downto 2*AXI_DW+1)));\n\n  -- ================= SAVE, bclk side: room =============================\n  s_wd <= pack(sw_tag, sw_half, sw_data);\n  sq_room : process(bclk)\n  begin\n    if rising_edge(bclk) then\n      if save_wrst = '1' then\n        sroom <= '0';\n      else\n        if s_lvl >= DEPTH - 6 then sroom <= '0'; else sroom <= '1'; end if;\n        assert not (sw_valid = '1' and s_wr = '0')\n          report \"gdn_bxfer: a save word reached a full FIFO\" severity failure;\n      end if;\n    end if;\n  end process;\n  sw_room <= sroom;\n\n  sq : entity work.async_fifo\n    generic map(W => FW, DEPTH => DEPTH, OUT_MARGIN => 3, FAST_POP => true)\n    port map(wclk => bclk, wrst => save_wrst, w_valid => sw_valid, w_data => s_wd, w_ready => s_wr,\n             w_level => s_lvl, clr => '0', clr_done => open,\n             rclk => aclk, rrst => save_rrst, q_valid => s_qv, q_data => s_qd, q_ready => s_qr);\n\n  -- ================= SAVE, aclk side: unpack, queue, serve =============\n  s_qr <= '1' when bq_n <= 5 else '0';\n  sunp : process(aclk)\n    variable n  : integer range -1 to 10;\n    variable wp : natural range 0 to 7;\n  begin\n    if rising_edge(aclk) then\n      if save_rrst = '1' then\n        bq_rp <= 0; bq_wp <= 0; bq_n <= 0; avail <= '0';\n      else\n        n := bq_n; wp := bq_wp;\n        if mr_en = '1' then\n          assert bq_n > 0\n            report \"gdn_bxfer: a save beat was requested from an empty queue\" severity failure;\n          r1    <= bq(bq_rp);\n          bq_rp <= (bq_rp + 1) mod 8;\n          n := n - 1;\n        end if;\n        if s_qv = '1' and s_qr = '1' then\n          bq(wp) <= s_qd(AXI_DW-1 downto 0);\n          wp := (wp + 1) mod 8; n := n + 1;\n          if s_qd(2*AXI_DW) = '0' then\n            bq(wp) <= s_qd(2*AXI_DW-1 downto AXI_DW);\n            wp := (wp + 1) mod 8; n := n + 1;\n          end if;\n        end if;\n        bq_wp <= wp;\n        bq_n  <= n;\n        -- avail = '1' last edge may have let the mover raise a request this edge that is\n        -- not visible here yet: then one beat is spoken for.  avail = '0' last edge\n        -- means no request can be in flight, so one beat suffices (else the last beat\n        -- of an odd save would never be served: MEASURED in planning, 135 of 136).\n        if (avail = '1' and n >= 2) or (avail = '0' and n >= 1) then\n",
+   "new": "  signal bq_n  : integer range -64 to 8 := 0;\n  signal avail : std_logic := '0';\n  signal r1    : std_logic_vector(AXI_DW-1 downto 0) := (others => '0');\nbegin\n  -- ================= LOAD, aclk: pair beats into words =================\n  lpack : process(aclk)\n  begin\n    if rising_edge(aclk) then\n      l_wv <= '0';\n      if load_wrst = '1' then\n        lo_v <= '0'; room <= '0';\n      else\n        if mw_en = '1' then\n          if lo_v = '1' then\n            -- synthesis translate_off\n            assert lo_tag = mw_tag\n              report \"gdn_bxfer: the pairing register's high beat (tag \"\n                   & integer'image(mw_tag) & \") does not match its low beat's tag (\"\n                   & integer'image(lo_tag) & \"): mw_last was missed on an odd-length tag\"\n              severity failure;\n            -- synthesis translate_on\n            l_wd <= pack(mw_tag, '0', mw_data & lo);\n            l_wv <= '1';\n            lo_v <= '0';\n          elsif mw_last = '1' then\n            l_wd <= pack(mw_tag, '1', (AXI_DW-1 downto 0 => '0') & mw_data);\n            l_wv <= '1';\n          else\n            lo   <= mw_data;\n            lo_v <= '1';\n            -- synthesis translate_off\n            lo_tag <= mw_tag;\n            -- synthesis translate_on\n          end if;\n        end if;\n        if l_lvl >= DEPTH - 6 then room <= '0'; else room <= '1'; end if;\n        assert not (l_wv = '1' and l_wr = '0')\n          report \"gdn_bxfer: a load word reached a full FIFO\" severity failure;\n      end if;\n    end if;\n  end process;\n  mw_room <= room;\n\n  lq : entity work.async_fifo\n    generic map(W => FW, DEPTH => DEPTH, OUT_MARGIN => 3, FAST_POP => true)\n    port map(wclk => aclk, wrst => load_wrst, w_valid => l_wv, w_data => l_wd, w_ready => l_wr,\n             w_level => l_lvl, clr => '0', clr_done => open,\n             rclk => bclk, rrst => load_rrst, q_valid => l_qv, q_data => l_qd, q_ready => lw_ready);\n  lw_valid <= l_qv;\n  lw_data  <= l_qd(2*AXI_DW-1 downto 0);\n  lw_half  <= l_qd(2*AXI_DW);\n  lw_tag   <= to_integer(unsigned(l_qd(FW-1 downto 2*AXI_DW+1)));\n\n  -- ================= SAVE, bclk side: room =============================\n  s_wd <= pack(sw_tag, sw_half, sw_data);\n  sq_room : process(bclk)\n  begin\n    if rising_edge(bclk) then\n      if save_wrst = '1' then\n        sroom <= '0';\n      else\n        if s_lvl >= DEPTH - 6 then sroom <= '0'; else sroom <= '1'; end if;\n        assert not (sw_valid = '1' and s_wr = '0')\n          report \"gdn_bxfer: a save word reached a full FIFO\" severity failure;\n      end if;\n    end if;\n  end process;\n  sw_room <= sroom;\n\n  sq : entity work.async_fifo\n    generic map(W => FW, DEPTH => DEPTH, OUT_MARGIN => 3, FAST_POP => true)\n    port map(wclk => bclk, wrst => save_wrst, w_valid => sw_valid, w_data => s_wd, w_ready => s_wr,\n             w_level => s_lvl, clr => '0', clr_done => open,\n             rclk => aclk, rrst => save_rrst, q_valid => s_qv, q_data => s_qd, q_ready => s_qr);\n\n  -- ================= SAVE, aclk side: unpack, queue, serve =============\n  s_qr <= '1' when bq_n <= 5 else '0';\n  sunp : process(aclk)\n    variable n  : integer range -64 to 10;\n    variable wp : natural range 0 to 7;\n  begin\n    if rising_edge(aclk) then\n      if save_rrst = '1' then\n        bq_rp <= 0; bq_wp <= 0; bq_n <= 0; avail <= '0';\n      else\n        n := bq_n; wp := bq_wp;\n        if mr_en = '1' then\n          assert true or bq_n > 0\n            report \"gdn_bxfer: a save beat was requested from an empty queue\" severity failure;\n          r1    <= bq(bq_rp);\n          bq_rp <= (bq_rp + 1) mod 8;\n          n := n - 1;\n        end if;\n        if s_qv = '1' and s_qr = '1' then\n          bq(wp) <= s_qd(AXI_DW-1 downto 0);\n          wp := (wp + 1) mod 8; n := n + 1;\n          if s_qd(2*AXI_DW) = '0' then\n            bq(wp) <= s_qd(2*AXI_DW-1 downto AXI_DW);\n            wp := (wp + 1) mod 8; n := n + 1;\n          end if;\n        end if;\n        bq_wp <= wp;\n        bq_n  <= n;\n        -- avail = '1' last edge may have let the mover raise a request this edge that is\n        -- not visible here yet: then one beat is spoken for.  avail = '0' last edge\n        -- means no request can be in flight, so one beat suffices (else the last beat\n        -- of an odd save would never be served: MEASURED in planning, 135 of 136).\n        if n >= 1 then\n",
+   "expect": "KILLED",
+   "kill_re": "tb_gdn_bxfer: (SAVE MISMATCH|TIMEOUT)"
+  },
+  {
+   "tag": "X3D",
+   "file": "rtl/gdn_bxfer.vhd",
+   "why": "X3W with the full-FIFO assertion disabled",
+   "old": "        if s_lvl >= DEPTH - 6 then sroom <= '0'; else sroom <= '1'; end if;\n        assert not (sw_valid = '1' and s_wr = '0')\n",
+   "new": "        if s_lvl >= DEPTH + 3 then sroom <= '0'; else sroom <= '1'; end if;\n        assert true or not (sw_valid = '1' and s_wr = '0')\n",
+   "expect": "KILLED",
+   "kill_re": "tb_gdn_bxfer: (SAVE MISMATCH|TIMEOUT)"
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+B225RUN_BUDGET MemAvailable=18231001088 min_avail=17179869184 cap=24G swap_kill=32212254720 nonce=b225hbm_1795887547_736219 directives=explore cdc_only=off ip_hard=x6,x7
+B225RUN_CAP memory.high=25769803776
+B225RUN_FAIL B225HBM_FAIL jccard_bplace: B placement: share 0.999 (min 0.80), unplaced 0, non-B card in SLR0 0.0844 (max 0.01)
+B225HBM_IP_HARD pb_a450_x6 IS_SOFT 0 EXCLUDE_PLACEMENT 0 PARENT pb_b_slr0 range CLOCKREGION_X6Y0:CLOCKREGION_X6Y3 cells 4 ip {d_cdc:SAXI_29 d_rs:SAXI_29}
+B225HBM_IP_HARD pb_a450_ip_x7 IS_SOFT 0 EXCLUDE_PLACEMENT 0 PARENT pb_b_slr0 range CLOCKREGION_X7Y0:CLOCKREGION_X7Y3 cells 6 ip {bcgrant:SAXI_30 bc_rs0:SAXI_30 bc_cc0:SAXI_30 bc_cc1:SAXI_30 bc_ccw:SAXI_30 bc_rs1:SAXI_31}
+B225HBM_PLACED pblocks 8 tiles_inside 24 ip_inside 12 min_in_column 0.841 failures 0
+JCCARD_B_PLACED primitives 399503 unplaced 0 sites 38769 in_pblock 38732 share 0.999 region CLOCKREGION_X0Y0:CLOCKREGION_X7Y3 BAD
+JCCARD_CARD_SLR_NONB sites_slr0 32 sites_slr1 347 share_slr0 0.0844
+JCCARD_B_PLACED_DCP /mnt/storage/fk33_builds/b225_3_2026-11-26/full_iphard2/proj/placed_refused.dcp
+B225HBM_FAIL jccard_bplace: B placement: share 0.999 (min 0.80), unplaced 0, non-B card in SLR0 0.0844 (max 0.01)

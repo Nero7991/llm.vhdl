@@ -134,6 +134,7 @@ read_vhdl -vhdl2008 $pfRoot/rtl/gdn_head_emit.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_silu.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_y_emit.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/rmsnorm_bf.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/gdn_eng_pkg.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_emit_chain.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_exp_capture.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_recur_pipe.vhd
@@ -146,6 +147,8 @@ read_vhdl -vhdl2008 $pfRoot/rtl/gdn_conv_w_mem.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_exp_mem.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_state_axi.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_state_mem.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/mv_tsync.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/gdn_bxfer.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/gdn_state_store.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/model_cfg_pkg.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/llama_map_pkg.vhd
@@ -160,6 +163,9 @@ read_vhdl -vhdl2008 $pfRoot/rtl/seq_opdec.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/seq_region_lock.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/seq_vec_issue.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/seq_vec_res.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/act_mem_dp.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/b_nfx.vhd
+read_vhdl -vhdl2008 $pfRoot/rtl/gdn_bsplit.vhd
 read_vhdl -vhdl2008 $pfRoot/rtl/fk33_llama_top.vhd
 read_vhdl -vhdl2008 $pfRoot/hw/fk33/rtl/fk33_bc_grant.vhd
 read_vhdl -vhdl2008 $pfRoot/hw/fk33/rtl/fk33_card.vhd

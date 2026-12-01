@@ -132,7 +132,10 @@ if [ -e "$ROOT" ] && [ -n "$(ls -A "$ROOT" 2>/dev/null)" ]; then
   jcooc27_fail "root $ROOT already exists and is not empty; give a fresh root"
 fi
 
-PATCH="$REPO/hw/fk33/results/card_build20_2026-09-24/build12_levers_off.patch"
+# build 20's four levers off (hw/fk33/results/card_build20_2026-09-24/build12_levers_off.patch),
+# re-cut for the tree where gdn_state_store's NWIDE is the top generic B_NWIDE (plan
+# 2026-11-23-b-lanes-nwide Task 1): build 20's own patch no longer applies.
+PATCH="$REPO/hw/jc/card/levers_off.patch"
 # fix round 2: a stub run_capped.sh for tests, honoured by this env override;
 # the default is unchanged (the real script). fix round 3, IMPORTANT: a BARE
 # `RUN_CAPPED` (e.g. a stray `export RUN_CAPPED=...` left over in a shell)
@@ -215,10 +218,10 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   run git -C "$SRC" apply --check "$PATCH"
   git -C "$SRC" apply --check "$PATCH" \
-    || jcooc27_fail "build12_levers_off.patch does not apply cleanly to $SRC"
+    || jcooc27_fail "levers_off.patch does not apply cleanly to $SRC"
   run git -C "$SRC" apply "$PATCH"
   git -C "$SRC" apply "$PATCH" \
-    || jcooc27_fail "build12_levers_off.patch apply (after a clean --check) at $SRC"
+    || jcooc27_fail "levers_off.patch apply (after a clean --check) at $SRC"
 fi
 
 # ---- 3. the 27B fk33_card.vhd only (no BD, no jc_card_top) ------------------
@@ -290,7 +293,7 @@ fi
 #      from build12_levers_off.patch's own diff hunks (fix round 1 report). --
 LEVERS_PRE_CHECKS=(
   "hw/fk33/rtl/fk33_engine.vhd|FAST_POP : boolean := false|FAST_POP default false"
-  "rtl/fk33_llama_top.vhd|NWIDE        => false,|NWIDE => false"
+  "rtl/fk33_llama_top.vhd|B_NWIDE       : boolean  := false;|B_NWIDE default false"
   "rtl/fk33_llama_top.vhd|SWEEP_PIPE => false, SCORE_EARLY => false)|SWEEP_PIPE/SCORE_EARLY => false"
   "rtl/fk33_llama_top.vhd|PIPE         => true,|PIPE => true (unpatched, must stay on)"
   "rtl/fk33_llama_top.vhd|WIDE         => true)|WIDE => true (unpatched, must stay on)"

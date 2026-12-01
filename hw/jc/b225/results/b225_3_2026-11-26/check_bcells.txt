@@ -1,0 +1,11 @@
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 30
+JCCARD_B_CELLS hoisted candidates 30 accepted 30 refused 0
+CHECK hier {b225_i/card/inst/u/gb_split.u_bsplit b225_i/card/inst/u/gnmx.u_nfx} leaves 60
+CHECK_LEAF LUT2 inst 12
+CHECK_LEAF FDRE inst 17
+CHECK_LEAF LUT4 inst 1
+CHECK_LEAF CARRY8 u_conv 16
+CHECK_LEAF CARRY8 u_scal 6
+CHECK_LEAF CARRY8 u_silu_conv 8
+CHECK_DONE

@@ -1,0 +1,36 @@
+# Task 20c OOC run, 2026-11-30, worktree blanes. Frozen snapshot of 2bbd507c + the Task 20c RTL
+# (/mnt/storage/fk33_builds/scratch/blanes/t20c_snap2, identical to commit 10f07e11's rtl/).
+# hw/jc/card/ooc_b225.tcl's blk1 arm ONLY (gdn_block, arm on1, 225 MHz, a450 explore directives),
+# copied as ooc_b225_blk1.tcl with the blkN/mov calls removed and a path readout added.
+# Build root /mnt/storage/fk33_builds/ooc_b225_t20c_2026-11-30/ (not committed).
+
+## sentinels, verbatim
+OOCB_NONCE oocb225t20c_1796047390_809314
+OOCB_ROUTE blk1 routing_errors 0
+OOCB_WNS blk1 on1 225mhz 0.075
+OOCB_TOP SLACK 0.075 LEVELS 0 START u_silu_conv/o_data_reg[6]_rep__3/C END vbuf_reg[0][1156][6]/D
+OOCB_TOP SLACK 0.079 LEVELS 20 START sp_b_e_reg[4]/C END u_scal/ip_z_reg[11]/R
+OOCB_TOP SLACK 0.079 LEVELS 20 START sp_b_e_reg[4]/C END u_scal/ip_z_reg[16]/R
+OOCB_TOP SLACK 0.079 LEVELS 20 START sp_b_e_reg[4]/C END u_scal/ip_z_reg[17]/R
+OOCB_TOP SLACK 0.079 LEVELS 20 START sp_b_e_reg[4]/C END u_scal/ip_z_reg[18]/R
+OOCB_TOP SLACK 0.086 LEVELS 0 START kh_reg[3]_rep__20/C END knb_reg_0_15_70_83/RAMA/WADR3
+OOCB_TOP SLACK 0.086 LEVELS 0 START kh_reg[3]_rep__20/C END knb_reg_0_15_70_83/RAMA_D1/WADR3
+OOCB_TOP SLACK 0.086 LEVELS 0 START kh_reg[3]_rep__20/C END knb_reg_0_15_70_83/RAMB/WADR3
+OOCB_TOP SLACK 0.086 LEVELS 0 START kh_reg[3]_rep__20/C END knb_reg_0_15_70_83/RAMB_D1/WADR3
+OOCB_TOP SLACK 0.086 LEVELS 0 START kh_reg[3]_rep__20/C END knb_reg_0_15_70_83/RAMC/WADR3
+OOCB_PATH l2_kq cells 4096 SLACK 0.194 LEVELS 11 START u_l2/sh_q_reg[12]/C END u_l2/gkq[0].q_reg_reg[22]/D
+OOCB_PATH l2_x cells 2048 SLACK 1.239 LEVELS 2 START kh_reg[0]_rep__1/C END l2_x_reg[890]/D
+OOCB_PATH l2_ss cells 512 SLACK 1.709 LEVELS 1 START u_l2/state_reg[1]/C END u_l2/ss_q_reg[2][20]/CE
+OOCB_DONE
+
+## bound generics (synthesis log)
+	Parameter NB_ENG bound to: 1 - type: integer 
+	Parameter RECUR_LANES bound to: 16 - type: integer 
+
+## budget (launch.sh: systemd-run --user MemoryHigh=24G, swap guard 30 GB)
+CGROUP /user.slice/user-1000.slice/user@1000.service/app.slice/t20c-ooc-blk1.service memory.high=25769803776
+PEAK cur 18627633152 swap 0
+
+## same arm before the fix: hw/jc/card/results/ooc_b225_2026-11-26/blk1_timing_routed.rpt.gz
+# WNS +0.015 (u_silu_conv/o_data -> qbuf LUTRAM, 0 levels); u_l2 bias_k -> gkq[25].k_reg +0.017, 19 levels
+# (CARRY8=11 LUT2=1 LUT3=2 LUT5=1 LUT6=4)

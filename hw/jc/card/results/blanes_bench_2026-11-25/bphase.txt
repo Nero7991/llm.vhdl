@@ -1,0 +1,107 @@
+# 27B B phase profile, assembled from two runs (MEASURED, GHDL).
+# Run 2 (bphase27.sh on 9f758131, frozen snapshot): block values and the L4_N0 rows; its L16_N0_lat40 row
+# failed on the W-before-AW defect (docs/debugging/2026-11-25_bmover-w-before-aw.md).
+# Run 3 (the remaining mover rows on df268a59, the fix, block cycles reused from run 2).
+BPHASE_BLOCK_VALUES lanes=4 PASS cycles=220732
+BPHASE_BLOCK_VALUES lanes=16 PASS cycles=73158
+BPHASE L4_N0_lat0 ld_mant 49160
+BPHASE L4_N0_lat0 ld_exp 6151
+BPHASE L4_N0_lat0 ld_conv 30727
+BPHASE L4_N0_lat0 ld_const 41222
+BPHASE L4_N0_lat0 run 220732
+BPHASE L4_N0_lat0 seq 2574
+BPHASE L4_N0_lat0 sv_mant 49172
+BPHASE L4_N0_lat0 sv_exp 6162
+BPHASE L4_N0_lat0 sv_conv 30737
+BPHASE_TOTAL L4_N0_lat0 436637
+BPHASE L4_N0_lat40 ld_mant 49199
+BPHASE L4_N0_lat40 ld_exp 6190
+BPHASE L4_N0_lat40 ld_conv 30766
+BPHASE L4_N0_lat40 ld_const 41261
+BPHASE L4_N0_lat40 run 220732
+BPHASE L4_N0_lat40 seq 2574
+BPHASE L4_N0_lat40 sv_mant 49172
+BPHASE L4_N0_lat40 sv_exp 6162
+BPHASE L4_N0_lat40 sv_conv 30737
+BPHASE_TOTAL L4_N0_lat40 436793
+BPHASE L4_N0_lat80 ld_mant 49239
+BPHASE L4_N0_lat80 ld_exp 6230
+BPHASE L4_N0_lat80 ld_conv 30806
+BPHASE L4_N0_lat80 ld_const 41301
+BPHASE L4_N0_lat80 run 220732
+BPHASE L4_N0_lat80 seq 2574
+BPHASE L4_N0_lat80 sv_mant 49172
+BPHASE L4_N0_lat80 sv_exp 6162
+BPHASE L4_N0_lat80 sv_conv 30737
+BPHASE_TOTAL L4_N0_lat80 436953
+BPHASE L16_N0_lat40 ld_mant 49199
+BPHASE L16_N0_lat40 ld_exp 6190
+BPHASE L16_N0_lat40 ld_conv 30766
+BPHASE L16_N0_lat40 ld_const 41261
+BPHASE L16_N0_lat40 run 73158
+BPHASE L16_N0_lat40 seq 2574
+BPHASE L16_N0_lat40 sv_mant 49172
+BPHASE L16_N0_lat40 sv_exp 6162
+BPHASE L16_N0_lat40 sv_conv 30737
+BPHASE_TOTAL L16_N0_lat40 289219
+BPHASE L4_N1_lat0 ld_mant 49160
+BPHASE L4_N1_lat0 ld_exp 198
+BPHASE L4_N1_lat0 ld_conv 1926
+BPHASE L4_N1_lat0 ld_const 2581
+BPHASE L4_N1_lat0 run 220732
+BPHASE L4_N1_lat0 seq 2574
+BPHASE L4_N1_lat0 sv_mant 49172
+BPHASE L4_N1_lat0 sv_exp 210
+BPHASE L4_N1_lat0 sv_conv 1937
+BPHASE_TOTAL L4_N1_lat0 328490
+BPHASE L4_N1_lat40 ld_mant 49199
+BPHASE L4_N1_lat40 ld_exp 237
+BPHASE L4_N1_lat40 ld_conv 1965
+BPHASE L4_N1_lat40 ld_const 2620
+BPHASE L4_N1_lat40 run 220732
+BPHASE L4_N1_lat40 seq 2574
+BPHASE L4_N1_lat40 sv_mant 49172
+BPHASE L4_N1_lat40 sv_exp 210
+BPHASE L4_N1_lat40 sv_conv 1937
+BPHASE_TOTAL L4_N1_lat40 328646
+BPHASE L4_N1_lat80 ld_mant 49239
+BPHASE L4_N1_lat80 ld_exp 277
+BPHASE L4_N1_lat80 ld_conv 2005
+BPHASE L4_N1_lat80 ld_const 2660
+BPHASE L4_N1_lat80 run 220732
+BPHASE L4_N1_lat80 seq 2574
+BPHASE L4_N1_lat80 sv_mant 49172
+BPHASE L4_N1_lat80 sv_exp 210
+BPHASE L4_N1_lat80 sv_conv 1937
+BPHASE_TOTAL L4_N1_lat80 328806
+BPHASE L16_N1_lat0 ld_mant 49160
+BPHASE L16_N1_lat0 ld_exp 198
+BPHASE L16_N1_lat0 ld_conv 1926
+BPHASE L16_N1_lat0 ld_const 2581
+BPHASE L16_N1_lat0 run 73158
+BPHASE L16_N1_lat0 seq 2574
+BPHASE L16_N1_lat0 sv_mant 49172
+BPHASE L16_N1_lat0 sv_exp 210
+BPHASE L16_N1_lat0 sv_conv 1937
+BPHASE_TOTAL L16_N1_lat0 180916
+BPHASE L16_N1_lat40 ld_mant 49199
+BPHASE L16_N1_lat40 ld_exp 237
+BPHASE L16_N1_lat40 ld_conv 1965
+BPHASE L16_N1_lat40 ld_const 2620
+BPHASE L16_N1_lat40 run 73158
+BPHASE L16_N1_lat40 seq 2574
+BPHASE L16_N1_lat40 sv_mant 49172
+BPHASE L16_N1_lat40 sv_exp 210
+BPHASE L16_N1_lat40 sv_conv 1937
+BPHASE_TOTAL L16_N1_lat40 181072
+BPHASE L16_N1_lat80 ld_mant 49239
+BPHASE L16_N1_lat80 ld_exp 277
+BPHASE L16_N1_lat80 ld_conv 2005
+BPHASE L16_N1_lat80 ld_const 2660
+BPHASE L16_N1_lat80 run 73158
+BPHASE L16_N1_lat80 seq 2574
+BPHASE L16_N1_lat80 sv_mant 49172
+BPHASE L16_N1_lat80 sv_exp 210
+BPHASE L16_N1_lat80 sv_conv 1937
+BPHASE_TOTAL L16_N1_lat80 181232
+BPHASE_DONE assembled

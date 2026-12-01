@@ -115,14 +115,16 @@ set VHDL_FILES [list \
   rtl/attn_softmax.vhd rtl/imrope_pkg.vhd rtl/attn_twiddle.vhd rtl/fixed_pkg.vhd \
   rtl/rmsnorm_rs.vhd rtl/attn_block.vhd rtl/attn_kv_axi.vhd rtl/gdn_conv.vhd \
   rtl/gdn_head_emit.vhd rtl/gdn_silu.vhd rtl/gdn_y_emit.vhd rtl/rmsnorm_bf.vhd \
-  rtl/gdn_emit_chain.vhd rtl/gdn_exp_capture.vhd rtl/gdn_recur_pipe.vhd \
+  rtl/gdn_eng_pkg.vhd rtl/gdn_emit_chain.vhd rtl/gdn_exp_capture.vhd rtl/gdn_recur_pipe.vhd \
   rtl/gdn_scalar.vhd rtl/l2norm_rs.vhd rtl/gdn_block.vhd rtl/gdn_job_seq.vhd \
   rtl/gdn_conv_tap_mem.vhd rtl/gdn_conv_w_mem.vhd rtl/gdn_exp_mem.vhd \
+  rtl/mv_tsync.vhd rtl/gdn_bxfer.vhd \
   rtl/gdn_state_axi.vhd rtl/gdn_state_mem.vhd rtl/gdn_state_store.vhd \
   rtl/llama_map_pkg.vhd rtl/region_mem.vhd rtl/vec_mem.vhd rtl/rmsnorm_rs_mem.vhd \
   rtl/rmsnorm_bf_mem.vhd rtl/swiglu_mem.vhd rtl/sampler_stream.vhd \
   rtl/seq_desc_fetch.vhd rtl/seq_opdec.vhd rtl/seq_region_lock.vhd \
   rtl/seq_vec_issue.vhd rtl/seq_vec_res.vhd \
+  rtl/act_mem_dp.vhd rtl/b_nfx.vhd rtl/gdn_bsplit.vhd \
   rtl/fk33_llama_top.vhd \
   hw/fk33/rtl/fk33_card.vhd \
   hw/jc/card/jc_ooc27_top.vhd \

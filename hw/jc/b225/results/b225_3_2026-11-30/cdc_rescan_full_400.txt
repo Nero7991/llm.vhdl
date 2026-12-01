@@ -1,0 +1,15 @@
+CRS_CELLS bd b225_i tcore b225_i/top/inst/a/g_split.u stub b225_i/top/inst/stub bsplit b225_i/card/inst/u/gb_split.u_bsplit
+CRS_with RULE job_layer 6
+CRS_with RULE job_layer_lbase_dsp 3
+CRS_with RULE static_state_base 0
+CRS_with RULE static_state_base_lb 128
+CRS_with flagged_summary 1755 flagged_rows 1755 CDC_UNEXPECTED 0 verdict_failures 0
+CRS_without RULE job_layer 6
+CRS_without RULE job_layer_lbase_dsp 0
+CRS_without RULE static_state_base 0
+CRS_without RULE static_state_base_lb 128
+CRS_without UNLISTED CDC-14 Critical b225_i/card/inst/u/gb_split.u_bsplit/j_layer_reg[5:0]/C -> b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_k_reg/DSP_A_B_DATA_INST/A[5:0]
+CRS_without UNLISTED CDC-14 Critical b225_i/card/inst/u/gb_split.u_bsplit/j_layer_reg[5:0]/C -> b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m1/DSP_A_B_DATA_INST/B[5:0]
+CRS_without UNLISTED CDC-14 Critical b225_i/card/inst/u/gb_split.u_bsplit/j_layer_reg[5:0]/C -> b225_i/card/inst/u/gb_split.u_bsplit/u_state/gsplit1.lbase_m_reg/DSP_A_B_DATA_INST/B[5:0]
+CRS_without flagged_summary 1755 flagged_rows 1755 CDC_UNEXPECTED 3 verdict_failures 1
+CRS_DONE

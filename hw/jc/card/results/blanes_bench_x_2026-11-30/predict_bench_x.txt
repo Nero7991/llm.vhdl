@@ -1,0 +1,18 @@
+PREDICT_JOB lat 0 from 436637 to 82331 saving 354306
+PREDICT_JOB lat 40 from 436793 to 84633 saving 352160
+PREDICT_JOB lat 80 from 436953 to 100314 saving 336639
+PREDICT_LEVER lanes lat 40 saving 147574
+PREDICT_LEVER nwide lat 40 saving 108147
+PREDICT_CONSIST lat 0 card_job 459417 bench_job 436637 residual 22780
+PREDICT_CONSIST lat 40 card_job 459417 bench_job 436793 residual 22624
+PREDICT_CONSIST lat 80 card_job 459417 bench_job 436953 residual 22464
+PREDICT_CLOCKS to X1 clocks a2500_b5000
+PREDICT_ATERM die A cycles 319160 source A.win 2553281 x (450/400 - 1)
+PREDICT_ATERM die B cycles 331198 source A.win 2649584 x (450/400 - 1)
+PREDICT die A lat 0 predicted 10747273 pair_tok_s 5.911
+PREDICT die B lat 0 predicted 10400073 pair_tok_s 5.911
+PREDICT die A lat 40 predicted 10800923 pair_tok_s 5.882
+PREDICT die B lat 40 predicted 10449431 pair_tok_s 5.882
+PREDICT die A lat 80 predicted 11188948 pair_tok_s 5.683
+PREDICT die B lat 80 predicted 10806414 pair_tok_s 5.683
+PREDICT_DONE off 0

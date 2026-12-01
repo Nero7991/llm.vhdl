@@ -80,7 +80,14 @@ library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
 entity gdn_y_emit is
   generic(
     HEADS : positive := 24;    -- VALUE heads per card: 48 / 2.  Not 16.
-    DIM   : positive := 128    -- head_v_dim
+    DIM   : positive := 128;   -- head_v_dim
+    -- HEAD_ADDR (plan 2026-11-23-b-lanes-nwide Task 7, lever H): store each element at
+    -- its HEAD's address, in_head*DIM + j, and its exponent at ep(bank, in_head), so heads
+    -- may arrive in any order (the shared emit chain serves three engines round robin)
+    -- and still stream out in head order.  FALSE keeps today's arrival-order address for
+    -- every existing user.  The running minimum keeps its arrival-count reset (w_h = 0):
+    -- min and max commute, so the fold does not depend on the order.
+    HEAD_ADDR : boolean := false
   );
   port(
     clk   : in  std_logic;
@@ -101,6 +108,8 @@ entity gdn_y_emit is
     in_o      : in signed(15 downto 0);
     in_z      : in signed(15 downto 0);
     in_e      : in signed(7 downto 0);
+    -- the element's value head, HEAD_ADDR only; held for the head's DIM elements
+    in_head   : in integer range 0 to HEADS-1 := 0;
 
     -- ---- result, streamed in the same (head, element) order ---------------
     o_valid : out std_logic;
@@ -234,6 +243,29 @@ begin
   assert HEADS > 0 and DIM > 0
     report "gdn_y_emit: HEADS and DIM must be positive" severity failure;
 
+  -- HEAD_ADDR: every head exactly once per block (simulation only; a repeat would overwrite a
+  -- head and leave another unwritten, and the stream would still look complete)
+  hchk : if HEAD_ADDR generate
+    process(clk)
+      type seen_t is array (0 to 1, 0 to HEADS-1) of boolean;
+      variable seen : seen_t := (others => (others => false));
+    begin
+      if rising_edge(clk) then
+        if rst = '1' then
+          seen := (others => (others => false));
+        elsif in_valid = '1' and pending(wb) = '0' and in_hfirst = '1' then
+          assert not seen(wb, in_head)
+            report "gdn_y_emit: head " & integer'image(in_head) & " offered twice in one block"
+            severity failure;
+          seen(wb, in_head) := true;
+          if w_addr + DIM >= NTOT then        -- the bank's last head: re-arm it
+            for h in 0 to HEADS-1 loop seen(wb, h) := false; end loop;
+          end if;
+        end if;
+      end if;
+    end process;
+  end generate;
+
   process(clk)
     variable shj_v : integer;
     variable rnd   : signed(31 downto 0);
@@ -272,9 +304,17 @@ begin
         if in_valid = '1' and pending(wb) = '0' then
           a_v    <= '1';
           a_prod <= in_o * in_z;
-          a_addr <= wb*NTOT + w_addr;
+          if HEAD_ADDR then
+            a_addr <= wb*NTOT + in_head*DIM + w_j;
+          else
+            a_addr <= wb*NTOT + w_addr;
+          end if;
           if in_hfirst = '1' then
-            ep(wb*HEADS + w_h) <= in_e;
+            if HEAD_ADDR then
+              ep(wb*HEADS + in_head) <= in_e;
+            else
+              ep(wb*HEADS + w_h) <= in_e;
+            end if;
             -- e_y_raw is the running MINIMUM over heads, per bank.
             if w_h = 0 or in_e < e_y_b(wb) then
               e_y_b(wb) <= in_e;

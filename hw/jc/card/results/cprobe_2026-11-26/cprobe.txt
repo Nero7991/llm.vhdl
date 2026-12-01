@@ -1,0 +1,63 @@
+# Task 16 Step 0 (plan 2026-11-23-b-lanes-nwide, pre-flight ruling P6): can three
+# axi_clock_converters join bcgrant's c0_*, c1_*, c_* by interface or only by net?
+# Block design only, Vivado 2023.2 batch, non-hardware.  Read by Task 20.
+#
+# tree: git rev-parse HEAD
+d0dffc4f72e2259f4205d4e16c56f4c63f175b9a
+#
+# The BD: run_card.sh --dry-run's commands for JC_LINK_REFCLK=gtg JC_LINK_RATE=10.3125
+# JC_A_TILED=1 JC_A_CLK_SPLIT=1 JC_A_LEVERS=1 --clk-mhz 125 (JC_B_LEVERS unset), with
+# bd_only on the Vivado line, under run_capped.sh MemoryHigh 8G.  Gate: ^JCCARD_BD_DONE
+# (line 2898) after this run's ^JCCARD_NONCE jccard_1795689205_1969978 (line 225).
+#
+# TREE DEVIATION, MEASURED: at d0dffc4f the BD cannot validate.  The first BD run failed
+#   ERROR: [BD 41-758] The following clock pins are not connected to a valid clock source:
+#   /card/b_aclk
+# because Task 15 added b_aclk/b_bclk to fk33_card.vhd (no default in the wrapper) and the
+# BD drives neither.  For the probe only, those four wrapper lines (2 ports, 2 port-map
+# lines) were deleted in the scratch build tree; that is the wrapper Task 16 Step 1's
+# --omit b_aclk --omit b_bclk produces with the B levers off.  Nothing else was changed.
+#
+# Each variant starts from a fresh copy of the saved jcc.bd (nothing saved) and builds
+# the Step 3 shape: bcgrant clk/rstn on clk_wiz_a/clk_out1 and aclk_reset; bc_cdc0/1
+# deleted, bcgrant/m0, m1 straight into bc_rs0, bc_rs1; C's pin nets to the grant
+# removed; bc_cc0, bc_cc1, bc_ccw (axi_clock_converter 2.1) S on clk_wiz_0/clk_out3 and
+# core_reset, M on clk_wiz_a/clk_out1 and aclk_reset; c_req_or0/Op1, Op2, c_req_or1/Op2
+# on the converters' m_axi_arvalid, m_axi_arvalid, m_axi_awvalid; validate_bd_design.
+#   intf: a scratch copy of the grant wrapper with X_INTERFACE_INFO on c0_*, c1_*, c_*
+#         (and clk's ASSOCIATED_BUSIF b:c:c0:c1:m0:m1, X_INTERFACE_PARAMETER) in the
+#         ARCHITECTURE declarative part, update_module_reference, connect_bd_intf_net.
+#         (In the entity declarative part Vivado maps the attributes to the entity name,
+#         IP_Flow 19-529, and infers no c0; set_property ASSOCIATED_BUSIF on the BD pin is
+#         read-only, BD 41-737.)
+#   net:  connect_bd_net, one pin per call (gen_pcieep.GRANT_CRD / GRANT_CWR).
+#
+# Brief's literal probe: converters PROTOCOL AXI3, S side NOT joined to the card.
+CPROBE_JOIN net ok
+CPROBE_JOIN intf ok
+# With the S side joined to card/kv0, kv1, kv by interface (the full Step 3 shape).
+# PROTOCOL AXI3 cannot be joined there (probe run 2, the same flow):
+CPROBE_SJOIN AXI3 FAIL ERROR: [BD 41-1285] The protocols of the interfaces '/card/kv0'(AXI4) and '/bc_cc0/S_AXI'(AXI3) are incompatible. They cannot be connected.
+# so the converters are AXI4 (their M side then has 8-bit ARLEN/AWLEN, the grant's c ports'
+# width; the grant's own m0/m1 stay AXI3 into the HBM):
+CPROBE_JOIN_AXI4_S net ok
+CPROBE_JOIN_AXI4_S intf ok
+CPROBE_DONE
+#
+# Critical warnings per variant (all BD 41-1356 "slave segment not assigned" except one
+# Coretcl 2-1280 upgrade notice on the intf grant): net 64, intf 68, AXI4_S net 38,
+# AXI4_S intf 70.  The hbm/SAXI_30, SAXI_31 segments are unassigned in bcgrant/m0, m1
+# because deleting bc_cdc0/1 dropped their assignment; the generator assigns after
+# connecting.  Only the intf variants ADD new segments: bcgrant/c0/reg0, c1/reg0, c/reg0
+# into card/kv0, kv1, kv's address spaces (3 lines in AXI4_S intf).
+# Propagated after validation (AXI4_S, both joins): bc_cc0/bc_cc1 ADDR_WIDTH 33,
+# DATA_WIDTH 256, READ_WRITE_MODE READ_ONLY, ID_WIDTH 0; bc_ccw the same, WRITE_ONLY;
+# m_axi_araddr 32:0, m_axi_arlen 7:0, m_axi_awlen 7:0.
+#
+# Step 3 item 4 uses: net, with AXI4 converters (see the Task 16 report for why net
+# although intf also printed ok).
+#
+# Memory (run_capped.sh samples): BD run sampled peak 2.64 GB current (3.47 GB in the
+# first, failed run), swap 0; probe run 0.96 GB, swap 0; system MemAvailable never
+# below 18.4 GB.  One Vivado at a time, presence checked by /proc/PID/exe before each.
+# Probe script (scratch, run 4): /mnt/storage/fk33_builds/scratch/blanes/t16/cprobe.tcl and mk_xif.py.

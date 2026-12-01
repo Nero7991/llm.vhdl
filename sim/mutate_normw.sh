@@ -31,11 +31,13 @@ FILES="rtl/fixed_luts_pkg.vhd rtl/fixed_pkg.vhd rtl/util_pkg.vhd
        rtl/rmsnorm_rs.vhd rtl/seq_desc_fetch.vhd rtl/seq_opdec.vhd
        rtl/seq_region_lock.vhd rtl/seq_vec_issue.vhd rtl/seq_vec_res.vhd
        rtl/stream_fifo.vhd sim/seq_tbl_pkg.vhd rtl/attn_recip.vhd
-       rtl/attn_twiddle.vhd rtl/axi_rd_port.vhd rtl/gdn_emit_chain.vhd
+       rtl/attn_twiddle.vhd rtl/axi_rd_port.vhd rtl/gdn_eng_pkg.vhd rtl/gdn_emit_chain.vhd
        rtl/matvec_core.vhd rtl/weight_streamer.vhd sim/llama_sched_pkg.vhd
        rtl/gdn_conv_tap_mem.vhd rtl/gdn_conv_w_mem.vhd rtl/gdn_exp_mem.vhd rtl/gdn_state_axi.vhd rtl/gdn_state_mem.vhd
        rtl/attn_block.vhd rtl/attn_kv_axi.vhd rtl/gdn_block.vhd
+       rtl/mv_tsync.vhd rtl/gdn_bxfer.vhd
        rtl/gdn_state_store.vhd rtl/gdn_job_seq.vhd
+       rtl/act_mem_dp.vhd rtl/b_nfx.vhd rtl/gdn_bsplit.vhd
        rtl/matvec_int4.vhd rtl/sampler_stream.vhd rtl/vec_mem.vhd rtl/rmsnorm_rs_mem.vhd rtl/rmsnorm_bf_mem.vhd rtl/swiglu_mem.vhd
        rtl/llama_top.vhd
        sim/tb_llama_top.vhd"

@@ -10,6 +10,8 @@
 --     env  JC_A_CLK_SPLIT  = (unset)
 --     env  JC_A_LEVERS     = (unset)
 --     env  JC_A_TILED      = (unset)
+--     env  JC_B_LEVERS     = (unset)
+--     env  JC_B_NB_ENG     = (unset)
 --     env  JC_CLK_CORE_MHZ = (unset)
 --     env  JC_LINK_RATE    = (unset)
 --     env  JC_LINK_REFCLK  = (unset)

@@ -1,0 +1,72 @@
+{
+ "tb": "tb_gdn_block_vec",
+ "deps": [
+  "rtl/fixed_luts_pkg.vhd",
+  "rtl/fixed_pkg.vhd",
+  "rtl/util_pkg.vhd",
+  "rtl/gdn_eng_pkg.vhd",
+  "rtl/gdn_conv.vhd",
+  "rtl/gdn_exp_capture.vhd",
+  "rtl/gdn_head_emit.vhd",
+  "rtl/gdn_recur_pipe.vhd",
+  "rtl/gdn_scalar.vhd",
+  "rtl/gdn_silu.vhd",
+  "rtl/gdn_y_emit.vhd",
+  "rtl/l2norm_rs.vhd",
+  "rtl/rmsnorm_bf.vhd",
+  "rtl/gdn_emit_chain.vhd",
+  "rtl/gdn_block.vhd",
+  "sim/tb_gdn_block_vec.vhd"
+ ],
+ "stop_time": "200ms",
+ "timeout_s": 1800,
+ "pass_re": "\\(report note\\): tb_gdn_block_vec: PASS, ",
+ "vectorgen": [
+  {
+   "c": "ref/gdn_block_vec.c",
+   "out": "gdn_block_vec_h6.txt",
+   "args": [
+    "2",
+    "6",
+    "128",
+    "2",
+    "2",
+    "mod"
+   ]
+  }
+ ],
+ "generics": [
+  "-gKEY_HEADS=2",
+  "-gVAL_HEADS=6",
+  "-gDIM=128",
+  "-gLAYERS=2",
+  "-gTOKENS=2",
+  "-gRECUR_LANES=16",
+  "-gVECFILE=gdn_block_vec_h6.txt",
+  "-gNB_ENG=3"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "H1",
+   "file": "rtl/gdn_block.vhd",
+   "why": "engine 2 reads and is given group 1's base (head-group skew)",
+   "old": "    stx_rhead(e-1) <= e*G_ENG + st_rh_i;",
+   "new": "    stx_rhead(e-1) <= (e - boolean'pos(e = 2))*G_ENG + st_rh_i;",
+   "expect": "KILLED",
+   "kill_re": "tb_gdn_block_vec: (FIRST y MISMATCH|token \\d+ y_exp|\\d+ of \\d+ (y mantissas|final state))"
+  },
+  {
+   "tag": "H2",
+   "file": "rtl/gdn_emit_chain.vhd",
+   "why": "in_head dropped: y written in arrival order",
+   "old": "    generic map ( HEADS => HEADS, DIM => DIM, HEAD_ADDR => true )",
+   "new": "    generic map ( HEADS => HEADS, DIM => DIM, HEAD_ADDR => false )",
+   "expect": "KILLED",
+   "kill_re": "tb_gdn_block_vec: (FIRST y MISMATCH|token \\d+ y_exp|\\d+ of \\d+ (y mantissas|final state))"
+  }
+ ]
+}

@@ -252,6 +252,15 @@ def main():
                          "refuses rather than guessing. e.g. "
                          "--const NREGION=14 "
                          "--const 'region_max(RG_SHAPE)=12288'")
+    ap.add_argument("--omit", action="append", default=[], metavar="PORT",
+                    help="drop the named INPUT from the wrapper's port list and "
+                         "leave the inner instance's port unmapped, so it takes "
+                         "its VHDL default.  Only an input with a default can be "
+                         "omitted; anything else is refused "
+                         "(GEN_BD_WRAPPER_FAIL --omit <p>: ...).  For ports a "
+                         "configuration does not use (fk33_llama_top's b_aclk and "
+                         "b_bclk with B_CLK_SPLIT false), which the block design "
+                         "would otherwise see as unconnected clocks (BD 41-758).")
     a = ap.parse_args()
     wname = a.wrapper or (a.entity + "_bd")
     for kv in a.const:
@@ -306,6 +315,29 @@ def main():
                 split[nm] = n
 
     ports = parse_entity(a.src, a.entity)
+    # --omit (plan 2026-11-23-b-lanes-nwide Task 16, R34): refused unless the port
+    # is an INPUT whose declaration carries a default, because an unmapped input
+    # without one is an elaboration error, and an unmapped output is a signal the
+    # wrapper silently stops exporting.
+    omit = []
+    pdict = dict((nm, (d, typ)) for nm, d, typ in ports)
+    for nm in a.omit:
+        nm = nm.strip()
+        if nm not in pdict:
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit %s: no such port on %s" % (nm, a.entity))
+        d, typ = pdict[nm]
+        if d != "in":
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit %s: it is an %s port, not an input"
+                     % (nm, d))
+        if ":=" not in typ:
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit %s: no default" % nm)
+        if nm in split:
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit %s: it is also named by --split" % nm)
+        if nm in omit:
+            continue
+        omit.append(nm)
+    if omit:
+        print("BD_WRAPPER omitted input(s), left to their defaults: %s" % ", ".join(omit))
     unknown = set(split) - set(p[0] for p in ports)
     if unknown:
         sys.exit("gen_bd_wrapper: --split names port(s) this entity does not "
@@ -316,6 +348,8 @@ def main():
 
     n_split = 0
     for nm, direction, typ in ports:
+        if nm in omit:
+            continue
         kind, info = classify(typ)
 
         if nm in split:

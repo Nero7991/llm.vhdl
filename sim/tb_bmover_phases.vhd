@@ -49,6 +49,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use std.env.finish;
+use work.gdn_eng_pkg.all;
 
 entity tb_bmover_phases is
   generic(
@@ -118,7 +119,46 @@ entity tb_bmover_phases is
     -- A generic so the ATTRIBUTION CONTROL can turn it off: a mutant that
     -- this check kills has to be re-run with it disabled, or there is no
     -- telling whether an older property would have caught it anyway.
-    NBOUND : boolean := true
+    NBOUND : boolean := true;
+
+    -- LEVER H (plan 2026-11-23-b-lanes-nwide Task 10): the store's head engines.  At
+    -- NB_ENG > 1 the stand-in walks every engine's bank through that engine's ports in
+    -- lockstep, as gdn_block does: engine e reads and writes heads e*G .. e*G+G-1 (engine 0
+    -- on st_*/se_*, engine e on slot e-1 of stx_*/sex_*), so the load and save checks below,
+    -- which are over the GLOBAL image, cover every bank.  1 is the walk as it was.
+    NB_ENG : positive := 1;
+
+    -- AW HELD AT THE START OF EVERY SAVE PHASE (stalling pass only), in cycles.  0 is
+    -- the bench as it was.  docs/debugging/2026-11-25_bmover-w-before-aw.md: the
+    -- narrow movers' PIPE save path presented W beat 0 about WPB+3 cycles after its
+    -- save started whether or not AW 0 had been accepted, and the only thing that
+    -- reached it was the random 48-cycle AW stall happening to cover a phase start
+    -- (MEASURED: one row of ten in the 27B profile, L16_N0_lat40, by PRNG alignment
+    -- alone).  This holds AWREADY low for AW_HOLD cycles whenever AWVALID rises with
+    -- no write burst outstanding and no BRESP owed, i.e. at each mover's first AW, so
+    -- a W-before-AW defect on that path is reached on every run.  It draws nothing
+    -- from the stall PRNG, so every other stall lands where it did.
+    AW_HOLD : natural := 0;
+
+    -- CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 14, spec 2.4): the store's movers on
+    -- `aclk` and its memories on `clk` (bclk), through rtl/gdn_bxfer.vhd.  The slave model
+    -- and the phase account run on aclk (RD_LAT, B_LAT and every phase count are then aclk
+    -- cycles, R30); the job sequencer, the stand-in block and qcol_p on bclk.  The two
+    -- clocks come from independent generators, both rising at time 0 (phase-aligned) unless
+    -- BOFF_PS delays bclk's first edge.  false: one 10 ns clock, as before.
+    CLK_SPLIT : boolean := false;
+    ACLK_PS   : natural := 10000;
+    BCLK_PS   : natural := 10000;
+    BOFF_PS   : natural := 0;
+    -- RST_MID > 0: `rst` for 10 bclk cycles once the first load has moved RST_MID beats
+    -- (words in the load crossing), then the job from the top; every value check runs on
+    -- the restarted job.  The slave drops its queues while `rst` is high (a reset of both
+    -- ends of the bus), only under RST_MID.  0: no such reset, the bench as it was.
+    RST_MID   : natural := 0;
+    -- RST_SV > 0: the same for a SAVE (Task 14 Step 5 ruling): a job whose stand-in runs 5
+    -- cycles, `rst` for 10 bclk cycles once its save has moved RST_SV W beats (words in
+    -- the save crossing), the HBM images rewritten, then the job from the top.  0: none.
+    RST_SV    : natural := 0
   );
 end entity;
 
@@ -170,8 +210,27 @@ architecture sim of tb_bmover_phases is
 
   constant NG_K : positive := KEY_CH / CONV_LANES;
   constant NG_V : positive := VAL_CH / CONV_LANES;
+  -- lever H: per-engine extents of the stand-in walk, and its length.  At NB_ENG 1 the
+  -- walk is NST + 2 steps as it always was (NST covers the exponent and tap walks).
+  constant NX    : positive := eng_nx(NB_ENG);
+  constant G_ENG : positive := VAL_HEADS / NB_ENG;
+  constant NSTE  : positive := NST / NB_ENG;      -- state words per bank
+  constant NEXE  : positive := NEXP / NB_ENG;     -- exponent bytes per bank
+  function maxn(a, b : natural) return natural is
+  begin if a > b then return a; else return b; end if; end function;
+  constant NWALK : natural := maxn(NSTE, 2*NG_K + NG_V);
 
-  signal clk : std_logic := '0';
+  signal clk : std_logic := '0';           -- bclk under CLK_SPLIT
+  signal aclk : std_logic := '0';          -- the movers' and the slave's clock
+  signal run_b : natural := 0;             -- CLK_SPLIT: the run phase, in bclk cycles
+  -- THE WATCHDOG.  Armed when `rst` falls, disarmed by the next js_done: a job that
+  -- does not complete within WD_CYC bclk cycles of a reset fails by name rather than
+  -- hanging the run.  8x a job's beats plus the stand-in, plus 100k: MEASURED jobs are
+  -- 1.6x (27b_ctl, the slowest at RD_LAT 80 unsplit) to 9x (xrst) below it.
+  constant WD_CYC : natural
+    := 8 * (B_RUN + 2 * ((MANT_BYTES + EXP_BYTES + CONV_BYTES) / (AXI_DW / 8)
+                       + (2 * (KCONV * (2*KEY_HEADS*DIM + VAL_HEADS*DIM) + 256)) / (AXI_DW / 8)))
+       + 100000;
   signal rst : std_logic := '1';
   signal cyc : natural := 0;
 
@@ -201,6 +260,14 @@ architecture sim of tb_bmover_phases is
   signal se_rcol, se_wcol : natural range 0 to DIM-1 := 0;
   signal se_rdata, se_wdata : signed(7 downto 0) := (others => '0');
   signal se_wen : std_logic := '0';
+  -- lever H: engines 1..NB_ENG-1 (slot k = engine k+1, global heads)
+  signal stx_ren, stx_wen, sex_wen : std_logic_vector(NX-1 downto 0) := (others => '0');
+  signal stx_rhead, stx_rcol, stx_rgrp, stx_whead, stx_wcol, stx_wgrp,
+         sex_rhead, sex_rcol, sex_whead, sex_wcol : nat_arr(0 to NX-1) := (others => 0);
+  signal stx_rdata : std_logic_vector(NX*WBITS-1 downto 0);
+  signal stx_wdata : std_logic_vector(NX*WBITS-1 downto 0) := (others => '0');
+  signal sex_rdata : s8_arr(0 to NX-1);
+  signal sex_wdata : s8_arr(0 to NX-1) := (others => (others => '0'));
   signal cv_seg : integer range 0 to 2 := 0;
   signal cv_grp : natural range 0 to VAL_CH/CONV_LANES-1 := 0;
   signal cv_x   : std_logic_vector(NTAP*CONV_LANES*16-1 downto 0);
@@ -307,12 +374,62 @@ architecture sim of tb_bmover_phases is
   signal is_save : std_logic := '0';
   signal n_ar, n_rbeat, n_rstarve, n_rback, n_aw, n_wbeat, n_wstall,
          n_widle, n_b, n_coinc : natural := 0;
+  signal n_awhold : natural := 0;          -- AW_HOLD: phase-start holds applied
   signal job_cycles : natural := 0;
 
   -- which region the most recent address handshake named
   signal st_sel : std_logic_vector(1 downto 0) := "00";
 begin
-  clk <= not clk after 5 ns;
+  gck0 : if not CLK_SPLIT generate
+    clk <= not clk after 5 ns;
+    aclk <= not aclk after 5 ns;
+  end generate;
+  gck1 : if CLK_SPLIT generate
+    ackg : process is
+    begin
+      loop
+        aclk <= '1'; wait for (ACLK_PS / 2) * 1 ps;
+        aclk <= '0'; wait for (ACLK_PS - ACLK_PS / 2) * 1 ps;
+      end loop;
+    end process;
+    bckg : process is
+    begin
+      if BOFF_PS > 0 then wait for BOFF_PS * 1 ps; end if;
+      loop
+        clk <= '1'; wait for (BCLK_PS / 2) * 1 ps;
+        clk <= '0'; wait for (BCLK_PS - BCLK_PS / 2) * 1 ps;
+      end loop;
+    end process;
+  end generate;
+
+  wdog : process(clk) is
+    variable armed : boolean := false;
+    variable n : natural := 0;
+  begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        armed := true; n := 0;
+      elsif js_done = '1' then
+        armed := false;
+      elsif armed then
+        n := n + 1;
+        assert n <= WD_CYC
+          report "tb_bmover_phases: job did not complete within " & integer'image(WD_CYC)
+               & " cycles after reset"
+          severity failure;
+      end if;
+    end if;
+  end process;
+
+  -- CLK_SPLIT: the run phase counted in bclk cycles, where the stand-in counts B_RUN.
+  runb : process(clk) is
+  begin
+    if rising_edge(clk) then
+      if js_busy = '1' and st_busy = '0' and b_busy = '1' then run_b <= run_b + 1; end if;
+      -- a job abandoned by RST_SV ran its stand-in; the account starts again
+      if (RST_MID > 0 or RST_SV > 0) and rst = '1' then run_b <= 0; end if;
+    end if;
+  end process;
   state_base <= std_logic_vector(to_unsigned(SBASE, ADDR_W));
   const_base <= std_logic_vector(to_unsigned(CBASE, ADDR_W));
 
@@ -351,8 +468,9 @@ begin
                 CONST_BYTES => CONST_BYTES,
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
-                PIPE => PIPE, WIDE => WIDE, NWIDE => NWIDE)
-    port map(clk => clk, rst => rst,
+                PIPE => PIPE, WIDE => WIDE, NWIDE => NWIDE, NB_ENG => NB_ENG,
+                CLK_SPLIT => CLK_SPLIT, XFER_REPORT => true)
+    port map(clk => clk, rst => rst, aclk => aclk,
              load_start => js_ld, save_start => js_sv,
              layer => js_layer, state_base => state_base,
              const_base => const_base,
@@ -364,6 +482,13 @@ begin
              se_rhead => se_rhead, se_rcol => se_rcol, se_rdata => se_rdata,
              se_wen => se_wen, se_whead => se_whead, se_wcol => se_wcol,
              se_wdata => se_wdata,
+             stx_ren => stx_ren, stx_rhead => stx_rhead, stx_rcol => stx_rcol,
+             stx_rgrp => stx_rgrp, stx_rdata => stx_rdata,
+             stx_wen => stx_wen, stx_whead => stx_whead, stx_wcol => stx_wcol,
+             stx_wgrp => stx_wgrp, stx_wdata => stx_wdata,
+             sex_rhead => sex_rhead, sex_rcol => sex_rcol, sex_rdata => sex_rdata,
+             sex_wen => sex_wen, sex_whead => sex_whead, sex_wcol => sex_wcol,
+             sex_wdata => sex_wdata,
              cv_seg => cv_seg, cv_grp => cv_grp, cv_x => cv_x,
              cvw_en => js_cvw_en, cvw_seg => js_cvw_seg, cvw_grp => js_cvw_grp,
              cvw_data => js_cvw_data, tok_adv => '0',
@@ -381,7 +506,7 @@ begin
              w_bvalid => bvalid, w_bready => bready, w_bresp => bresp);
 
   -- ================= the AXI3 slave: pipelined latency, full rate =========
-  slave : process(clk) is
+  slave : process(aclk) is
     type qent_t is record
       beat : natural; len : natural; t : natural; live : boolean; cst : boolean;
     end record;
@@ -403,6 +528,9 @@ begin
     -- needs to overrun.  MEASURED: mutant M3 (assembly overrun) survived
     -- the random stalls alone.
     variable wlong, awlong, blong : natural := 0;
+    -- AW_HOLD: cycles of the phase-start AW hold left, and last cycle's AWVALID.
+    variable awhold : natural := 0;
+    variable aw_prev : std_logic := '0';
     -- AR synchronised to the RLAST beat, so an AR accept and an RLAST
     -- accept land on ONE edge as often as the mover allows.  That
     -- coincidence is the one the mover's `outst` fold exists for, and a
@@ -420,7 +548,7 @@ begin
       return to_integer(seed(30 downto 0));
     end function;
   begin
-    if rising_edge(clk) then
+    if rising_edge(aclk) then
       now := now + 1;
       if stall_en then
         rnd_ar := nxt mod 4; rnd_aw := nxt mod 4; rnd_w := nxt mod 3;
@@ -433,6 +561,21 @@ begin
         -- up: the only way to reach a W-ahead-of-AW defect (mutant M7).
         if blong > 0 then blong := blong - 1; rnd_b := 0;
         elsif nxt mod 1100 = 0 then blong := 96; end if;
+        -- AW_HOLD (see the generic).  Not the only way to W-ahead-of-AW after all:
+        -- an AW held at a phase's first burst reaches it on the narrow PIPE path.
+        -- AWREADY is registered, so it is held low while the write side is idle
+        -- (no burst owed W, no BRESP owed): otherwise the first AW would be taken on
+        -- the edge AWVALID rises, before any hold could start.  Legal AXI: a slave
+        -- may wait for AWVALID before raising AWREADY.
+        if AW_HOLD > 0 and not wq(wt).live and bt = bh and bvalid = '0' then
+          if awvalid = '0' then
+            rnd_aw := 0;
+          elsif aw_prev = '0' and awhold = 0 then
+            awhold := AW_HOLD;
+            n_awhold <= n_awhold + 1;
+          end if;
+        end if;
+        if awhold > 0 then awhold := awhold - 1; rnd_aw := 0; end if;
         -- AR is accepted only on a cycle in which an RLAST beat is being
         -- presented (or when nothing is in flight, so it cannot deadlock).
       else
@@ -492,6 +635,7 @@ begin
          and rlast = '1' then n_coinc <= n_coinc + 1; end if;
       if rvalid = '1' and rready = '0' then n_rback <= n_rback + 1; end if;
       -- ---- AW ----
+      aw_prev := awvalid;
       awready <= '1' when rnd_aw /= 0 and not wq((wh + 1) mod QD).live else '0';
       if awvalid = '1' and awready = '1' then
         a := to_integer(unsigned(awaddr));
@@ -534,11 +678,18 @@ begin
       elsif bvalid = '0' and bt /= bh and now >= bq(bt) and rnd_b /= 0 then
         bvalid <= '1';
       end if;
+      -- RST_MID: the reset abandons every burst in flight (last, so it wins).
+      if (RST_MID > 0 or RST_SV > 0) and rst = '1' then
+        for k in 0 to QD-1 loop rq(k).live := false; wq(k).live := false; end loop;
+        rh := 0; rt := 0; wh := 0; wt := 0; bh := 0; bt := 0; gap := 0;
+        rvalid <= '0'; rlast <= '0'; bvalid <= '0';
+        arready <= '0'; awready <= '0'; wready <= '0';
+      end if;
     end if;
   end process;
 
   -- ================= phase accounting =====================================
-  acct : process(clk) is
+  acct : process(aclk) is
     variable p : ph_t;
     variable a : natural;
     function region_of(a : natural) return std_logic_vector is
@@ -549,7 +700,7 @@ begin
       else return "00"; end if;
     end function;
   begin
-    if rising_edge(clk) then
+    if rising_edge(aclk) then
       cyc <= cyc + 1;
       if js_ld = '1' then is_save <= '0'; st_sel <= "00"; end if;
       if js_sv = '1' then is_save <= '1'; st_sel <= "00"; end if;
@@ -608,6 +759,7 @@ begin
     -- ONE JOB.  `pass` 0 loads the f_* images and writes the g_* ones;
     -- pass 1 loads what pass 0 saved and writes f_* back.
     variable pass1_cycles : natural := 0;
+    variable t_start, t_job : time := 0 ns;   -- BMOVER_TOTAL_NS: pass 1, start to done
     procedure run_job(pass : natural) is
       variable i, w, ch : natural;
       variable v16 : std_logic_vector(15 downto 0);
@@ -628,6 +780,7 @@ begin
       end;
     begin
       -- ---- the job ----
+      t_start := now;
       start <= '1'; tick; start <= '0';
       -- wait for the block to be started
       wait until rising_edge(clk) and js_b_start = '1';
@@ -637,36 +790,70 @@ begin
       -- checked and rewritten; every exponent read (combinational) and
       -- rewritten; every tap group and weight group read and checked.
       run_left := B_RUN;
-      for n in 0 to NST + 2 loop
-        -- issue read of word n
-        if n < NST then
-          st_ren <= '1';
-          st_rhead <= n / (DIM*NBR); st_rcol <= (n / NBR) mod DIM; st_rgrp <= n mod NBR;
-        else
-          st_ren <= '0';
-        end if;
-        -- check word n-2, write it back with the new pattern
-        if n >= 2 and n-2 < NST then
-          i := n - 2;
-          chk(st_rdata = exp_st(i), "state word " & integer'image(i) & " after load");
-          st_wen <= '1';
-          st_whead <= i / (DIM*NBR); st_wcol <= (i / NBR) mod DIM; st_wgrp <= i mod NBR;
-          st_wdata <= new_st(i);
-        else
-          st_wen <= '0';
-        end if;
-        -- exponents: address n, check n-1 (combinational read, one edge)
-        if n < NEXP then
-          se_rhead <= n / DIM; se_rcol <= n mod DIM;
-        end if;
-        if n >= 1 and n-1 < NEXP then
-          i := n - 1;
-          chk(to_integer(se_rdata) = exp_ex(i), "exponent " & integer'image(i) & " after load");
-          se_wen <= '1'; se_whead <= i / DIM; se_wcol <= i mod DIM;
-          se_wdata <= to_signed(new_ex(i), 8);
-        else
-          se_wen <= '0';
-        end if;
+      for n in 0 to NWALK + 2 loop
+        -- LEVER H: every engine walks its own bank in lockstep, local word n of bank e
+        -- being global word e*NSTE + n (heads are the outermost index).  Engine 0 is
+        -- st_*/se_*, engine e slot e-1 of stx_*/sex_*.
+        for e in 0 to NB_ENG-1 loop
+          -- issue read of word n
+          if n < NSTE then
+            i := e*NSTE + n;
+            if e = 0 then
+              st_ren <= '1';
+              st_rhead <= i / (DIM*NBR); st_rcol <= (i / NBR) mod DIM; st_rgrp <= i mod NBR;
+            else
+              stx_ren(e-1) <= '1';
+              stx_rhead(e-1) <= i / (DIM*NBR); stx_rcol(e-1) <= (i / NBR) mod DIM;
+              stx_rgrp(e-1) <= i mod NBR;
+            end if;
+          else
+            if e = 0 then st_ren <= '0'; else stx_ren(e-1) <= '0'; end if;
+          end if;
+          -- check word n-2, write it back with the new pattern
+          if n >= 2 and n-2 < NSTE then
+            i := e*NSTE + n - 2;
+            if e = 0 then
+              chk(st_rdata = exp_st(i), "state word " & integer'image(i) & " after load");
+              st_wen <= '1';
+              st_whead <= i / (DIM*NBR); st_wcol <= (i / NBR) mod DIM; st_wgrp <= i mod NBR;
+              st_wdata <= new_st(i);
+            else
+              chk(stx_rdata(e*WBITS-1 downto (e-1)*WBITS) = exp_st(i),
+                  "state word " & integer'image(i) & " after load (engine "
+                  & integer'image(e) & ")");
+              stx_wen(e-1) <= '1';
+              stx_whead(e-1) <= i / (DIM*NBR); stx_wcol(e-1) <= (i / NBR) mod DIM;
+              stx_wgrp(e-1) <= i mod NBR;
+              stx_wdata(e*WBITS-1 downto (e-1)*WBITS) <= new_st(i);
+            end if;
+          else
+            if e = 0 then st_wen <= '0'; else stx_wen(e-1) <= '0'; end if;
+          end if;
+          -- exponents: address n, check n-1 (combinational read, one edge)
+          if n < NEXE then
+            i := e*NEXE + n;
+            if e = 0 then
+              se_rhead <= i / DIM; se_rcol <= i mod DIM;
+            else
+              sex_rhead(e-1) <= i / DIM; sex_rcol(e-1) <= i mod DIM;
+            end if;
+          end if;
+          if n >= 1 and n-1 < NEXE then
+            i := e*NEXE + n - 1;
+            if e = 0 then
+              chk(to_integer(se_rdata) = exp_ex(i), "exponent " & integer'image(i) & " after load");
+              se_wen <= '1'; se_whead <= i / DIM; se_wcol <= i mod DIM;
+              se_wdata <= to_signed(new_ex(i), 8);
+            else
+              chk(to_integer(sex_rdata(e-1)) = exp_ex(i), "exponent " & integer'image(i)
+                  & " after load (engine " & integer'image(e) & ")");
+              sex_wen(e-1) <= '1'; sex_whead(e-1) <= i / DIM; sex_wcol(e-1) <= i mod DIM;
+              sex_wdata(e-1) <= to_signed(new_ex(i), 8);
+            end if;
+          else
+            if e = 0 then se_wen <= '0'; else sex_wen(e-1) <= '0'; end if;
+          end if;
+        end loop;
         -- taps and weights: (seg, grp) walk, two-edge contract
         if n < 2*NG_K + NG_V then
           if n < NG_K then cv_seg <= 0; cv_grp <= n;
@@ -703,6 +890,7 @@ begin
         tick; run_left := run_left - 1;
       end loop;
       st_ren <= '0'; st_wen <= '0'; se_wen <= '0';
+      stx_ren <= (others => '0'); stx_wen <= (others => '0'); sex_wen <= (others => '0');
       if CONST_EN then
         for h in 0 to VAL_HEADS-1 loop
           chk(sc_dt_m((h+1)*16-1 downto h*16) = f_cn(CW_WORDS + SB_DT + h), "dt bias " & integer'image(h));
@@ -728,6 +916,7 @@ begin
 
       -- ---- the save ----
       wait until rising_edge(clk) and js_done = '1';
+      if pass = 0 then t_job := now - t_start; end if;
       tick(2);
       chk(js_err = '0', "job error flag");
 
@@ -756,29 +945,51 @@ begin
       end loop;
 
     end procedure;
+    -- ---- the images (also rewritten after an RST_SV reset) ----
+    procedure init_images is
+    begin
+      for bt in 0 to STATE_BEATS-1 loop smem(bt) := (others => '0'); end loop;
+      for ii in 0 to NST-1 loop
+        smem(MANT_B0 + (ii*WBITS/8) / BPB)
+          ((((ii*WBITS/8) mod BPB)*8) + WBITS - 1 downto ((ii*WBITS/8) mod BPB)*8)
+          := f_st(ii);
+      end loop;
+      for ii in 0 to NEXP-1 loop
+        smem(EXP_B0 + ii / BPB)(((ii mod BPB)+1)*8-1 downto (ii mod BPB)*8)
+          := std_logic_vector(to_signed(f_ex(ii), 8));
+      end loop;
+      for ww in 0 to CONV_WORDS-1 loop
+        smem(CONV_B0 + (2*ww) / BPB)((((2*ww) mod BPB)/2 + 1)*16-1 downto ((2*ww) mod BPB)/2*16)
+          := f_cv(ww);
+      end loop;
+      for bt in 0 to CONST_BEATS-1 loop cmem(bt) := (others => '0'); end loop;
+      for ww in 0 to CONST_WORDS-1 loop
+        cmem((2*ww) / BPB)((((2*ww) mod BPB)/2 + 1)*16-1 downto ((2*ww) mod BPB)/2*16)
+          := f_cn(ww);
+      end loop;
+    end procedure;
   begin
-    -- ---- the images ----
-    for bt in 0 to STATE_BEATS-1 loop smem(bt) := (others => '0'); end loop;
-    for ii in 0 to NST-1 loop
-      smem(MANT_B0 + (ii*WBITS/8) / BPB)
-        ((((ii*WBITS/8) mod BPB)*8) + WBITS - 1 downto ((ii*WBITS/8) mod BPB)*8)
-        := f_st(ii);
-    end loop;
-    for ii in 0 to NEXP-1 loop
-      smem(EXP_B0 + ii / BPB)(((ii mod BPB)+1)*8-1 downto (ii mod BPB)*8)
-        := std_logic_vector(to_signed(f_ex(ii), 8));
-    end loop;
-    for ww in 0 to CONV_WORDS-1 loop
-      smem(CONV_B0 + (2*ww) / BPB)((((2*ww) mod BPB)/2 + 1)*16-1 downto ((2*ww) mod BPB)/2*16)
-        := f_cv(ww);
-    end loop;
-    for bt in 0 to CONST_BEATS-1 loop cmem(bt) := (others => '0'); end loop;
-    for ww in 0 to CONST_WORDS-1 loop
-      cmem((2*ww) / BPB)((((2*ww) mod BPB)/2 + 1)*16-1 downto ((2*ww) mod BPB)/2*16)
-        := f_cn(ww);
-    end loop;
+    init_images;
 
     rst <= '1'; tick(4); rst <= '0'; tick(2);
+
+    -- ---- RST_MID: a reset in the middle of the first load, then the job from the top ----
+    if RST_MID > 0 then
+      start <= '1'; tick; start <= '0';
+      wait until rising_edge(clk) and n_rbeat >= RST_MID;
+      report "BMOVER_RST_MID rst at load beat " & integer'image(n_rbeat);
+      rst <= '1'; tick(10); rst <= '0'; tick(2);
+    end if;
+    -- ---- RST_SV: a reset in the middle of the first save, then the job from the top ----
+    if RST_SV > 0 then
+      start <= '1'; tick; start <= '0';
+      wait until rising_edge(clk) and js_b_start = '1';
+      b_busy <= '1'; tick(5); b_busy <= '0';
+      wait until rising_edge(clk) and n_wbeat >= RST_SV;
+      report "BMOVER_RST_SV rst at save beat " & integer'image(n_wbeat);
+      rst <= '1'; tick(10); rst <= '0'; tick(2);
+      init_images;
+    end if;
 
     -- ---- pass 1: the account ----
     run_job(0);
@@ -799,6 +1010,13 @@ begin
     report "BMOVER_PHASE sv_exp " & integer'image(ph_cnt(PH_SV_EXP));
     report "BMOVER_PHASE sv_conv " & integer'image(ph_cnt(PH_SV_CONV));
     report "BMOVER_TOTAL " & integer'image(job_cycles);
+    report "BMOVER_TOTAL_NS " & integer'image(t_job / 1 ns);
+    if CLK_SPLIT then
+      report "BMOVER_CLK split ACLK_PS=" & integer'image(ACLK_PS) & " BCLK_PS="
+           & integer'image(BCLK_PS) & " BOFF_PS=" & integer'image(BOFF_PS)
+           & " RST_MID=" & integer'image(RST_MID) & " run_bclk=" & integer'image(run_b)
+           & " (phase counts are aclk cycles)";
+    end if;
     report "BMOVER_AXI ar=" & integer'image(n_ar) & " rbeats=" & integer'image(n_rbeat)
          & " r_starved=" & integer'image(n_rstarve) & " r_backpressured=" & integer'image(n_rback)
          & " aw=" & integer'image(n_aw) & " wbeats=" & integer'image(n_wbeat)
@@ -807,8 +1025,14 @@ begin
     chk(ph_cnt(PH_LD_MANT) + ph_cnt(PH_LD_EXP) + ph_cnt(PH_LD_CONV) + ph_cnt(PH_LD_CONST)
         + ph_cnt(PH_RUN) + ph_cnt(PH_SEQ) + ph_cnt(PH_SV_MANT) + ph_cnt(PH_SV_EXP)
         + ph_cnt(PH_SV_CONV) = job_cycles, "phases sum to the job");
-    chk(ph_cnt(PH_RUN) = B_RUN, "run phase is the stand-in's busy");
-    chk(ph_cnt(PH_RUN) = B_RUN, "run phase is the stand-in's busy");
+    if not CLK_SPLIT then
+      chk(ph_cnt(PH_RUN) = B_RUN, "run phase is the stand-in's busy");
+      chk(ph_cnt(PH_RUN) = B_RUN, "run phase is the stand-in's busy");
+    else
+      -- the account is in aclk cycles; the stand-in's B_RUN is bclk cycles
+      chk(run_b = B_RUN, "run phase (bclk) is the stand-in's busy");
+      chk(run_b = B_RUN, "run phase (bclk) is the stand-in's busy");
+    end if;
     if MAX_CYCLES > 0 then
       chk(job_cycles <= MAX_CYCLES, "job took " & integer'image(job_cycles)
           & " cycles, limit " & integer'image(MAX_CYCLES));
@@ -857,6 +1081,13 @@ begin
            & " ar_rlast_coincidences=" & integer'image(n_coinc);
       chk(n_wstall > 0, "the stalling pass never stalled W");
       chk(n_coinc > 0, "the stalling pass never landed an AR accept on an RLAST");
+      -- AW_HOLD: one hold per save phase at least (mantissa, exponents, conv taps),
+      -- else the hold never reached the path it exists for.
+      if AW_HOLD > 0 then
+        report "BMOVER_AW_HOLD holds=" & integer'image(n_awhold);
+        chk(n_awhold >= 3, "AW_HOLD applied " & integer'image(n_awhold)
+            & " phase-start holds, fewer than the save's three phases");
+      end if;
     end if;
 
     if nfail = 0 then

@@ -1,0 +1,277 @@
+B225HBM_NONCE b225hbm_1795903791_1218647
+B225HBM_MODE directives explore cdc_only off creq conv ip_hard x6,x7 nb_eng 3
+B225HBM_PART xcvu35p-fsvh2104-2L-e
+B225BD_CFG clk_wiz_0.PRIM_SOURCE = No_buffer
+B225BD_CFG clk_wiz_0.USE_RESET = false
+B225BD_CFG clk_wiz_0.CLKOUT1_REQUESTED_OUT_FREQ = 100.000
+B225BD_CFG clk_wiz_0.CLKOUT2_REQUESTED_OUT_FREQ = 200.000
+B225BD_CFG clk_wiz_0.CLKOUT3_REQUESTED_OUT_FREQ = 125.000
+B225BD_CFG clk_wiz_a.PRIM_SOURCE = Global_buffer
+B225BD_CFG clk_wiz_a.USE_RESET = false
+B225BD_CFG clk_wiz_a.CLKOUT1_REQUESTED_OUT_FREQ = 450.000
+B225BD_CFG clk_wiz_a.CLKOUT2_USED = true
+B225BD_CFG clk_wiz_a.CLKOUT2_REQUESTED_OUT_FREQ = 225.000
+B225BD_CFG lock_and.C_SIZE = 1
+B225BD_CFG lock_and.C_OPERATION = and
+B225BD_CFG hbm.USER_CLK_SEL_LIST0 = AXI_00_ACLK
+B225BD_CFG hbm.USER_CLK_SEL_LIST1 = AXI_16_ACLK
+B225BD_CFG hbm.USER_HBM_DENSITY = 8GB
+B225BD_CFG hbm.USER_HBM_STACK = 2
+B225BD_CFG hbm.USER_HBM_REF_CLK_0 = 200
+B225BD_CFG hbm.USER_HBM_REF_CLK_1 = 200
+B225BD_CFG hbm.USER_AXI_INPUT_CLK_FREQ = 450
+B225BD_CFG hbm.USER_AXI_INPUT_CLK1_FREQ = 450
+B225BD_CFG hbm.USER_SWITCH_ENABLE_00 = TRUE
+B225BD_CFG hbm.USER_SWITCH_ENABLE_01 = TRUE
+B225BD_CFG hbm.USER_APB_EN = false
+B225BD_CFG hbm.USER_SAXI_00 = true
+B225BD_CFG hbm.USER_SAXI_01 = true
+B225BD_CFG hbm.USER_SAXI_02 = true
+B225BD_CFG hbm.USER_SAXI_03 = true
+B225BD_CFG hbm.USER_SAXI_04 = true
+B225BD_CFG hbm.USER_SAXI_05 = true
+B225BD_CFG hbm.USER_SAXI_06 = true
+B225BD_CFG hbm.USER_SAXI_07 = true
+B225BD_CFG hbm.USER_SAXI_08 = true
+B225BD_CFG hbm.USER_SAXI_09 = true
+B225BD_CFG hbm.USER_SAXI_10 = true
+B225BD_CFG hbm.USER_SAXI_11 = true
+B225BD_CFG hbm.USER_SAXI_12 = true
+B225BD_CFG hbm.USER_SAXI_13 = true
+B225BD_CFG hbm.USER_SAXI_14 = true
+B225BD_CFG hbm.USER_SAXI_15 = true
+B225BD_CFG hbm.USER_SAXI_16 = true
+B225BD_CFG hbm.USER_SAXI_17 = true
+B225BD_CFG hbm.USER_SAXI_18 = true
+B225BD_CFG hbm.USER_SAXI_19 = true
+B225BD_CFG hbm.USER_SAXI_20 = true
+B225BD_CFG hbm.USER_SAXI_21 = true
+B225BD_CFG hbm.USER_SAXI_22 = true
+B225BD_CFG hbm.USER_SAXI_23 = true
+B225BD_CFG hbm.USER_SAXI_24 = true
+B225BD_CFG hbm.USER_SAXI_25 = true
+B225BD_CFG hbm.USER_SAXI_26 = true
+B225BD_CFG hbm.USER_SAXI_27 = true
+B225BD_CFG hbm.USER_SAXI_28 = true
+B225BD_CFG hbm.USER_SAXI_29 = true
+B225BD_CFG hbm.USER_SAXI_30 = true
+B225BD_CFG hbm.USER_SAXI_31 = true
+B225BD ASSOCIATED_BUSIF top/aclk_a = 27 interfaces
+B225BD PORTMAP 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 17 18 19 20 21 22 23 24 25 26 27 28
+B225BD_CFG ld_cdc.PROTOCOL = AXI3
+B225BD_CFG ld_rs.PROTOCOL = AXI3
+B225BD_CFG ld_rs.REG_AW = 1
+B225BD_CFG ld_rs.REG_AR = 1
+B225BD_CFG ld_rs.REG_W = 1
+B225BD_CFG ld_rs.REG_R = 1
+B225BD_CFG ld_rs.REG_B = 1
+B225BD IP top/x_ld_axi -> ld_cdc -> ld_rs -> SAXI_00
+B225BD_CFG d_cdc.PROTOCOL = AXI3
+B225BD_CFG d_rs.PROTOCOL = AXI3
+B225BD_CFG d_rs.REG_AW = 1
+B225BD_CFG d_rs.REG_AR = 1
+B225BD_CFG d_rs.REG_W = 1
+B225BD_CFG d_rs.REG_R = 1
+B225BD_CFG d_rs.REG_B = 1
+B225BD IP top/x_d_axi -> d_cdc -> d_rs -> SAXI_29
+B225BD_CFG jtag_hbm.M_AXI_ADDR_WIDTH = 64
+B225BD_CFG hbm_sc.NUM_SI = 3
+B225BD_CFG hbm_sc.NUM_MI = 1
+B225BD_CFG hbm_sc.NUM_CLKS = 2
+B225BD_CFG sc_rs.PROTOCOL = AXI3
+B225BD_CFG sc_rs.REG_AW = 1
+B225BD_CFG sc_rs.REG_AR = 1
+B225BD_CFG sc_rs.REG_W = 1
+B225BD_CFG sc_rs.REG_R = 1
+B225BD_CFG sc_rs.REG_B = 1
+B225BD IP jtag_hbm,top/x_ctl_axi,top/x_tok_axi -> hbm_sc -> sc_rs -> SAXI_16
+B225BD_CFG card.NB_ENG = 3
+B225BD INTF card bst
+B225BD INTF card kv
+B225BD INTF card kv0
+B225BD INTF card kv1
+B225BD INTF bcgrant b
+B225BD INTF bcgrant c
+B225BD INTF bcgrant m0
+B225BD INTF bcgrant m1
+B225BD_CFG bc_cc0.PROTOCOL = AXI4
+B225BD_CFG bc_cc1.PROTOCOL = AXI4
+B225BD_CFG bc_ccw.PROTOCOL = AXI4
+B225BD_CJOIN net
+B225BD_CREQ conv bc_cc0/m_axi_arvalid,bc_cc1/m_axi_arvalid,bc_ccw/m_axi_awvalid
+B225BD_CFG bc_rs0.PROTOCOL = AXI3
+B225BD_CFG bc_rs0.REG_AW = 1
+B225BD_CFG bc_rs0.REG_AR = 1
+B225BD_CFG bc_rs0.REG_W = 1
+B225BD_CFG bc_rs0.REG_R = 1
+B225BD_CFG bc_rs0.REG_B = 1
+B225BD POOL bcgrant/m0 -> bc_rs0 -> SAXI_30
+B225BD_CFG bc_rs1.PROTOCOL = AXI3
+B225BD_CFG bc_rs1.REG_AW = 1
+B225BD_CFG bc_rs1.REG_AR = 1
+B225BD_CFG bc_rs1.REG_W = 1
+B225BD_CFG bc_rs1.REG_R = 1
+B225BD_CFG bc_rs1.REG_B = 1
+B225BD POOL bcgrant/m1 -> bc_rs1 -> SAXI_31
+B225BD_RESET core_reset C_EXT_RESET_HIGH 0
+B225BD_RESET aclk_reset C_EXT_RESET_HIGH 0
+B225BD_CFG bc_cc0.ADDR_WIDTH = 33
+B225BD_CFG bc_cc0.DATA_WIDTH = 256
+B225BD_CFG bc_cc0.READ_WRITE_MODE = READ_ONLY
+B225BD_CFG bc_cc1.ADDR_WIDTH = 33
+B225BD_CFG bc_cc1.DATA_WIDTH = 256
+B225BD_CFG bc_cc1.READ_WRITE_MODE = READ_ONLY
+B225BD_CFG bc_ccw.ADDR_WIDTH = 33
+B225BD_CFG bc_ccw.DATA_WIDTH = 256
+B225BD_CFG bc_ccw.READ_WRITE_MODE = WRITE_ONLY
+B225BD_DONE
+B225HBM_SYNTH_DONE
+B225HBM_GENERIC NWIDE on (1 occurrence(s), all bound to 1/true)
+B225HBM_GENERIC CLK_SPLIT on (1 occurrence(s), all bound to 1/true)
+B225HBM_GENERIC RECUR_LANES ok (7 occurrence(s), all bound to 16)
+B225HBM_GENERIC NB_ENG ok (5 occurrence(s), all bound to 3)
+B225HBM_GENERIC B_NB_ENG ok (1 occurrence(s), all bound to 3)
+B225CDC core clk_out3_b225_clk_wiz_0_0 period 8.000 bclk clk_out2_b225_clk_wiz_a_0 period 4.444
+B225CDC bound start tog->s1 4.444
+B225CDC bound job values 57 registers (j_layer,j_tk0,j_qexp,j_zexp,j_alpe,j_bete,j_srst,j_tadv) -> bclk 4.444
+B225HBM_CELLS bd b225_i tcore b225_i/top/inst/a/g_split.u stub b225_i/top/inst/stub bsplit b225_i/card/inst/u/gb_split.u_bsplit clocks core clk_out3_b225_clk_wiz_0_0 aclk clk_out1_b225_clk_wiz_a_0 bclk clk_out2_b225_clk_wiz_a_0
+A450PB tile 0 SAXI_1 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<1>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X1Y0 (assumed) region X0Y0 RPM_X 472
+A450PB tile 1 SAXI_2 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<2>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X2Y0 (assumed) region X0Y0 RPM_X 664
+A450PB_BORDER tile 2 SAXI_3 site BLI_HBM_AXI_INTF_X3Y0 RPM_X 736 region X0Y0 slices 48..712 adjacent X1 pblock pb_a450_x0_1 columns {0 1}
+A450PB tile 2 SAXI_3 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<3>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X3Y0 (assumed) region X0Y0 RPM_X 736
+A450PB tile 3 SAXI_4 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<4>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X4Y0 (assumed) region X1Y0 RPM_X 840
+A450PB tile 4 SAXI_5 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<5>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X5Y0 (assumed) region X1Y0 RPM_X 1016
+A450PB tile 5 SAXI_6 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<6>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X6Y0 (assumed) region X1Y0 RPM_X 1208
+A450PB_BORDER tile 6 SAXI_7 site BLI_HBM_AXI_INTF_X7Y0 RPM_X 1312 region X1Y0 slices 744..1288 adjacent X2 pblock pb_a450_x1_2 columns {1 2}
+A450PB tile 6 SAXI_7 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<7>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X7Y0 (assumed) region X1Y0 RPM_X 1312
+A450PB tile 7 SAXI_8 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<8>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X8Y0 (assumed) region X2Y0 RPM_X 1416
+A450PB tile 8 SAXI_9 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<9>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X9Y0 (assumed) region X2Y0 RPM_X 1608
+A450PB tile 9 SAXI_10 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<10>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X10Y0 (assumed) region X2Y0 RPM_X 1704
+A450PB tile 10 SAXI_11 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<11>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X11Y0 (assumed) region X2Y0 RPM_X 1896
+A450PB_BORDER tile 11 SAXI_12 site BLI_HBM_AXI_INTF_X12Y0 RPM_X 2072 region X2Y0 slices 1320..2048 adjacent X3 pblock pb_a450_x2_3 columns {2 3}
+A450PB tile 11 SAXI_12 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<12>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X12Y0 (assumed) region X2Y0 RPM_X 2072
+A450PB tile 12 SAXI_13 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<13>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X13Y0 (assumed) region X3Y0 RPM_X 2176
+A450PB tile 13 SAXI_14 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<14>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X14Y0 (assumed) region X3Y0 RPM_X 2344
+A450PB tile 14 SAXI_15 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST/HBM_SNGLBLI_INTF_AXI<15>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X15Y0 (assumed) region X3Y0 RPM_X 2520
+A450PB tile 15 SAXI_17 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<1>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X17Y0 (assumed) region X4Y0 RPM_X 2904
+A450PB tile 16 SAXI_18 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<2>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X18Y0 (assumed) region X4Y0 RPM_X 3136
+A450PB_BORDER tile 17 SAXI_19 site BLI_HBM_AXI_INTF_X19Y0 RPM_X 3240 region X4Y0 slices 2608..3216 adjacent X5 pblock pb_a450_x4_5 columns {4 5}
+A450PB tile 17 SAXI_19 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<3>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X19Y0 (assumed) region X4Y0 RPM_X 3240
+A450PB tile 18 SAXI_20 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<4>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X20Y0 (assumed) region X5Y0 RPM_X 3344
+A450PB tile 19 SAXI_21 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<5>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X21Y0 (assumed) region X5Y0 RPM_X 3520
+A450PB tile 20 SAXI_22 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<6>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X22Y0 (assumed) region X5Y0 RPM_X 3616
+A450PB tile 21 SAXI_23 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<7>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X23Y0 (assumed) region X5Y0 RPM_X 3720
+A450PB_BORDER tile 22 SAXI_24 site BLI_HBM_AXI_INTF_X24Y0 RPM_X 3880 region X5Y0 slices 3248..3856 adjacent X6 pblock pb_a450_x5_6 columns {5 6}
+A450PB tile 22 SAXI_24 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<8>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X24Y0 (assumed) region X5Y0 RPM_X 3880
+A450PB tile 23 SAXI_25 leaf b225_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_AXI<9>_INST/ARVALID cell HBM_SNGLBLI_INTF_AXI site BLI_HBM_AXI_INTF_X25Y0 (assumed) region X6Y0 RPM_X 3984
+A450PB_BORDER tiles 5 pblocks 5
+A450PB pblock pb_a450_x0_1 cells 2 range CLOCKREGION_X0Y0:CLOCKREGION_X1Y3
+A450PB pblock pb_a450_x1_2 cells 2 range CLOCKREGION_X1Y0:CLOCKREGION_X2Y3
+A450PB pblock pb_a450_x2_3 cells 2 range CLOCKREGION_X2Y0:CLOCKREGION_X3Y3
+A450PB pblock pb_a450_x4_5 cells 2 range CLOCKREGION_X4Y0:CLOCKREGION_X5Y3
+A450PB pblock pb_a450_x5_6 cells 2 range CLOCKREGION_X5Y0:CLOCKREGION_X6Y3
+A450PB pblock pb_a450_x0 cells 4 range CLOCKREGION_X0Y0:CLOCKREGION_X0Y3
+A450PB pblock pb_a450_x1 cells 6 range CLOCKREGION_X1Y0:CLOCKREGION_X1Y3
+A450PB pblock pb_a450_x2 cells 8 range CLOCKREGION_X2Y0:CLOCKREGION_X2Y3
+A450PB pblock pb_a450_x3 cells 6 range CLOCKREGION_X3Y0:CLOCKREGION_X3Y3
+A450PB pblock pb_a450_x4 cells 4 range CLOCKREGION_X4Y0:CLOCKREGION_X4Y3
+A450PB pblock pb_a450_x5 cells 8 range CLOCKREGION_X5Y0:CLOCKREGION_X5Y3
+A450PB pblock pb_a450_x6 cells 2 range CLOCKREGION_X6Y0:CLOCKREGION_X6Y3
+A450PB_IP b225_i/ld_cdc SAXI_0 region X0Y0 pblock pb_a450_x0
+A450PB_IP b225_i/ld_rs SAXI_0 region X0Y0 pblock pb_a450_x0
+A450PB_IP b225_i/d_cdc SAXI_29 region X6Y0 pblock pb_a450_x6
+A450PB_IP b225_i/d_rs SAXI_29 region X6Y0 pblock pb_a450_x6
+A450PB_IP b225_i/bcgrant SAXI_30 region X7Y0 pblock pb_a450_ip_x7
+A450PB_IP b225_i/bc_rs0 SAXI_30 region X7Y0 pblock pb_a450_ip_x7
+A450PB_IP b225_i/bc_cc0 SAXI_30 region X7Y0 pblock pb_a450_ip_x7
+A450PB_IP b225_i/bc_cc1 SAXI_30 region X7Y0 pblock pb_a450_ip_x7
+A450PB_IP b225_i/bc_ccw SAXI_30 region X7Y0 pblock pb_a450_ip_x7
+A450PB_IP b225_i/bc_rs1 SAXI_31 region X7Y0 pblock pb_a450_ip_x7
+A450PB_IP b225_i/hbm_sc SAXI_16 region X4Y0 pblock pb_a450_x4
+A450PB_IP b225_i/sc_rs SAXI_16 region X4Y0 pblock pb_a450_x4
+B225HBM_PBLOCKS column_pblocks 12 tiles 24 ip 12
+B225HBM_CARD_PBLOCK pb_card_slr1 cell b225_i/card range CLOCKREGION_X0Y4:CLOCKREGION_X7Y7
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 31
+JCCARD_B_CELLS hoisted candidates 30 accepted 30 refused 0
+JCCARD_B_PBLOCK pb_b_slr0 range CLOCKREGION_X0Y0:CLOCKREGION_X7Y3 children {pb_a450_ip_x7 pb_a450_x0 pb_a450_x0_1 pb_a450_x1 pb_a450_x1_2 pb_a450_x2 pb_a450_x2_3 pb_a450_x3 pb_a450_x4 pb_a450_x4_5 pb_a450_x5 pb_a450_x5_6 pb_a450_x6}
+B225HBM_IP_HARD pb_a450_x6 IS_SOFT 0 EXCLUDE_PLACEMENT 0 PARENT pb_b_slr0 range CLOCKREGION_X6Y0:CLOCKREGION_X6Y3 cells 4 ip {d_cdc:SAXI_29 d_rs:SAXI_29}
+B225HBM_IP_HARD pb_a450_ip_x7 IS_SOFT 0 EXCLUDE_PLACEMENT 0 PARENT pb_b_slr0 range CLOCKREGION_X7Y0:CLOCKREGION_X7Y3 cells 6 ip {bcgrant:SAXI_30 bc_rs0:SAXI_30 bc_cc0:SAXI_30 bc_cc1:SAXI_30 bc_ccw:SAXI_30 bc_rs1:SAXI_31}
+A450PB_VERIFY tile 0 SAXI_1 placed BLI_HBM_AXI_INTF_X1Y0 assumed BLI_HBM_AXI_INTF_X1Y0 ok
+A450PB_VERIFY tile 1 SAXI_2 placed BLI_HBM_AXI_INTF_X2Y0 assumed BLI_HBM_AXI_INTF_X2Y0 ok
+A450PB_VERIFY tile 2 SAXI_3 placed BLI_HBM_AXI_INTF_X3Y0 assumed BLI_HBM_AXI_INTF_X3Y0 ok
+A450PB_VERIFY tile 3 SAXI_4 placed BLI_HBM_AXI_INTF_X4Y0 assumed BLI_HBM_AXI_INTF_X4Y0 ok
+A450PB_VERIFY tile 4 SAXI_5 placed BLI_HBM_AXI_INTF_X5Y0 assumed BLI_HBM_AXI_INTF_X5Y0 ok
+A450PB_VERIFY tile 5 SAXI_6 placed BLI_HBM_AXI_INTF_X6Y0 assumed BLI_HBM_AXI_INTF_X6Y0 ok
+A450PB_VERIFY tile 6 SAXI_7 placed BLI_HBM_AXI_INTF_X7Y0 assumed BLI_HBM_AXI_INTF_X7Y0 ok
+A450PB_VERIFY tile 7 SAXI_8 placed BLI_HBM_AXI_INTF_X8Y0 assumed BLI_HBM_AXI_INTF_X8Y0 ok
+A450PB_VERIFY tile 8 SAXI_9 placed BLI_HBM_AXI_INTF_X9Y0 assumed BLI_HBM_AXI_INTF_X9Y0 ok
+A450PB_VERIFY tile 9 SAXI_10 placed BLI_HBM_AXI_INTF_X10Y0 assumed BLI_HBM_AXI_INTF_X10Y0 ok
+A450PB_VERIFY tile 10 SAXI_11 placed BLI_HBM_AXI_INTF_X11Y0 assumed BLI_HBM_AXI_INTF_X11Y0 ok
+A450PB_VERIFY tile 11 SAXI_12 placed BLI_HBM_AXI_INTF_X12Y0 assumed BLI_HBM_AXI_INTF_X12Y0 ok
+A450PB_VERIFY tile 12 SAXI_13 placed BLI_HBM_AXI_INTF_X13Y0 assumed BLI_HBM_AXI_INTF_X13Y0 ok
+A450PB_VERIFY tile 13 SAXI_14 placed BLI_HBM_AXI_INTF_X14Y0 assumed BLI_HBM_AXI_INTF_X14Y0 ok
+A450PB_VERIFY tile 14 SAXI_15 placed BLI_HBM_AXI_INTF_X15Y0 assumed BLI_HBM_AXI_INTF_X15Y0 ok
+A450PB_VERIFY tile 15 SAXI_17 placed BLI_HBM_AXI_INTF_X17Y0 assumed BLI_HBM_AXI_INTF_X17Y0 ok
+A450PB_VERIFY tile 16 SAXI_18 placed BLI_HBM_AXI_INTF_X18Y0 assumed BLI_HBM_AXI_INTF_X18Y0 ok
+A450PB_VERIFY tile 17 SAXI_19 placed BLI_HBM_AXI_INTF_X19Y0 assumed BLI_HBM_AXI_INTF_X19Y0 ok
+A450PB_VERIFY tile 18 SAXI_20 placed BLI_HBM_AXI_INTF_X20Y0 assumed BLI_HBM_AXI_INTF_X20Y0 ok
+A450PB_VERIFY tile 19 SAXI_21 placed BLI_HBM_AXI_INTF_X21Y0 assumed BLI_HBM_AXI_INTF_X21Y0 ok
+A450PB_VERIFY tile 20 SAXI_22 placed BLI_HBM_AXI_INTF_X22Y0 assumed BLI_HBM_AXI_INTF_X22Y0 ok
+A450PB_VERIFY tile 21 SAXI_23 placed BLI_HBM_AXI_INTF_X23Y0 assumed BLI_HBM_AXI_INTF_X23Y0 ok
+A450PB_VERIFY tile 22 SAXI_24 placed BLI_HBM_AXI_INTF_X24Y0 assumed BLI_HBM_AXI_INTF_X24Y0 ok
+A450PB_VERIFY tile 23 SAXI_25 placed BLI_HBM_AXI_INTF_X25Y0 assumed BLI_HBM_AXI_INTF_X25Y0 ok
+A450PB_PLACED pblock pb_a450_ip_x7 cells 6 soft 0
+A450PB_PLACED pblock pb_a450_x0 cells 6 soft 1
+A450PB_PLACED pblock pb_a450_x0_1 cells 2 soft 1
+A450PB_PLACED pblock pb_a450_x1 cells 6 soft 1
+A450PB_PLACED pblock pb_a450_x1_2 cells 2 soft 1
+A450PB_PLACED pblock pb_a450_x2 cells 8 soft 1
+A450PB_PLACED pblock pb_a450_x2_3 cells 2 soft 1
+A450PB_PLACED pblock pb_a450_x3 cells 6 soft 1
+A450PB_PLACED pblock pb_a450_x4 cells 6 soft 1
+A450PB_PLACED pblock pb_a450_x4_5 cells 2 soft 1
+A450PB_PLACED pblock pb_a450_x5 cells 8 soft 1
+A450PB_PLACED pblock pb_a450_x5_6 cells 2 soft 1
+A450PB_PLACED pblock pb_a450_x6 cells 4 soft 0
+A450PB_PLACED tile 0 column X0 primitives 8863 unplaced 0 sites 705 in_column 0.994 outside {X1Y1:4} ok
+A450PB_PLACED tile 1 column X0 primitives 8767 unplaced 0 sites 720 in_column 0.997 outside {X1Y2:2} ok
+A450PB_PLACED tile 2 column X0+X1 primitives 8767 unplaced 0 sites 686 in_column 1.000 outside {} ok
+A450PB_PLACED tile 3 column X1 primitives 8767 unplaced 0 sites 704 in_column 0.980 outside {X0Y2:3 X0Y1:9 X2Y1:2} ok
+A450PB_PLACED tile 4 column X1 primitives 8767 unplaced 0 sites 663 in_column 1.000 outside {} ok
+A450PB_PLACED tile 5 column X1 primitives 8767 unplaced 0 sites 738 in_column 0.982 outside {X2Y2:5 X0Y2:1 X2Y1:3 X0Y1:4} ok
+A450PB_PLACED tile 6 column X1+X2 primitives 8767 unplaced 0 sites 680 in_column 1.000 outside {} ok
+A450PB_PLACED tile 7 column X2 primitives 8803 unplaced 0 sites 711 in_column 0.980 outside {X3Y3:7 X3Y2:3 X3Y1:4} ok
+A450PB_PLACED tile 8 column X2 primitives 8794 unplaced 0 sites 693 in_column 1.000 outside {} ok
+A450PB_PLACED tile 9 column X2 primitives 8767 unplaced 0 sites 688 in_column 1.000 outside {} ok
+A450PB_PLACED tile 10 column X2 primitives 8795 unplaced 0 sites 732 in_column 0.981 outside {X1Y1:7 X1Y0:7} ok
+A450PB_PLACED tile 11 column X2+X3 primitives 8767 unplaced 0 sites 666 in_column 1.000 outside {} ok
+A450PB_PLACED tile 12 column X3 primitives 8768 unplaced 0 sites 691 in_column 0.973 outside {X2Y2:2 X2Y1:15 X2Y0:2} ok
+A450PB_PLACED tile 13 column X3 primitives 8795 unplaced 0 sites 687 in_column 1.000 outside {} ok
+A450PB_PLACED tile 14 column X3 primitives 8783 unplaced 0 sites 668 in_column 1.000 outside {} ok
+A450PB_PLACED tile 15 column X4 primitives 8767 unplaced 0 sites 698 in_column 0.999 outside {X5Y0:1} ok
+A450PB_PLACED tile 16 column X4 primitives 8767 unplaced 0 sites 739 in_column 0.943 outside {X5Y2:5 X5Y1:16 X5Y0:21} ok
+A450PB_PLACED tile 17 column X4+X5 primitives 8775 unplaced 0 sites 735 in_column 1.000 outside {} ok
+A450PB_PLACED tile 18 column X5 primitives 8820 unplaced 0 sites 772 in_column 0.935 outside {X6Y2:1 X6Y1:24 X4Y1:1 X6Y0:24} ok
+A450PB_PLACED tile 19 column X5 primitives 8766 unplaced 0 sites 751 in_column 0.995 outside {X6Y1:2 X4Y0:1 X6Y0:1} ok
+A450PB_PLACED tile 20 column X5 primitives 8767 unplaced 0 sites 760 in_column 0.986 outside {X4Y2:2 X6Y1:1 X4Y1:8} ok
+A450PB_PLACED tile 21 column X5 primitives 8767 unplaced 0 sites 742 in_column 0.926 outside {X6Y2:1 X6Y1:21 X6Y0:33} ok
+A450PB_PLACED tile 22 column X5+X6 primitives 8795 unplaced 0 sites 719 in_column 1.000 outside {} ok
+A450PB_PLACED tile 23 column X6 primitives 8767 unplaced 0 sites 677 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/ld_cdc column X0 primitives 2817 unplaced 0 sites 265 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/ld_rs column X0 primitives 2001 unplaced 0 sites 106 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/d_cdc column X6 primitives 2817 unplaced 0 sites 262 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/d_rs column X6 primitives 2001 unplaced 0 sites 109 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bcgrant column X7 primitives 1552 unplaced 0 sites 408 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_rs0 column X7 primitives 1904 unplaced 0 sites 142 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_cc0 column X7 primitives 1249 unplaced 0 sites 158 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_cc1 column X7 primitives 1249 unplaced 0 sites 138 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_ccw column X7 primitives 1417 unplaced 0 sites 155 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_rs1 column X7 primitives 1904 unplaced 0 sites 150 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/hbm_sc column X4 primitives 20963 unplaced 0 sites 1517 in_column 0.982 outside {X3Y2:5 X3Y0:9 X5Y0:14} ok
+A450PB_PLACED ip b225_i/sc_rs column X4 primitives 1923 unplaced 0 sites 110 in_column 1.000 outside {} ok
+B225HBM_PLACED pblocks 13 tiles_inside 24 ip_inside 12 min_in_column 0.926 failures 0
+ERROR: [Common 17-161] Invalid option value '' specified for 'object'.
+B225RUN_BUDGET MemAvailable=18744180736 min_avail=17179869184 cap=24G swap_kill=32212254720 nonce=b225hbm_1795903791_1218647 directives=explore cdc_only=off ip_hard=x6,x7 nb_eng=3
+B225RUN_CAP memory.high=25769803776
+B225RUN_FAIL no B225HBM_DONE after the nonce of this run (see /mnt/storage/fk33_builds/b225_3_2026-11-28/full/build.log and the swap guard log)

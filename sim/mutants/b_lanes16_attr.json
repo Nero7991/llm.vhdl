@@ -1,0 +1,72 @@
+{
+ "tb": "tb_gdn_block_vec",
+ "deps": [
+  "rtl/fixed_luts_pkg.vhd",
+  "rtl/fixed_pkg.vhd",
+  "rtl/util_pkg.vhd",
+  "rtl/mv_tsync.vhd",
+  "rtl/async_fifo.vhd",
+  "rtl/gdn_bxfer.vhd",
+  "rtl/gdn_eng_pkg.vhd",
+  "rtl/gdn_conv.vhd",
+  "rtl/gdn_exp_capture.vhd",
+  "rtl/gdn_head_emit.vhd",
+  "rtl/gdn_recur_pipe.vhd",
+  "rtl/gdn_scalar.vhd",
+  "rtl/gdn_silu.vhd",
+  "rtl/gdn_y_emit.vhd",
+  "rtl/l2norm_rs.vhd",
+  "rtl/rmsnorm_bf.vhd",
+  "rtl/gdn_emit_chain.vhd",
+  "rtl/gdn_block.vhd",
+  "sim/tb_gdn_block_vec.vhd"
+ ],
+ "stop_time": "200ms",
+ "timeout_s": 1800,
+ "pass_re": "\\(report note\\): tb_gdn_block_vec: PASS, ",
+ "vectorgen": [
+  {
+   "c": "ref/gdn_block_vec.c",
+   "out": "gdn_block_vec_d128.txt",
+   "args": [
+    "2",
+    "4",
+    "128",
+    "2",
+    "2",
+    "mod"
+   ]
+  }
+ ],
+ "generics": [
+  "-gKEY_HEADS=2",
+  "-gVAL_HEADS=4",
+  "-gDIM=128",
+  "-gLAYERS=2",
+  "-gTOKENS=2",
+  "-gVECFILE=gdn_block_vec_d128.txt",
+  "-gRECUR_LANES=4"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "R1",
+   "file": "rtl/gdn_recur_pipe.vhd",
+   "why": "lanes 4..15 read the state element four lanes on (16-lane state read skew)",
+   "old": "              a_sf(k) <= signed(s_data((k+1)*16-1 downto k*16));",
+   "new": "              a_sf(k) <= signed(s_data(((k + 4*boolean'pos(k >= 4)) mod LANES + 1)*16-1 downto ((k + 4*boolean'pos(k >= 4)) mod LANES)*16));",
+   "expect": "PASS"
+  },
+  {
+   "tag": "R2",
+   "file": "rtl/gdn_recur_pipe.vhd",
+   "why": "lanes 4..15 drive the updated state element four lanes on (16-lane write-out skew)",
+   "old": "            o_data((k+1)*16-1 downto k*16) <= std_logic_vector(sat16(c_us(k)));",
+   "new": "            o_data((k+1)*16-1 downto k*16) <= std_logic_vector(sat16(c_us((k + 4*boolean'pos(k >= 4)) mod LANES)));",
+   "expect": "PASS"
+  }
+ ]
+}

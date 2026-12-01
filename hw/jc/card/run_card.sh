@@ -11,7 +11,7 @@
 #      or llama-server running (unless --allow-llama-server); prints the memory
 #      budget (MemAvailable, SwapFree) before doing anything else;
 #   1. copies the TRACKED tree into <root>/src via `git archive HEAD`;
-#   2. applies build12_levers_off.patch there, refusing if it does not apply cleanly;
+#   2. applies hw/jc/card/levers_off.patch there, refusing if it does not apply cleanly;
 #   3. records HEAD, the patch's sha256 and (once regenerated) the sha256 of the four
 #      regenerated files into <root>/PROVENANCE.txt;
 #   4. regenerates the 27B card wrapper and the Jungle Cat BD/XDC/top IN THAT TREE
@@ -47,7 +47,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 
-USAGE="usage: $0 [--dry-run] [--allow-scratch-root] [--allow-llama-server] [--allow-other-part] [--clk-mhz N] [--impl default|congestion|explore] [--overconstrain-ns NS] <root> [part] [allow_neg]"
+USAGE="usage: $0 [--dry-run] [--allow-scratch-root] [--allow-llama-server] [--allow-other-part] [--clk-mhz N] [--impl default|congestion|explore] [--overconstrain-ns NS] [--b-place slr1|slr0] [--resume-routed] <root> [part] [allow_neg]"
 
 DRY_RUN=0
 ALLOW_SCRATCH_ROOT=0
@@ -69,6 +69,21 @@ IMPL=
 # time aclk_a at this period (e.g. 2.15 ns, the a450 gate's run a450_hbm_7b_r5); released
 # before the checkpoint, the reports, JCCARD_WNS and the bitstream.  Split builds only.
 OC=none
+# subsystem B's placement (plan 2026-11-23-b-lanes-nwide Task 6): slr1 (with the card, as
+# every build before it) or slr0 (pb_b_slr0 beside its HBM port).  Split builds only.  The
+# default is slr1, except under JC_B_LEVERS=1, where it is slr0 and slr1 is refused (spec
+# rev 4 section 2.8: B in SLR1 is rejected for the levers card; Task 21).
+BPLACE=
+# --resume-routed (plan 2026-11-23-b-lanes-nwide Task 24c): finish an EXISTING build root from
+# its routed checkpoint <root>/proj/jc_card_routed.dcp: build_card.tcl -resume_routed opens
+# it, applies the constraints the checkpoint lacks and runs the same post-route checks,
+# bitstream and reports.  The script tree is a fresh `git archive HEAD` in
+# <root>/resume_src_<unit> (the fixed checks); what was BUILT is read from the original
+# build's own generated <root>/src/hw/jc/card/jc_card_bd.tcl stamp; clk_core from its
+# PROVENANCE.txt.  Same memory cap, swap guard, unit and nonce gate as a build; its own log.
+RESUME=0
+CLK_GIVEN=0
+OC_GIVEN=0
 IMPL_DIRECTIVES_EXPLORE="opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore"
 while true; do
   case "${1:-}" in
@@ -76,15 +91,29 @@ while true; do
     --allow-scratch-root) ALLOW_SCRATCH_ROOT=1; shift ;;
     --allow-llama-server) ALLOW_LLAMA_SERVER=1; shift ;;
     --allow-other-part) ALLOW_OTHER_PART=1; shift ;;
-    --clk-mhz) CLK_CORE_MHZ=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
+    --clk-mhz) CLK_GIVEN=1; CLK_CORE_MHZ=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
     --impl) IMPL=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
-    --overconstrain-ns) OC=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
+    --overconstrain-ns) OC_GIVEN=1; OC=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
+    --b-place) BPLACE=${2-}; shift 2 || { echo "$USAGE" >&2; exit 2; } ;;
+    --resume-routed) RESUME=1; shift ;;
     *) break ;;
   esac
 done
 if [ $# -lt 1 ]; then
   echo "$USAGE" >&2
   exit 2
+fi
+IMPL_GIVEN=$IMPL
+BPLACE_GIVEN=$BPLACE
+# what was BUILT comes from the build's own record, never from this shell (24c follow-up): a
+# build option or a JC_* generator input given to a resume is refused here, before any of the
+# build's own option checks can read it
+if [ "$RESUME" = 1 ]; then
+  [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
+    || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+    [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
+  done
 fi
 if [ "${JC_A_CLK_SPLIT:-0}" = 1 ]; then
   case "$IMPL" in
@@ -93,6 +122,19 @@ if [ "${JC_A_CLK_SPLIT:-0}" = 1 ]; then
   esac
 fi
 IMPL=${IMPL:-default}
+if [ "${JC_B_LEVERS:-0}" = 1 ]; then
+  case "$BPLACE" in
+    # without the split the default stays as given, so the JC_B_LEVERS lines below (needs
+    # JC_A_TILED, needs JC_A_CLK_SPLIT) refuse by their own names
+    '') [ "${JC_A_CLK_SPLIT:-0}" = 1 ] && BPLACE=slr0 ;;
+    slr1) echo "JCCARD_FAIL --b-place slr1 with JC_B_LEVERS=1: the levers card places B in SLR0 (spec rev 4 section 2.8; B in SLR1 is rejected)"; exit 2 ;;
+  esac
+fi
+BPLACE=${BPLACE:-slr1}
+case "$BPLACE" in slr1|slr0) ;; *) echo "JCCARD_FAIL --b-place takes slr1 or slr0, got '$BPLACE'"; exit 2 ;; esac
+if [ "$BPLACE" = slr0 ] && [ "${JC_A_CLK_SPLIT:-0}" != 1 ]; then
+  echo "JCCARD_FAIL --b-place slr0 needs JC_A_CLK_SPLIT=1 (B's columns come from the A tile pblocks)"; exit 2
+fi
 if [ "$OC" != none ]; then
   echo "$OC" | grep -qE '^[0-9]+\.[0-9]+$' \
     || { echo "JCCARD_FAIL --overconstrain-ns takes a period in ns, e.g. 2.15"; exit 2; }
@@ -151,11 +193,36 @@ fi
 #      left in a reused root can otherwise read as JCCARD_DONE when Vivado never
 #      starts this run at all (the nonce gate below is the second line of defence;
 #      this is the first -- never let it happen in the first place). ---------------
-if [ -e "$ROOT" ] && [ -n "$(ls -A "$ROOT" 2>/dev/null)" ]; then
+if [ "$RESUME" = 1 ]; then
+  # a resume needs the build's own routed checkpoint, generated BD stamp and provenance; its
+  # log, source tree and record are new files named by this run's unit (below), so the root's
+  # existing contents are not reused as this run's evidence
+  RESUME_DCP="$ROOT/proj/jc_card_routed.dcp"
+  RESUME_STAMP="$ROOT/src/hw/jc/card/jc_card_bd.tcl"
+  [ -s "$RESUME_DCP" ] || jccard_fail "--resume-routed: no routed checkpoint $RESUME_DCP"
+  [ -s "$RESUME_STAMP" ] || jccard_fail "--resume-routed: no generated BD stamp $RESUME_STAMP"
+  [ -s "$ROOT/PROVENANCE.txt" ] || jccard_fail "--resume-routed: no $ROOT/PROVENANCE.txt"
+  RESUME_CLK=$(sed -n 's/^clk_core_mhz=//p' "$ROOT/PROVENANCE.txt" | head -1)
+  [[ "$RESUME_CLK" =~ ^[0-9]+$ ]] || jccard_fail "--resume-routed: no clk_core_mhz in $ROOT/PROVENANCE.txt"
+  CLK_CORE_MHZ=$RESUME_CLK
+  RESUME_BLEV=$(sed -n 's/^#[[:space:]]*env[[:space:]]*JC_B_LEVERS[[:space:]]*=[[:space:]]*//p' "$RESUME_STAMP" | head -1)
+  RESUME_SHA=$(sha256sum "$RESUME_DCP" | awk '{print $1}')
+  # impl, b_place and overconstrain_ns from PROVENANCE.txt like clk_core_mhz (24c follow-up)
+  _prov() { sed -n "s/^$1=//p" "$ROOT/PROVENANCE.txt" | head -1; }
+  IMPL=$(_prov impl); IMPL_DIRECTIVES=$(_prov impl_directives); OC=$(_prov overconstrain_ns); BPLACE=$(_prov b_place)
+  [ -n "$IMPL" ] && [ -n "$OC" ] && [ -n "$BPLACE" ] || jccard_fail "--resume-routed: impl, overconstrain_ns or b_place missing from $ROOT/PROVENANCE.txt"
+  RESUME_STAMP_SHA=$(sha256sum "$RESUME_STAMP" | awk '{print $1}')
+  PROV_STAMP_SHA=$(_prov jc_card_bd.tcl_sha256)
+  [ -z "$PROV_STAMP_SHA" ] || [ "$PROV_STAMP_SHA" = "$RESUME_STAMP_SHA" ] \
+    || jccard_fail "--resume-routed: $RESUME_STAMP sha256 $RESUME_STAMP_SHA is not PROVENANCE.txt's $PROV_STAMP_SHA"
+elif [ -e "$ROOT" ] && [ -n "$(ls -A "$ROOT" 2>/dev/null)" ]; then
   jccard_fail "root $ROOT already exists and is not empty; give a fresh root (a stale build.log in a reused root can read as done when Vivado never ran)"
 fi
 
-PATCH="$REPO/hw/fk33/results/card_build20_2026-09-24/build12_levers_off.patch"
+# build 20's four levers off (hw/fk33/results/card_build20_2026-09-24/build12_levers_off.patch),
+# re-cut for the tree where gdn_state_store's NWIDE is the top generic B_NWIDE (plan
+# 2026-11-23-b-lanes-nwide Task 1): build 20's own patch no longer applies.
+PATCH="$REPO/hw/jc/card/levers_off.patch"
 # fix round 2: a stub run_capped.sh for tests, honoured by this env override;
 # the default is unchanged (the real script). fix round 3, IMPORTANT: a BARE
 # `RUN_CAPPED` (e.g. a stray `export RUN_CAPPED=...` left over in a shell)
@@ -184,11 +251,21 @@ fi
 MEM_HIGH=24G
 SWAP_KILL_BYTES=32212254720   # 30 GiB, the project's standing card-build swap guard
 UNIT="jccard_$(date +%s)_$$"
+[ "$RESUME" = 1 ] && UNIT="jccard_resume_$(date +%s)_$$"
 NONCE="$UNIT"                 # this run's identity, printed first by build_card.tcl
 SRC="$ROOT/src"
 PROJDIR="$ROOT/proj"
 RESULTS="$ROOT/results"
 BUILD_LOG="$ROOT/build.log"
+if [ "$RESUME" = 1 ]; then
+  SRC="$ROOT/resume_src_$UNIT"
+  BUILD_LOG="$ROOT/resume_$UNIT.log"
+  echo "JCCARD_RESUMED_FROM $RESUME_DCP $RESUME_SHA"
+  # the built configuration, from the build's PROVENANCE.txt (the environment echo lines of a
+  # build are not printed for a resume: they would describe this shell, not the build)
+  echo "JCCARD_RESUME_BUILD $(for k in head jc_a_tiled jc_a_clk_split jc_a_levers jc_b_levers jc_b_nb_eng b_place impl overconstrain_ns clk_core_mhz aclk_a_mhz bclk_mhz; do printf '%s=%s ' "$k" "$(_prov "$k")"; done)(PROVENANCE.txt)"
+  echo "JCCARD_RESUME_PLAN dcp=$RESUME_DCP stamp=$RESUME_STAMP jc_b_levers=${RESUME_BLEV:-(none)} clk_core_mhz=$CLK_CORE_MHZ src=$SRC (git archive HEAD) log=$BUILD_LOG checks=post-route(link_exc,a450_start,b_bcdc,bus_skew,report_cdc+B scan,route_status,WNS/WHS,WNS_CLK,bscan) then write_bitstream+ltx+reports, sentinel JCCARD_DONE after this nonce"
+fi
 
 # ---- I5 (print only; the budget itself is a read, never a refusal): state the
 #      memory numbers out loud before doing anything, exactly as CLAUDE.md's THE
@@ -200,22 +277,67 @@ echo "JCCARD_RUN root=$ROOT part=$PART clk_core_mhz=$CLK_CORE_MHZ mem_high=$MEM_
 # the link's two generator inputs (plan 2026-11-04 Task 7): they reach gen_jc_card.py through
 # this environment and are stamped into jc_card_bd.tcl; build_card.tcl reads JC_LINK_REFCLK
 # from that stamp (systemd-run --user does not pass this environment on to Vivado).
-echo "JCCARD_LINK_ENV JC_LINK_REFCLK=${JC_LINK_REFCLK:-(unset)} JC_LINK_RATE=${JC_LINK_RATE:-(unset)}"
+[ "$RESUME" = 1 ] || echo "JCCARD_LINK_ENV JC_LINK_REFCLK=${JC_LINK_REFCLK:-(unset)} JC_LINK_RATE=${JC_LINK_RATE:-(unset)}"
 # the a450 tiled A (plan 2026-11-12 Tasks 8-9): generator inputs like the two above
-echo "JCCARD_A_ENV JC_A_TILED=${JC_A_TILED:-(unset)} JC_A_CLK_SPLIT=${JC_A_CLK_SPLIT:-(unset)}"
+[ "$RESUME" = 1 ] || echo "JCCARD_A_ENV JC_A_TILED=${JC_A_TILED:-(unset)} JC_A_CLK_SPLIT=${JC_A_CLK_SPLIT:-(unset)}"
 # plan 2026-11-17-a-job-overhead: unit A's F1-F3 (FK33_A_LEVERS=1 for gen_fk33_card.py,
 # CONFIG.A_X_WIDE on the engine); needs the tiled A
-echo "JCCARD_A_LEVERS JC_A_LEVERS=${JC_A_LEVERS:-(unset)}"
+[ "$RESUME" = 1 ] || echo "JCCARD_A_LEVERS JC_A_LEVERS=${JC_A_LEVERS:-(unset)}"
 case "${JC_A_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_A_LEVERS=${JC_A_LEVERS} is 0 or 1" ;; esac
 if [ "${JC_A_LEVERS:-0}" = 1 ] && [ "${JC_A_TILED:-0}" != 1 ]; then
   jccard_fail "JC_A_LEVERS=1 needs JC_A_TILED=1 (F3's x group port exists in the tiled A only)"
 fi
+# plan 2026-11-23-b-lanes-nwide: B at 16 lanes with wide narrow movers (FK33_B_LEVERS=1
+# for gen_fk33_card.py: B_RECUR_LANES=16, B_NWIDE=true); built on the tiled card only
+[ "$RESUME" = 1 ] || echo "JCCARD_B_LEVERS JC_B_LEVERS=${JC_B_LEVERS:-(unset)}"
+case "${JC_B_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_B_LEVERS=${JC_B_LEVERS} is 0 or 1" ;; esac
+if [ "${JC_B_LEVERS:-0}" = 1 ] && [ "${JC_A_TILED:-0}" != 1 ]; then
+  jccard_fail "JC_B_LEVERS=1 needs JC_A_TILED=1 (the B levers are built on the tiled card only)"
+fi
+# Task 16 (R31): the split B runs on aclk_a and bclk (clk_wiz_a), so the A clock split too;
+# checked after the two above so their messages stand.  JC_B_NB_ENG: lever H's head engines,
+# 1 under the switch (default 1; 3 is retired for this card by spec rev 4 section 2.8 and
+# refused by name, Task 21); FK33_B_NB_ENG for gen_fk33_card.py.
+if [ "${JC_B_LEVERS:-0}" = 1 ] && [ "${JC_A_CLK_SPLIT:-0}" != 1 ]; then
+  jccard_fail "JC_B_LEVERS=1 needs JC_A_CLK_SPLIT=1 (the split B runs on aclk_a and bclk, from clk_wiz_a)"
+fi
+JC_B_NB_ENG_EFF=
+if [ "${JC_B_LEVERS:-0}" = 1 ]; then
+  JC_B_NB_ENG_EFF=${JC_B_NB_ENG:-1}
+  case "$JC_B_NB_ENG_EFF" in
+    1) ;;
+    3) jccard_fail "JC_B_NB_ENG=3 is retired on the levers card (spec rev 4 section 2.8): NB_ENG 1 only" ;;
+    *) jccard_fail "JC_B_NB_ENG=${JC_B_NB_ENG_EFF} is not 1 (the levers card's only engine count)" ;;
+  esac
+  echo "JCCARD_B_NB_ENG $JC_B_NB_ENG_EFF"
+elif [ -n "${JC_B_NB_ENG:-}" ]; then
+  jccard_fail "JC_B_NB_ENG=${JC_B_NB_ENG} needs JC_B_LEVERS=1"
+fi
+# aclk_a / bclk (spec rev 4 section 2.8): 400/200 under JC_B_LEVERS=1, 450/225 otherwise;
+# read from gen_jc_card.py (aclk_a_mhz, bclk_mhz), the one place they are set
+ACLK_A_MHZ_EFF=; BCLK_MHZ_EFF=
+if [ "${JC_A_CLK_SPLIT:-0}" = 1 ]; then
+  read -r ACLK_A_MHZ_EFF BCLK_MHZ_EFF < <(cd "$REPO" && python3 -c \
+    'import sys; sys.path.insert(0, "hw/jc/card"); import gen_jc_card as G; print(G.aclk_a_mhz(), G.bclk_mhz())') \
+    || jccard_fail "gen_jc_card.py aclk_a_mhz/bclk_mhz"
+  [ "${JC_B_LEVERS:-0}" = 1 ] || BCLK_MHZ_EFF=none
+  echo "JCCARD_CLOCKS aclk_a_mhz=$ACLK_A_MHZ_EFF bclk_mhz=$BCLK_MHZ_EFF"
+fi
 echo "JCCARD_IMPL_DIRECTIVES impl=$IMPL $IMPL_DIRECTIVES"
 echo "JCCARD_OVERCONSTRAIN ns=$OC"
+echo "JCCARD_B_PLACE b_place=$BPLACE"
 # a450 Task 9b: what build_card.tcl does under the split, stated before it runs (it prints
 # JCCARD_A450_PBLOCKS after placement and JCCARD_CDC_A450 after report_cdc)
 if [ "${JC_A_CLK_SPLIT:-0}" = 1 ]; then
-  echo "JCCARD_A450_PLAN floorplan=a450_pblocks(24 tiles)+a450_ip_pblocks(10 IP cells) verify=post_place(refuse) cdc=a450_cdc_rules+jccard_a450_rules(CDC-10 refused) uctr=job_cycles_only_on_clk_core dfetch=clk_core+d_cdc start_readback=a450_start_readback(refuse)"
+  if [ "${JC_B_LEVERS:-0}" = 1 ]; then
+    echo "JCCARD_A450_PLAN floorplan=a450_pblocks(24 tiles)+a450_ip_pblocks(a450_ip_chains_bsplit, 12 IP cells) verify=post_place(refuse) cdc=a450_cdc_rules+jccard_a450_rules+b225_cdc_rules(CDC-10 refused) uctr=job_cycles_only_on_clk_core dfetch=clk_core+d_cdc start_readback=a450_start_readback(refuse)"
+    # Task 21: the B levers' own checks, stated before Vivado runs
+    echo "JCCARD_B_PLAN generics=NWIDE:on,RECUR_LANES:16,NB_ENG:$JC_B_NB_ENG_EFF,CLK_SPLIT:on clocks=aclk_a:2.500ns,bclk:5.000ns(refuse) b_cdc=b225_cdc+b225_cdc_readback+b225_cdc_rules(JCCARD_B_CDC_UNEXPECTED,refuse) wns=JCCARD_WNS_CLK(clk_core,aclk_a,bclk;refuse<0) b_place=$BPLACE"
+    # Task 24b: the X6/X7 A pblocks made hard after B's pblock nests them (the gate's -ip-hard)
+    echo "JCCARD_IP_HARD_PLAN ip_hard=x6,x7 (IS_SOFT 0 on pb_a450_x6 / pb_a450_ip_x7 after jcc_b_pblock; refused unless read back)"
+  else
+    echo "JCCARD_A450_PLAN floorplan=a450_pblocks(24 tiles)+a450_ip_pblocks(10 IP cells) verify=post_place(refuse) cdc=a450_cdc_rules+jccard_a450_rules(CDC-10 refused) uctr=job_cycles_only_on_clk_core dfetch=clk_core+d_cdc start_readback=a450_start_readback(refuse)"
+  fi
 fi
 echo "JCCARD_MEMORY_BUDGET MemAvailable=$MEMAVAIL SwapFree=$SWAPFREE requested_cap=$MEM_HIGH swap_kill=$SWAP_KILL_BYTES run_capped=$RUN_CAPPED vivado=$VIVADO_BIN"
 
@@ -246,6 +368,9 @@ else
     || jccard_fail "git archive HEAD into $SRC"
 fi
 
+# ---- 2-4 are a build's: under --resume-routed there is no synthesis, so no patch and no
+#      generator; the resume's own record is written instead (the else-branch below) -----
+if [ "$RESUME" != 1 ]; then
 # ---- 2. the levers patch, refusing on anything but a clean apply -------------------
 if [ "$DRY_RUN" = 1 ]; then
   run git -C "$SRC" apply --check "$PATCH"
@@ -253,10 +378,10 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   run git -C "$SRC" apply --check "$PATCH"
   git -C "$SRC" apply --check "$PATCH" \
-    || jccard_fail "build12_levers_off.patch does not apply cleanly to $SRC"
+    || jccard_fail "levers_off.patch does not apply cleanly to $SRC"
   run git -C "$SRC" apply "$PATCH"
   git -C "$SRC" apply "$PATCH" \
-    || jccard_fail "build12_levers_off.patch apply (after a clean --check) at $SRC"
+    || jccard_fail "levers_off.patch apply (after a clean --check) at $SRC"
 fi
 
 # ---- 3. provenance: HEAD and the patch's sha256 (the four regenerated files' own
@@ -281,9 +406,14 @@ else
     echo "jc_a_tiled=${JC_A_TILED:-(unset)}"
     echo "jc_a_clk_split=${JC_A_CLK_SPLIT:-(unset)}"
     echo "jc_a_levers=${JC_A_LEVERS:-(unset)}"
+    echo "jc_b_levers=${JC_B_LEVERS:-(unset)}"
+    echo "jc_b_nb_eng=${JC_B_NB_ENG_EFF:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
     echo "overconstrain_ns=$OC"
+    echo "b_place=$BPLACE"
+    echo "aclk_a_mhz=${ACLK_A_MHZ_EFF:-(unsplit)}"
+    echo "bclk_mhz=${BCLK_MHZ_EFF:-(unsplit)}"
   } > "$ROOT/PROVENANCE.txt"
 fi
 
@@ -298,14 +428,20 @@ fi
 # JC_A_LEVERS=1 adds FK33_A_LEVERS=1 (gen_jc_card.py's jc_card_env()).
 FK33_A_LEVERS_SET=()
 [ "${JC_A_LEVERS:-0}" = 1 ] && FK33_A_LEVERS_SET=(FK33_A_LEVERS=1)
+# JC_B_LEVERS=1 adds FK33_B_LEVERS=1 and FK33_B_NB_ENG=<JC_B_NB_ENG, default 1>
+# (gen_jc_card.py's jc_card_env()).
+FK33_B_LEVERS_SET=()
+[ "${JC_B_LEVERS:-0}" = 1 ] && FK33_B_LEVERS_SET=(FK33_B_LEVERS=1 FK33_B_NB_ENG="$JC_B_NB_ENG_EFF")
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
-  -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS \
+  -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG \
   FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B "${FK33_A_LEVERS_SET[@]}" \
+  "${FK33_B_LEVERS_SET[@]}" \
   python3 hw/fk33/gen_fk33_card.py)
 GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS \
   -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
+  -u FK33_B_LEVERS -u FK33_B_NB_ENG \
   JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"
@@ -332,6 +468,26 @@ else
       echo "$(basename "$f")_sha256=$(sha256sum "$SRC/$f" | awk '{print $1}')"
     done
   } >> "$ROOT/PROVENANCE.txt"
+fi
+
+else
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ write $ROOT/RESUME_$UNIT.txt (head, dcp sha256, stamp sha256, clk_core_mhz)"
+    echo "+ append to $ROOT/PROVENANCE.txt: resumed_from=$RESUME_DCP dcp_sha256=$RESUME_SHA nonce=$NONCE head=<HEAD> log=$BUILD_LOG"
+  else
+    {
+      echo "head=$(git -C "$REPO" rev-parse HEAD)"
+      echo "nonce=$NONCE"
+      echo "dcp=$RESUME_DCP"
+      echo "dcp_sha256=$RESUME_SHA"
+      echo "stamp=$RESUME_STAMP"
+      echo "stamp_sha256=$(sha256sum "$RESUME_STAMP" | awk '{print $1}')"
+      echo "clk_core_mhz=$CLK_CORE_MHZ"
+      echo "jc_b_levers=${RESUME_BLEV:-(none)}"
+    } > "$ROOT/RESUME_$UNIT.txt"
+    # the build's own record says it was resumed (24c follow-up); its build lines stay as they are
+    echo "resumed_from=$RESUME_DCP dcp_sha256=$RESUME_SHA nonce=$NONCE head=$(git -C "$REPO" rev-parse HEAD) log=$BUILD_LOG" >> "$ROOT/PROVENANCE.txt"
+  fi
 fi
 
 # ---- I5: refuse if another Vivado is already running (one Vivado per box) or if
@@ -372,6 +528,8 @@ VIVADO_ARGS+=(-clk_mhz "$CLK_CORE_MHZ")
 VIVADO_ARGS+=(-impl "$IMPL")
 VIVADO_ARGS+=(-nonce "$NONCE")
 VIVADO_ARGS+=(-overconstrain "$OC")
+VIVADO_ARGS+=(-bplace "$BPLACE")
+[ "$RESUME" = 1 ] && VIVADO_ARGS+=(-resume_routed "$RESUME_DCP" -bdstamp "$RESUME_STAMP")
 # I3: delete (never append to) any stale log before this run's Vivado writes one.
 # The non-empty-root refusal above already makes this unreachable in the normal
 # case; this is the second, independent layer, and it is unconditional because a

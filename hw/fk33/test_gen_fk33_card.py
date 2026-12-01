@@ -1,0 +1,141 @@
+"""tools/gen_bd_wrapper.py --omit and hw/fk33/gen_fk33_card.py's B levers knobs
+(plan 2026-11-23-b-lanes-nwide Task 16: R34 and R19).
+
+Nothing here writes a committed file: the wrapper is rendered to tmp_path through
+gen_fk33_card.render(), and the generator's refusals fire at import, before any write.
+The two attribution controls run gen_fk33_card.py --check, which renders beside the
+committed file as <out>.check and removes it.
+"""
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
+GEN = os.path.join(HERE, "gen_fk33_card.py")
+WRAP = os.path.join(REPO, "tools", "gen_bd_wrapper.py")
+# the card wrapper before Task 15 added b_aclk/b_bclk to fk33_llama_top (Task 5's regenerate)
+PRE_SPLIT_REV = "16cc766b"
+
+
+def _clean_env(**kv):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FK33_")}
+    env.update(kv)
+    return env
+
+
+def _render(tmp_path, name, extra_args=None, **kv):
+    """gen_fk33_card's ARGS (as its environment makes them) through render(), to tmp."""
+    out = str(tmp_path / name)
+    code = ("import sys; sys.argv=['gen_fk33_card.py']; sys.path.insert(0, %r)\n"
+            "import gen_fk33_card as g\n"
+            "args = list(g.ARGS) if %r is None else [a for a in g.ARGS if a not in %r]\n"
+            "t = g.render(%r, args)\n"
+            "sys.exit(0 if t is not None else 1)\n"
+            % (HERE, extra_args, extra_args or [], out))
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=_clean_env(**kv),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return open(out).read()
+
+
+def _strip_stamp(text):
+    """The wrapper without gen_fk33_card's GENSTAMP block (render() output has none)."""
+    lines = text.split("\n")
+    i = next(k for k, l in enumerate(lines) if l.startswith("-- GENSTAMP"))
+    j = next(k for k in range(i, len(lines)) if lines[k] == "--")
+    return "\n".join(lines[:i] + lines[j:])
+
+
+def test_omit_drops_b_clocks_and_equals_the_pre_split_wrapper(tmp_path):
+    """R34: with the B levers off the wrapper omits b_aclk and b_bclk, and equals the card
+    wrapper from before Task 15 added them, byte for byte (outside the stamp)."""
+    got = _render(tmp_path, "omit.vhd")
+    assert not re.search(r"\bb_[ab]clk\b", got)
+    old = subprocess.run(["git", "show", "%s:hw/fk33/rtl/fk33_card.vhd" % PRE_SPLIT_REV],
+                         cwd=REPO, capture_output=True, text=True, check=True).stdout
+    # modulo the image paths' repo prefix only (gen_fk33_card.HEXPATH_RE, its own --check
+    # rule, R11; copied, so this test does not import the generator under pytest's env)
+    hexpath = re.compile(r'"(/[^"]*?)(/hw/fk33/gen/[^"]*\.hex)"')
+    assert hexpath.search(got)
+    assert hexpath.sub(r'"@REPO@\2"', got) == hexpath.sub(r'"@REPO@\2"', _strip_stamp(old))
+
+
+def test_without_omit_the_b_clocks_are_exported(tmp_path):
+    """The control: the same ARGS without the two --omit pairs export both clocks, and
+    that is the only difference (two ports, two port-map lines, the passthrough count)."""
+    full = _render(tmp_path, "full.vhd", extra_args=["--omit", "b_aclk", "b_bclk"])
+    omit = _render(tmp_path, "omit.vhd")
+    assert re.search(r"^\s+b_aclk\s+: in\s+std_logic;$", full, re.M)
+    a, b = full.split("\n"), omit.split("\n")
+    extra = [l for l in a if l not in b]
+    assert len(a) - len(b) == 4
+    assert sorted(l.split()[0] for l in extra if "ports passed through" not in l) == \
+        ["b_aclk", "b_aclk", "b_bclk", "b_bclk"]
+
+
+@pytest.mark.parametrize("port,why", [("clk", "no default"), ("b_gnt", "not an input"),
+                                      ("no_such_port", "no such port")])
+def test_omit_refusals(tmp_path, port, why):
+    """--omit refuses an input without a default, an output and an unknown name."""
+    src = os.path.join(REPO, "rtl", "bc_port_grant.vhd")
+    if port == "clk":
+        src = os.path.join(REPO, "rtl", "fk33_llama_top.vhd")
+        ent = "fk33_llama_top"
+    else:
+        ent = "bc_port_grant"
+    r = subprocess.run([sys.executable, WRAP, "--src", src, "--entity", ent,
+                        "--out", str(tmp_path / "x.vhd"), "--omit", port],
+                       cwd=REPO, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert ("GEN_BD_WRAPPER_FAIL --omit %s:" % port) in r.stdout + r.stderr
+    assert why in r.stdout + r.stderr
+    assert not os.path.exists(str(tmp_path / "x.vhd"))
+
+
+def test_b_levers_bind_the_split_and_one_engine_by_default(tmp_path):
+    t = _render(tmp_path, "lv.vhd", FK33_B_LEVERS="1", FK33_MODEL="QWEN38_27B")
+    for g in ("B_RECUR_LANES", "B_NWIDE", "B_CLK_SPLIT", "B_NB_ENG"):
+        assert re.search(r"^\s+%s\s+=> " % g, t, re.M), g
+    assert re.search(r"^\s+B_CLK_SPLIT\s+=> true", t, re.M)
+    assert re.search(r"^\s+B_NB_ENG\s+=> 1\b", t, re.M)
+    assert re.search(r"^\s+b_aclk\s+: in\s+std_logic;$", t, re.M)
+    t3 = _render(tmp_path, "lv3.vhd", FK33_B_LEVERS="1", FK33_B_NB_ENG="3",
+                 FK33_MODEL="QWEN38_27B")
+    assert re.search(r"^\s+B_NB_ENG\s+=> 3\b", t3, re.M)
+
+
+def _gen(*args, **kv):
+    return subprocess.run([sys.executable, GEN] + list(args), cwd=REPO,
+                          env=_clean_env(**kv), capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("kv", [
+    dict(FK33_B_LEVERS="1", FK33_B_NB_ENG="2", FK33_MODEL="QWEN38_27B"),   # 48/2 = 24, not 16k
+    dict(FK33_B_LEVERS="1", FK33_B_NB_ENG="3"),                            # 9B: 32 mod 3
+    dict(FK33_B_LEVERS="1", FK33_B_NB_ENG="0"),
+    dict(FK33_B_NB_ENG="1"),                                               # without the levers
+], ids=["2_at_27b", "3_at_9b", "0", "no_levers"])
+def test_b_nb_eng_teeth(kv):
+    """R19, the generator's own refusal: a bad engine count dies before any file is
+    rendered (no FK33_CARD_CHECK line: the refusal is at import)."""
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "FK33_B_NB_ENG" in out and "FK33_CARD_CHECK" not in out, out
+
+
+@pytest.mark.parametrize("kv", [
+    dict(FK33_B_LEVERS="1", FK33_B_NB_ENG="3", FK33_MODEL="QWEN38_27B"),
+    dict(FK33_B_LEVERS="1"),                                               # 9B, unset = 1
+], ids=["3_at_27b", "unset_at_9b"])
+def test_b_nb_eng_attribution_controls(kv):
+    """The controls: a legal count renders (--check compares, STALE against the committed
+    levers-off file, which is the point: it got as far as rendering)."""
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+    assert "refused" not in out, out

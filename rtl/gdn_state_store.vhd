@@ -74,6 +74,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use work.gdn_eng_pkg.all;
 
 entity gdn_state_store is
   generic(
@@ -133,11 +134,32 @@ entity gdn_state_store is
     -- ports provably never live together.  Two memories state that mutual
     -- exclusion in their headers as a contract; this generic is the reason it
     -- holds.
-    NWIDE  : boolean := false
+    NWIDE  : boolean := false;
+    -- LEVER H (plan 2026-11-23-b-lanes-nwide Task 10): gdn_block's head engines.  At
+    -- NB_ENG > 1 the state and exponent memories are NB_ENG banks of G = VAL_HEADS/NB_ENG
+    -- heads each, bank e holding heads e*G .. e*G+G-1 and serving engine e's ports.  1 is
+    -- the single memory pair as it was, to the character.
+    NB_ENG : positive := 1;
+    -- plan 2026-11-23-b-lanes-nwide Task 14 (spec 2.4, R24, R25, R29).  When true, the four
+    -- movers, the phase sequencer and the AXI 4:1 run on `aclk` (aclk_a, 450 MHz on the
+    -- JC card); the memories and every gdn_block-facing port stay on `clk` (bclk).  The
+    -- movers' beat-wide ports reach the memories through ONE rtl/gdn_bxfer.vhd (a 2-bit
+    -- tag per word: 0 mantissas, 1 exponents, 2 conv taps, 3 constants).  Requires WIDE
+    -- and NWIDE (no narrow mover port crosses).
+    CLK_SPLIT : boolean := false;
+    -- Simulation only: gdn_bxfer's REPORT_LVL (the load FIFO's fill per tag, as
+    -- `BXFER_LVL` lines).  Set only by sim/tb_bmover_phases.vhd; inert unless CLK_SPLIT.
+    XFER_REPORT : boolean := false
   );
   port(
     clk : in std_logic;
     rst : in std_logic;
+    -- CLK_SPLIT only: the movers' clock (aclk_a).  `clk` is then bclk, and every port
+    -- below except the AXI masters is on it; the AXI masters are on `aclk`.  `layer`,
+    -- `state_base` and `const_base` are quasi-static (held from start to done, R26).  Since
+    -- Task 20c they are summed and registered on `clk` (gsplit1's lbase_*), and only those
+    -- registers are read on `aclk`, after the start has crossed.  Unused otherwise.
+    aclk : in std_logic := '0';
 
     -- ---- the mover's job control ----------------------------------------
     -- ONE start covers EVERY phase.  `done` pulses once, after the last of
@@ -163,6 +185,29 @@ entity gdn_state_store is
     st_wcol  : in  natural range 0 to DIM-1;
     st_wgrp  : in  natural range 0 to DIM/RECUR_LANES-1;
     st_wdata : in  std_logic_vector(RECUR_LANES*16-1 downto 0);
+
+    -- ---- engines 1..NB_ENG-1 (lever H): the mirror of gdn_block's stx_*/sex_* ports.
+    -- Slot k is engine k+1, heads GLOBAL ((k+1)*G + i), the same contracts as st_*/se_*
+    -- (state data one cycle after the request, exponents combinational).  Unused at
+    -- NB_ENG 1, where every input defaults to zeros and every output is driven zero.
+    stx_ren   : in  std_logic_vector(eng_nx(NB_ENG)-1 downto 0) := (others => '0');
+    stx_rhead : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    stx_rcol  : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    stx_rgrp  : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    stx_rdata : out std_logic_vector(eng_nx(NB_ENG)*RECUR_LANES*16-1 downto 0);
+    stx_wen   : in  std_logic_vector(eng_nx(NB_ENG)-1 downto 0) := (others => '0');
+    stx_whead : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    stx_wcol  : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    stx_wgrp  : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    stx_wdata : in  std_logic_vector(eng_nx(NB_ENG)*RECUR_LANES*16-1 downto 0)
+              := (others => '0');
+    sex_rhead : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    sex_rcol  : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    sex_rdata : out s8_arr(0 to eng_nx(NB_ENG)-1);
+    sex_wen   : in  std_logic_vector(eng_nx(NB_ENG)-1 downto 0) := (others => '0');
+    sex_whead : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    sex_wcol  : in  nat_arr(0 to eng_nx(NB_ENG)-1) := (others => 0);
+    sex_wdata : in  s8_arr(0 to eng_nx(NB_ENG)-1) := (others => (others => '0'));
 
     -- ---- gdn_block's se_* ports, verbatim (rtl/gdn_block.vhd:318-324) ----
     -- `se_rdata` is COMBINATIONAL from `se_rhead`/`se_rcol`.  It has to be:
@@ -366,6 +411,21 @@ architecture rtl of gdn_state_store is
   constant bad_sb_words_not_beat_aligned : natural
          := only_if(CONST_EN and NWIDE, 0 - (SB_WORDS mod WPB_C));
 
+  -- ---- CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 14) ------------------------
+  -- The mantissa memory's beat-wide port is one gdn_bxfer WORD (two AXI beats) under the
+  -- split, so the store side at bclk = aclk_a/2 takes the mover's full rate: 225 x 512 =
+  -- 450 x 256.  The exponent, conv-tap and constant memories keep their AXI_DW ports
+  -- and take a word in two cycles.  MW_DW is AXI_DW otherwise, so nothing moves.
+  constant MW_DW : positive := AXI_DW * (1 + boolean'pos(CLK_SPLIT));
+  constant MANT_BEATS : positive := (VAL_HEADS*DIM*NBR) / (AXI_DW/WBITS);  -- mover beats
+  -- The split crosses only beat-wide mover ports (the narrow ones would be a crossing per
+  -- word, and nothing gives them one).  -1 fails elaboration.
+  constant bad_split_needs_wide_movers : natural
+         := boolean'pos(not CLK_SPLIT or (WIDE and NWIDE)) - 1;
+  -- Tag 0 is moved as whole words only (no half word into the 512-bit port).
+  constant bad_split_mant_beats_odd : natural
+         := only_if(CLK_SPLIT, 0 - (MANT_BEATS mod 2));
+
   signal bsy : std_logic;
 
   -- ---- the resident stores' ports, after arbitration ------------------
@@ -385,7 +445,9 @@ architecture rtl of gdn_state_store is
   -- the beat-wide port between the mantissa mover and the memory (WIDE)
   signal a_wwe, a_wre : std_logic;
   signal a_wwb, a_wrb : natural range 0 to (VAL_HEADS*DIM*NBR)/(AXI_DW/WBITS)-1;
-  signal a_wwd, a_wrd : std_logic_vector(AXI_DW-1 downto 0);
+  -- MW_DW: one gdn_bxfer word under CLK_SPLIT, one AXI beat otherwise.  `a_wwb`/`a_wrb`
+  -- then index that port's words (the range below is the beat count, which covers both).
+  signal a_wwd, a_wrd : std_logic_vector(MW_DW-1 downto 0);
 
   signal a_arvalid, a_arready, a_rvalid, a_rready : std_logic;
   signal a_araddr : std_logic_vector(ADDR_W-1 downto 0);
@@ -526,16 +588,63 @@ architecture rtl of gdn_state_store is
   -- within-layer offset, and both are constants.
   signal exp_base  : std_logic_vector(ADDR_W-1 downto 0);
   signal conv_base : std_logic_vector(ADDR_W-1 downto 0);
+
+  -- ---- LEVER H: the banks (plan 2026-11-23-b-lanes-nwide Task 10) -----------
+  -- Heads are the OUTERMOST term of both flat indices (state (h*DIM+c)*NBR+g,
+  -- exponents h*DIM+c), so bank e's G heads are one contiguous run of the mover's
+  -- beats: [e*ST_BPB, (e+1)*ST_BPB) and [e*EX_BPB, (e+1)*EX_BPB).  The movers walk
+  -- the whole layer as before and never see the banking.
+  constant G_ENG : positive := VAL_HEADS / NB_ENG;
+  constant bad_engines_need_wide_movers : natural
+         := 0 - boolean'pos(NB_ENG > 1 and not (WIDE and NWIDE));
+  constant ST_BPB : positive := G_ENG*DIM*NBR / (MW_DW/WBITS);    -- state beats per bank
+  constant EX_BPB : positive := G_ENG*DIM / WPB_E;                -- exponent beats per bank
+  -- The two divisions above must be exact, or a bank boundary falls inside a beat and
+  -- part of that beat lands in the wrong bank, silently.  Gated on NB_ENG > 1 so a
+  -- single-memory bench shape is not refused for a banking it never performs.
+  constant bad_nb_eng_not_divisor : natural := 0 - (VAL_HEADS mod NB_ENG);
+  constant bad_state_bank_not_beat_aligned : natural
+         := only_if(NB_ENG > 1, 0 - ((G_ENG*DIM*NBR) mod (MW_DW/WBITS)));
+  constant bad_exp_bank_not_beat_aligned : natural
+         := only_if(NB_ENG > 1, 0 - ((G_ENG*DIM) mod WPB_E));
+
+  -- x - base when x lies in [base, base+n), else 0.  A bank's ports are a bank's
+  -- range, and an idle port (an engine's default zeros, a beat in another bank)
+  -- must not present a value outside it.  The enable is decided separately.
+  function loc(x, base, n : natural) return natural is
+  begin
+    if x >= base and x < base + n then return x - base; else return 0; end if;
+  end function;
+  function inb(x, base, n : natural) return std_logic is
+  begin
+    if x >= base and x < base + n then return '1'; else return '0'; end if;
+  end function;
+  -- The bank a beat lives in, by comparisons rather than a divider.
+  function bank_of(x, n : natural) return natural is
+    variable b : natural := 0;
+  begin
+    for e in 1 to NB_ENG-1 loop
+      if x >= e*n then b := e; end if;
+    end loop;
+    return b;
+  end function;
 begin
   busy <= bsy;
-  bsy  <= '0' when q = Q_IDLE else '1';
-  done <= done_q;
-  err  <= a_err or e_err or c_err or k_err;
+  -- bsy, done and err are driven in gsplit0 / gsplit1 below.
 
   exp_base  <= std_logic_vector(unsigned(state_base)
                               + to_unsigned(MANT_BYTES, ADDR_W));
   conv_base <= std_logic_vector(unsigned(state_base)
                               + to_unsigned(MANT_BYTES + EXP_BYTES, ADDR_W));
+
+  -- ================= CLK_SPLIT false: the movers on `clk` =======================
+  -- Today's sequencer and four mover instances, MOVED here with their text unchanged
+  -- (indentation included), so the unsplit store is the store as it was.
+  gsplit0 : if not CLK_SPLIT generate
+  begin
+  bsy  <= '0' when q = Q_IDLE else '1';
+  done <= done_q;
+  err  <= a_err or e_err or c_err or k_err;
 
   -- ================= the sequencer ======================================
   -- ONE start in, THREE transfers (FOUR for a load under CONST_EN), ONE done
@@ -608,6 +717,753 @@ begin
       end if;
     end if;
   end process;
+
+  -- ---- the mantissa mover ----
+  u_dma : entity work.gdn_state_axi
+    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
+                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                WORD_BITS => WBITS, N_GRP => NBR,
+                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => MANT_BYTES,
+                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                MAXB => MAXB, MAXOUT => MAXOUT,
+                PIPE => PIPE, WIDE => WIDE)
+    port map(clk => clk, rst => rst,
+             load_start => a_load, save_start => a_save,
+             layer => layer, state_base => state_base,
+             busy => a_busy, done => a_done, err => a_err,
+             m_w_en => a_we, m_w_head => a_wh, m_w_col => a_wc,
+             m_w_grp => a_wg, m_w_data => a_wd,
+             m_r_en => a_re, m_r_head => a_rh, m_r_col => a_rc,
+             m_r_grp => a_rg, m_r_data => m_rd,
+             mw_en => a_wwe, mw_beat => a_wwb, mw_data => a_wwd,
+             mr_en => a_wre, mr_beat => a_wrb, mr_data => a_wrd,
+             r_arvalid => a_arvalid, r_arready => a_arready,
+             r_araddr => a_araddr, r_arlen => a_arlen, r_arsize => a_arsize,
+             r_arburst => a_arburst, r_rvalid => a_rvalid,
+             r_rready => a_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+             r_rresp => r_rresp,
+             w_awvalid => a_awvalid, w_awready => a_awready,
+             w_awaddr => a_awaddr, w_awlen => a_awlen, w_awsize => a_awsize,
+             w_awburst => a_awburst, w_wvalid => a_wvalid,
+             w_wready => a_wready, w_wdata => a_wdata, w_wstrb => a_wstrb,
+             w_wlast => a_wlast, w_bvalid => a_bvalid, w_bready => a_bready,
+             w_bresp => w_bresp);
+
+  -- ---- the exponent mover ----
+  u_edma : entity work.gdn_state_axi
+    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
+                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                WORD_BITS => 8, N_GRP => 1,
+                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => EXP_BYTES,
+                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                MAXB => MAXB, MAXOUT => MAXOUT,
+                PIPE => PIPE, WIDE => NWIDE)
+    port map(clk => clk, rst => rst,
+             load_start => e_load, save_start => e_save,
+             layer => layer, state_base => exp_base,
+             busy => e_busy, done => e_done, err => e_err,
+             m_w_en => e_we, m_w_head => e_wh, m_w_col => e_wc,
+             m_w_grp => open, m_w_data => e_wd,
+             m_r_en => e_re, m_r_head => e_rh, m_r_col => e_rc,
+             m_r_grp => open, m_r_data => e_rd,
+             mw_en => e_wwe, mw_beat => e_wwb, mw_data => e_wwd,
+             mr_en => e_wre, mr_beat => e_wrb, mr_data => e_wrd,
+             r_arvalid => e_arvalid, r_arready => e_arready,
+             r_araddr => e_araddr, r_arlen => e_arlen, r_arsize => e_arsize,
+             r_arburst => e_arburst, r_rvalid => e_rvalid,
+             r_rready => e_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+             r_rresp => r_rresp,
+             w_awvalid => e_awvalid, w_awready => e_awready,
+             w_awaddr => e_awaddr, w_awlen => e_awlen, w_awsize => e_awsize,
+             w_awburst => e_awburst, w_wvalid => e_wvalid,
+             w_wready => e_wready, w_wdata => e_wdata, w_wstrb => e_wstrb,
+             w_wlast => e_wlast, w_bvalid => e_bvalid, w_bready => e_bready,
+             w_bresp => w_bresp);
+
+  -- ---- the conv tap mover ----
+  u_cdma : entity work.gdn_state_axi
+    -- VAL_HEADS 1 and N_GRP 1, so `col` IS the flat word address and the
+    -- wiring below is names to names.  See the signal declarations.
+    generic map(VAL_HEADS => 1, DIM => CONV_WORDS,
+                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                WORD_BITS => 16, N_GRP => 1,
+                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => CONV_BYTES,
+                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                MAXB => MAXB, MAXOUT => MAXOUT,
+                PIPE => PIPE, WIDE => NWIDE)
+    port map(clk => clk, rst => rst,
+             load_start => c_load, save_start => c_save,
+             layer => layer, state_base => conv_base,
+             busy => c_busy, done => c_done, err => c_err,
+             m_w_en => c_we, m_w_head => open, m_w_col => c_wa,
+             m_w_grp => open, m_w_data => c_wd,
+             m_r_en => c_re, m_r_head => open, m_r_col => c_ra,
+             m_r_grp => open, m_r_data => c_rd,
+             mw_en => c_wwe, mw_beat => c_wwb, mw_data => c_wwd,
+             mr_en => c_wre, mr_beat => c_wrb, mr_data => c_wrd,
+             r_arvalid => c_arvalid, r_arready => c_arready,
+             r_araddr => c_araddr, r_arlen => c_arlen, r_arsize => c_arsize,
+             r_arburst => c_arburst, r_rvalid => c_rvalid,
+             r_rready => c_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+             r_rresp => r_rresp,
+             w_awvalid => c_awvalid, w_awready => c_awready,
+             w_awaddr => c_awaddr, w_awlen => c_awlen, w_awsize => c_awsize,
+             w_awburst => c_awburst, w_wvalid => c_wvalid,
+             w_wready => c_wready, w_wdata => c_wdata, w_wstrb => c_wstrb,
+             w_wlast => c_wlast, w_bvalid => c_bvalid, w_bready => c_bready,
+             w_bresp => w_bresp);
+
+  -- ---- the constants mover (CONST_EN) ----
+  gk0 : if CONST_EN generate
+    -- The read side of a load-only mover: tied off, never consulted.
+    signal k_rd_z : std_logic_vector(15 downto 0) := (others => '0');
+
+  begin
+    u_kdma : entity work.gdn_state_axi
+      -- VAL_HEADS 1 and N_GRP 1, so `col` IS the flat word address, as for
+      -- the conv taps.  `save_start` is a constant '0': this region is
+      -- never written by the card.
+      generic map(VAL_HEADS => 1, DIM => CONST_WORDS,
+                  RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                  WORD_BITS => 16, N_GRP => 1,
+                  LAYER_STRIDE => CONST_STRIDE, MANT_BYTES => CONST_BYTES,
+                  AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                  MAXB => MAXB, MAXOUT => MAXOUT,
+                  PIPE => PIPE, WIDE => NWIDE)
+      port map(clk => clk, rst => rst,
+               load_start => k_load, save_start => '0',
+               layer => layer, state_base => const_base,
+               busy => k_busy, done => k_done, err => k_err,
+               m_w_en => k_we, m_w_head => open, m_w_col => k_wa,
+               m_w_grp => open, m_w_data => k_wd,
+               m_r_en => open, m_r_head => open, m_r_col => open,
+               m_r_grp => open, m_r_data => k_rd_z,
+               -- Load only, so there is a wide WRITE and no wide read;
+               -- `mr_data` carries a default and is left open for the same
+               -- reason `m_r_data` is tied off.
+               mw_en => k_wwe, mw_beat => k_wwb, mw_data => k_wwd,
+               mr_en => open, mr_beat => open,
+               r_arvalid => k_arvalid, r_arready => k_arready,
+               r_araddr => k_araddr, r_arlen => k_arlen, r_arsize => k_arsize,
+               r_arburst => k_arburst, r_rvalid => k_rvalid,
+               r_rready => k_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+               r_rresp => r_rresp,
+               w_awvalid => k_awvalid, w_awready => k_awready,
+               w_awaddr => k_awaddr, w_awlen => k_awlen, w_awsize => k_awsize,
+               w_awburst => k_awburst, w_wvalid => k_wvalid,
+               w_wready => k_wready, w_wdata => k_wdata, w_wstrb => k_wstrb,
+               w_wlast => k_wlast, w_bvalid => k_bvalid, w_bready => k_bready,
+               w_bresp => w_bresp);
+  end generate;
+  end generate;
+
+  -- ================= CLK_SPLIT true: movers on aclk, memories on clk ===========
+  -- (plan 2026-11-23-b-lanes-nwide Task 14, spec 2.4, R24 to R26, R29.)  The four movers,
+  -- the sequencer and the AXI 4:1 are today's, on `aclk` and `arst`.  Their beat-wide ports
+  -- meet the memories through ONE gdn_bxfer behind a 4:1 on `sel` (the movers run strictly
+  -- in sequence, so a 2-bit tag names the memory).  On `clk` a port engine writes what
+  -- arrives in beat order (load) and reads every memory in the same order (save), counting
+  -- beats per tag from 0: both sides know the order and every tag's count from the
+  -- generics, so no phase boundary crosses.  The movers' narrow ports are dead (WIDE and
+  -- NWIDE, refused otherwise) and are left open; their memory-side signals are tied off.
+  gsplit1 : if CLK_SPLIT generate
+    -- ---- resets (R29, rtl/mv4i_tcore.vhd's order, gdn_bxfer's four ports, P5) ----------
+    -- ar1..ar3: rst into aclk.  arst: ar3 stretched 8 aclk cycles; the movers, the
+    -- sequencer, the load FIFO's writer.  br1..br3/brst_w: the same in clk; the save FIFO's
+    -- writer.  lrrst (clk): the load FIFO's reader, rst OR a hold set by rst and cleared
+    -- only after arst, synchronised into clk (as1, as2), has been seen high and then low.
+    -- srrst (aclk): the save FIFO's reader, set by rst (ar2) and cleared only after
+    -- brst_w, synchronised into aclk (bs1, bs2), has been seen high and then low.  Each
+    -- reader is therefore asserted before its writer and released after it (gdn_bxfer's
+    -- `rck` checks exactly that in simulation).  Every flop starts asserted.
+    signal ar1, ar2, ar3 : std_logic := '1';
+    signal arst          : std_logic := '1';
+    signal acnt          : natural range 0 to 8 := 8;
+    signal br1, br2, br3 : std_logic := '1';
+    signal brst_w        : std_logic := '1';
+    signal bcnt          : natural range 0 to 8 := 8;
+    signal as1, as2      : std_logic := '1';
+    signal bs1, bs2      : std_logic := '1';
+    signal lrr           : std_logic := '1';
+    signal lseen         : std_logic := '0';
+    signal lrrst         : std_logic;
+    signal srrst         : std_logic := '1';
+    signal sseen         : std_logic := '0';
+    signal es1, es2      : std_logic := '0';
+    signal aerr          : std_logic := '0';
+    attribute async_reg : string;
+    attribute async_reg of ar1 : signal is "TRUE";
+    attribute async_reg of ar2 : signal is "TRUE";
+    attribute async_reg of br1 : signal is "TRUE";
+    attribute async_reg of br2 : signal is "TRUE";
+    attribute async_reg of as1 : signal is "TRUE";
+    attribute async_reg of as2 : signal is "TRUE";
+    attribute async_reg of bs1 : signal is "TRUE";
+    attribute async_reg of bs2 : signal is "TRUE";
+    attribute async_reg of es1 : signal is "TRUE";
+    attribute async_reg of es2 : signal is "TRUE";
+
+    -- ---- the job handshake ---------------------------------------------------------
+    signal x_ld_p, x_sv_p : std_logic := '0';      -- clk: the start, once both sides are out of reset
+    signal x_ld, x_sv     : std_logic;             -- aclk: the crossed start
+    signal d_dn           : std_logic;             -- clk: the crossed `done_q`
+    signal bbsy, bdone, pend, b_is_save, d_seen, efin : std_logic := '0';
+
+    -- ---- the movers' beat ports (aclk) and the 4:1 into the crossing ----------------
+    signal zw  : std_logic_vector(WBITS-1 downto 0) := (others => '0');
+    signal z8  : std_logic_vector(7 downto 0) := (others => '0');
+    signal z16 : std_logic_vector(15 downto 0) := (others => '0');
+    signal xa_mwe, xa_mre, xe_mwe, xe_mre, xc_mwe, xc_mre : std_logic;
+    signal xk_mwe : std_logic := '0';
+    signal xa_mwb, xa_mrb : natural range 0 to MANT_BEATS-1;
+    signal xe_mwb, xe_mrb : natural range 0 to EXP_BEATS-1;
+    signal xc_mwb, xc_mrb : natural range 0 to CONV_BEATS-1;
+    signal xk_mwb : natural range 0 to CONST_BEATS-1 := 0;
+    signal xa_mwd, xe_mwd, xc_mwd : std_logic_vector(AXI_DW-1 downto 0);
+    signal xk_mwd : std_logic_vector(AXI_DW-1 downto 0) := (others => '0');
+    signal xa_room, xe_room, xc_room, xk_room : std_logic;
+    signal xa_avail, xe_avail, xc_avail : std_logic;
+    signal xa_last, xe_last, xc_last, xk_last : std_logic;
+    signal x_mwe, x_last, x_mre, x_room, x_avail : std_logic;
+    signal x_tag : natural range 0 to 3;
+    signal x_mwd, x_mrd : std_logic_vector(AXI_DW-1 downto 0);
+
+    -- ---- the crossing's store side (clk) ----------------------------------------------
+    signal lw_valid, lw_ready, lw_half : std_logic;
+    signal lw_tag : natural range 0 to 3;
+    signal lw_data : std_logic_vector(2*AXI_DW-1 downto 0);
+    signal sw_valid, sw_half, sw_room : std_logic;
+    signal sw_tag : natural range 0 to 3;
+    signal sw_data : std_logic_vector(2*AXI_DW-1 downto 0);
+
+    -- ---- the port engine (clk) ----------------------------------------------------------
+    -- Words per tag: tag 0 is MANT_BEATS/2 whole words (bad_split_mant_beats_odd); tags 1
+    -- to 3 are beats on AXI_DW ports, a word being two beats and an odd count ending in a
+    -- half word.  LW_TOT / SW_TOT are the words a load / save moves.
+    function wds(b : natural) return natural is
+    begin return (b + 1) / 2; end function;
+    constant TW_A   : positive := MANT_BEATS / 2;
+    constant LW_TOT : positive := TW_A + wds(EXP_BEATS) + wds(CONV_BEATS)
+                                + only_if(CONST_EN, wds(CONST_BEATS));
+    constant SW_TOT : positive := TW_A + wds(EXP_BEATS) + wds(CONV_BEATS);
+    signal ld_on, sv_on : std_logic := '0';
+    signal lhi   : std_logic := '0';                    -- the high beat of a word is next
+    signal lcnt  : natural range 0 to LW_TOT := 0;      -- load words consumed
+    signal lb_a  : natural range 0 to TW_A := 0;        -- next word / beat, per tag
+    signal lb_e  : natural range 0 to EXP_BEATS := 0;
+    signal lb_c  : natural range 0 to CONV_BEATS := 0;
+    signal lb_k  : natural range 0 to CONST_BEATS := 0;
+    signal s_tag : natural range 0 to 3 := 0;           -- save: the tag being read (3 = all issued)
+    signal s_b   : natural range 0 to MANT_BEATS := 0;  -- save: next word (tag 0) / beat
+    signal scnt  : natural range 0 to SW_TOT := 0;      -- save words pushed
+    -- the read pipeline: p1 is the edge the read was issued, p2 the cycle its data is out
+    signal p1_v, p2_v : std_logic := '0';
+    signal p1_tag, p2_tag : natural range 0 to 2 := 0;
+    signal p1_odd, p2_odd, p1_last, p2_last : std_logic := '0';
+    signal lo_q : std_logic_vector(AXI_DW-1 downto 0) := (others => '0');
+    signal x_wrd : std_logic_vector(AXI_DW-1 downto 0);
+
+    -- ---- the per-layer bases, on clk (Task 20c, spec 2.8 item 3, 2026-11-30) --------
+    -- Each mover used to form `state_base + layer*LAYER_STRIDE` itself on aclk, from
+    -- `layer` on clk: a DSP48E2 between a bclk register and an aclk register, timed at
+    -- one aclk period (b225_3 full_nb1: u_cdma/u_dma/u_edma/u_kdma base_q, -0.225, the
+    -- whole bclk -> aclk_a miss).  The same sums are formed and REGISTERED here, on clk,
+    -- where `layer` lives, and the movers get them with `layer => 0`, so their own add is
+    -- `+ 0` and the crossing is register to register.  Free-running, no enable: `layer`
+    -- and the bases are held from the start to the done (R26), the start is sampled on
+    -- the edge that also samples them here, and x_ld_p / x_sv_p and the toggle follow
+    -- one and two clk edges later, so these registers are settled before the toggle is.
+    signal lbase_m, lbase_e, lbase_c, lbase_k : std_logic_vector(ADDR_W-1 downto 0)
+         := (others => '0');
+  begin
+    lbp : process(clk) is
+    begin
+      if rising_edge(clk) then
+        lbase_m <= std_logic_vector(unsigned(state_base)
+                                    + to_unsigned(layer * LAYER_STRIDE, ADDR_W));
+        lbase_e <= std_logic_vector(unsigned(exp_base)
+                                    + to_unsigned(layer * LAYER_STRIDE, ADDR_W));
+        lbase_c <= std_logic_vector(unsigned(conv_base)
+                                    + to_unsigned(layer * LAYER_STRIDE, ADDR_W));
+        lbase_k <= std_logic_vector(unsigned(const_base)
+                                    + to_unsigned(layer * CONST_STRIDE, ADDR_W));
+      end if;
+    end process;
+
+    bsy  <= bbsy;
+    done <= bdone;
+    err  <= es2;
+
+    -- ---- resets --------------------------------------------------------------------
+    arp : process(aclk) is
+    begin
+      if rising_edge(aclk) then
+        ar1 <= rst; ar2 <= ar1; ar3 <= ar2;
+        if ar3 = '1' then
+          acnt <= 8; arst <= '1';
+        elsif acnt > 0 then
+          acnt <= acnt - 1; arst <= '1';
+        else
+          arst <= '0';
+        end if;
+        bs1 <= brst_w; bs2 <= bs1;
+        if ar2 = '1' then
+          srrst <= '1'; sseen <= '0';
+        elsif srrst = '1' then
+          if bs2 = '1' then
+            sseen <= '1';
+          elsif sseen = '1' then
+            srrst <= '0';
+          end if;
+        end if;
+        aerr <= a_err or e_err or c_err or k_err;
+      end if;
+    end process;
+
+    brp : process(clk) is
+    begin
+      if rising_edge(clk) then
+        br1 <= rst; br2 <= br1; br3 <= br2;
+        if br3 = '1' then
+          bcnt <= 8; brst_w <= '1';
+        elsif bcnt > 0 then
+          bcnt <= bcnt - 1; brst_w <= '1';
+        else
+          brst_w <= '0';
+        end if;
+        as1 <= arst; as2 <= as1;
+        if rst = '1' then
+          lrr <= '1'; lseen <= '0';
+        elsif lrr = '1' then
+          if as2 = '1' then
+            lseen <= '1';
+          elsif lseen = '1' then
+            lrr <= '0';
+          end if;
+        end if;
+        es1 <= aerr; es2 <= es1;
+      end if;
+    end process;
+    lrrst <= rst or lrr;
+
+    -- ---- the handshake crossings ------------------------------------------------------
+    -- A start is sent only once both FIFOs' clk sides are out of reset (lrrst low means
+    -- arst has been seen low, so the sequencer is listening); `done` comes back on a
+    -- destination reset that is released after arst.  The destination of each toggle is
+    -- held in reset over the source's reset, which is itself a toggle edge after an odd
+    -- number of jobs (rtl/mv4i_tcore.vhd RESETS: the phantom start).
+    u_tld : entity work.mv_tsync
+      port map(sclk => clk, srst => rst, s_pulse => x_ld_p,
+               dclk => aclk, drst => arst, d_pulse => x_ld);
+    u_tsv : entity work.mv_tsync
+      port map(sclk => clk, srst => rst, s_pulse => x_sv_p,
+               dclk => aclk, drst => arst, d_pulse => x_sv);
+    u_tdn : entity work.mv_tsync
+      port map(sclk => aclk, srst => arst, s_pulse => done_q,
+               dclk => clk, drst => lrrst, d_pulse => d_dn);
+
+  -- ---- the sequencer, on aclk (today's text: clk -> aclk, rst -> arst, the
+  -- starts -> their crossed pulses) ----
+  -- ONE start in, THREE transfers (FOUR for a load under CONST_EN), ONE done
+  -- out.  `sel` is set on the edge a phase reports done and held for the
+  -- whole of the next one; a mover has fully retired by the time it reports
+  -- done (it does not leave S_SDRAIN until its last BRESP is in) so there is
+  -- no residual traffic to steal.
+  seq : process(aclk) is
+  begin
+    if rising_edge(aclk) then
+      done_q <= '0';
+      a_load <= '0'; a_save <= '0';
+      e_load <= '0'; e_save <= '0';
+      c_load <= '0'; c_save <= '0';
+      k_load <= '0';
+
+      if arst = '1' then
+        q <= Q_IDLE; sel <= "00"; is_save <= '0';
+      else
+        case q is
+          when Q_IDLE =>
+            if x_ld = '1' or x_sv = '1' then
+              is_save <= x_sv;
+              a_load  <= x_ld;
+              a_save  <= x_sv;
+              sel     <= "00";
+              q       <= Q_MANT;
+            end if;
+
+          when Q_MANT =>
+            if a_done = '1' then
+              e_load <= not is_save;
+              e_save <= is_save;
+              sel    <= "01";
+              q      <= Q_EXP;
+            end if;
+
+          when Q_EXP =>
+            if e_done = '1' then
+              c_load <= not is_save;
+              c_save <= is_save;
+              sel    <= "10";
+              q      <= Q_CONV;
+            end if;
+
+          when Q_CONV =>
+            if c_done = '1' then
+              -- THE FOURTH PHASE IS A LOAD'S ONLY.  A save has nothing to
+              -- write back: the constants are the model's, not the token's.
+              if CONST_EN and is_save = '0' then
+                k_load <= '1';
+                sel    <= "11";
+                q      <= Q_CONST;
+              else
+                sel <= "00";
+                q   <= Q_DONE;
+              end if;
+            end if;
+
+          when Q_CONST =>
+            if k_done = '1' then
+              sel <= "00";
+              q   <= Q_DONE;
+            end if;
+
+          when Q_DONE =>
+            done_q <= '1';
+            q      <= Q_IDLE;
+        end case;
+      end if;
+    end if;
+  end process;
+
+    -- ---- the mantissa mover ----
+  u_dma : entity work.gdn_state_axi
+    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
+                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                WORD_BITS => WBITS, N_GRP => NBR,
+                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => MANT_BYTES,
+                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                MAXB => MAXB, MAXOUT => MAXOUT,
+                PIPE => PIPE, WIDE => WIDE)
+    port map(clk => aclk, rst => arst,
+             load_start => a_load, save_start => a_save,
+             layer => 0, state_base => lbase_m,
+             busy => a_busy, done => a_done, err => a_err,
+             m_w_en => open, m_w_head => open, m_w_col => open,
+             m_w_grp => open, m_w_data => open,
+             m_r_en => open, m_r_head => open, m_r_col => open,
+             m_r_grp => open, m_r_data => zw,
+             mw_en => xa_mwe, mw_beat => xa_mwb, mw_data => xa_mwd,
+             mr_en => xa_mre, mr_beat => xa_mrb, mr_data => x_mrd,
+             mw_room => xa_room, mr_avail => xa_avail,
+             r_arvalid => a_arvalid, r_arready => a_arready,
+             r_araddr => a_araddr, r_arlen => a_arlen, r_arsize => a_arsize,
+             r_arburst => a_arburst, r_rvalid => a_rvalid,
+             r_rready => a_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+             r_rresp => r_rresp,
+             w_awvalid => a_awvalid, w_awready => a_awready,
+             w_awaddr => a_awaddr, w_awlen => a_awlen, w_awsize => a_awsize,
+             w_awburst => a_awburst, w_wvalid => a_wvalid,
+             w_wready => a_wready, w_wdata => a_wdata, w_wstrb => a_wstrb,
+             w_wlast => a_wlast, w_bvalid => a_bvalid, w_bready => a_bready,
+             w_bresp => w_bresp);
+
+    -- ---- the exponent mover ----
+  u_edma : entity work.gdn_state_axi
+    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
+                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                WORD_BITS => 8, N_GRP => 1,
+                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => EXP_BYTES,
+                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                MAXB => MAXB, MAXOUT => MAXOUT,
+                PIPE => PIPE, WIDE => NWIDE)
+    port map(clk => aclk, rst => arst,
+             load_start => e_load, save_start => e_save,
+             layer => 0, state_base => lbase_e,
+             busy => e_busy, done => e_done, err => e_err,
+             m_w_en => open, m_w_head => open, m_w_col => open,
+             m_w_grp => open, m_w_data => open,
+             m_r_en => open, m_r_head => open, m_r_col => open,
+             m_r_grp => open, m_r_data => z8,
+             mw_en => xe_mwe, mw_beat => xe_mwb, mw_data => xe_mwd,
+             mr_en => xe_mre, mr_beat => xe_mrb, mr_data => x_mrd,
+             mw_room => xe_room, mr_avail => xe_avail,
+             r_arvalid => e_arvalid, r_arready => e_arready,
+             r_araddr => e_araddr, r_arlen => e_arlen, r_arsize => e_arsize,
+             r_arburst => e_arburst, r_rvalid => e_rvalid,
+             r_rready => e_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+             r_rresp => r_rresp,
+             w_awvalid => e_awvalid, w_awready => e_awready,
+             w_awaddr => e_awaddr, w_awlen => e_awlen, w_awsize => e_awsize,
+             w_awburst => e_awburst, w_wvalid => e_wvalid,
+             w_wready => e_wready, w_wdata => e_wdata, w_wstrb => e_wstrb,
+             w_wlast => e_wlast, w_bvalid => e_bvalid, w_bready => e_bready,
+             w_bresp => w_bresp);
+
+    -- ---- the conv tap mover ----
+  u_cdma : entity work.gdn_state_axi
+    -- VAL_HEADS 1 and N_GRP 1, so `col` IS the flat word address and the
+    -- wiring below is names to names.  See the signal declarations.
+    generic map(VAL_HEADS => 1, DIM => CONV_WORDS,
+                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                WORD_BITS => 16, N_GRP => 1,
+                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => CONV_BYTES,
+                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                MAXB => MAXB, MAXOUT => MAXOUT,
+                PIPE => PIPE, WIDE => NWIDE)
+    port map(clk => aclk, rst => arst,
+             load_start => c_load, save_start => c_save,
+             layer => 0, state_base => lbase_c,
+             busy => c_busy, done => c_done, err => c_err,
+             m_w_en => open, m_w_head => open, m_w_col => open,
+             m_w_grp => open, m_w_data => open,
+             m_r_en => open, m_r_head => open, m_r_col => open,
+             m_r_grp => open, m_r_data => z16,
+             mw_en => xc_mwe, mw_beat => xc_mwb, mw_data => xc_mwd,
+             mr_en => xc_mre, mr_beat => xc_mrb, mr_data => x_mrd,
+             mw_room => xc_room, mr_avail => xc_avail,
+             r_arvalid => c_arvalid, r_arready => c_arready,
+             r_araddr => c_araddr, r_arlen => c_arlen, r_arsize => c_arsize,
+             r_arburst => c_arburst, r_rvalid => c_rvalid,
+             r_rready => c_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+             r_rresp => r_rresp,
+             w_awvalid => c_awvalid, w_awready => c_awready,
+             w_awaddr => c_awaddr, w_awlen => c_awlen, w_awsize => c_awsize,
+             w_awburst => c_awburst, w_wvalid => c_wvalid,
+             w_wready => c_wready, w_wdata => c_wdata, w_wstrb => c_wstrb,
+             w_wlast => c_wlast, w_bvalid => c_bvalid, w_bready => c_bready,
+             w_bresp => w_bresp);
+
+    -- ---- the constants mover (CONST_EN) ----
+    gk1 : if CONST_EN generate
+    begin
+      k_we <= '0'; k_wa <= 0; k_wd <= (others => '0');
+    u_kdma : entity work.gdn_state_axi
+      -- VAL_HEADS 1 and N_GRP 1, so `col` IS the flat word address, as for
+      -- the conv taps.  `save_start` is a constant '0': this region is
+      -- never written by the card.
+      generic map(VAL_HEADS => 1, DIM => CONST_WORDS,
+                  RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
+                  WORD_BITS => 16, N_GRP => 1,
+                  LAYER_STRIDE => CONST_STRIDE, MANT_BYTES => CONST_BYTES,
+                  AXI_DW => AXI_DW, ADDR_W => ADDR_W,
+                  MAXB => MAXB, MAXOUT => MAXOUT,
+                  PIPE => PIPE, WIDE => NWIDE)
+      port map(clk => aclk, rst => arst,
+               load_start => k_load, save_start => '0',
+               layer => 0, state_base => lbase_k,
+               busy => k_busy, done => k_done, err => k_err,
+               m_w_en => open, m_w_head => open, m_w_col => open,
+               m_w_grp => open, m_w_data => open,
+               m_r_en => open, m_r_head => open, m_r_col => open,
+               m_r_grp => open, m_r_data => z16,
+               -- Load only, so there is a wide WRITE and no wide read;
+               -- `mr_data` carries a default and is left open for the same
+               -- reason `m_r_data` is tied off.
+               mw_en => xk_mwe, mw_beat => xk_mwb, mw_data => xk_mwd,
+               mr_en => open, mr_beat => open, mw_room => xk_room,
+               r_arvalid => k_arvalid, r_arready => k_arready,
+               r_araddr => k_araddr, r_arlen => k_arlen, r_arsize => k_arsize,
+               r_arburst => k_arburst, r_rvalid => k_rvalid,
+               r_rready => k_rready, r_rdata => r_rdata, r_rlast => r_rlast,
+               r_rresp => r_rresp,
+               w_awvalid => k_awvalid, w_awready => k_awready,
+               w_awaddr => k_awaddr, w_awlen => k_awlen, w_awsize => k_awsize,
+               w_awburst => k_awburst, w_wvalid => k_wvalid,
+               w_wready => k_wready, w_wdata => k_wdata, w_wstrb => k_wstrb,
+               w_wlast => k_wlast, w_bvalid => k_bvalid, w_bready => k_bready,
+               w_bresp => w_bresp);
+    end generate;
+
+    -- ---- the movers' memory-side narrow ports: dead under the split --------------------
+    a_we <= '0'; a_wh <= 0; a_wc <= 0; a_wg <= 0; a_wd <= (others => '0');
+    a_re <= '0'; a_rh <= 0; a_rc <= 0; a_rg <= 0;
+    e_we <= '0'; e_wh <= 0; e_wc <= 0; e_wd <= (others => '0');
+    e_re <= '0'; e_rh <= 0; e_rc <= 0;
+    c_we <= '0'; c_wa <= 0; c_wd <= (others => '0');
+    c_re <= '0'; c_ra <= 0;
+
+    -- ---- the 4:1 into the crossing (aclk), on `sel` ------------------------------------
+    xa_last <= '1' when xa_mwb = MANT_BEATS-1 else '0';
+    xe_last <= '1' when xe_mwb = EXP_BEATS-1 else '0';
+    xc_last <= '1' when xc_mwb = CONV_BEATS-1 else '0';
+    xk_last <= '1' when xk_mwb = CONST_BEATS-1 else '0';
+    with sel select x_mwe  <= xe_mwe  when "01", xc_mwe  when "10",
+                              xk_mwe  when "11", xa_mwe  when others;
+    with sel select x_mwd  <= xe_mwd  when "01", xc_mwd  when "10",
+                              xk_mwd  when "11", xa_mwd  when others;
+    with sel select x_last <= xe_last when "01", xc_last when "10",
+                              xk_last when "11", xa_last when others;
+    with sel select x_mre  <= xe_mre  when "01", xc_mre  when "10",
+                              '0'     when "11", xa_mre  when others;
+    x_tag <= to_integer(unsigned(sel));
+    -- flow control goes back to the mover that owns `sel`; the others are idle and see '1'
+    xa_room  <= x_room  when sel = "00" else '1';
+    xe_room  <= x_room  when sel = "01" else '1';
+    xc_room  <= x_room  when sel = "10" else '1';
+    xk_room  <= x_room  when sel = "11" else '1';
+    xa_avail <= x_avail when sel = "00" else '1';
+    xe_avail <= x_avail when sel = "01" else '1';
+    xc_avail <= x_avail when sel = "10" else '1';
+
+    u_bx : entity work.gdn_bxfer
+      generic map(AXI_DW => AXI_DW, DEPTH => 16, REPORT_LVL => XFER_REPORT)
+      port map(aclk => aclk,
+               load_wrst => arst,
+               save_rrst => srrst,
+               mw_en => x_mwe, mw_tag => x_tag, mw_last => x_last, mw_data => x_mwd,
+               mw_room => x_room, mr_avail => x_avail, mr_en => x_mre, mr_data => x_mrd,
+               bclk => clk,
+               load_rrst => lrrst,
+               save_wrst => brst_w,
+               lw_valid => lw_valid, lw_tag => lw_tag, lw_half => lw_half,
+               lw_data => lw_data, lw_ready => lw_ready,
+               sw_valid => sw_valid, sw_tag => sw_tag, sw_half => sw_half,
+               sw_data => sw_data, sw_room => sw_room);
+
+    -- ---- the store-side port engine (clk) ----------------------------------------------
+    -- LOAD: a word is consumed in one cycle on tag 0 (the mantissa memory's port is a whole
+    -- word) and in two on tags 1 to 3 (low beat, then high beat; a half word writes its low
+    -- beat only), so `lw_ready` is low on a word's first cycle there.  The memory writes are
+    -- registered, as the movers' were.
+    lw_ready <= '1' when ld_on = '1' and lw_valid = '1'
+                         and (lw_tag = 0 or lw_half = '1' or lhi = '1') else '0';
+    -- SAVE: the data of a read issued at edge k is out in the cycle after edge k+1 (p2).
+    -- A word is pushed on tag 0 every read, on tags 1 and 2 on the odd beat, or on the last
+    -- beat of an odd count as a half word.
+    with p2_tag select x_wrd <= e_wrd when 1, c_wrd when 2, (others => '0') when others;
+    sw_valid <= '1' when p2_v = '1' and (p2_tag = 0 or p2_odd = '1' or p2_last = '1')
+                else '0';
+    sw_tag   <= p2_tag;
+    sw_half  <= '1' when p2_tag /= 0 and p2_odd = '0' else '0';
+    sw_data  <= a_wrd when p2_tag = 0 else
+                (AXI_DW-1 downto 0 => '0') & x_wrd when p2_odd = '0' else
+                x_wrd & lo_q;
+
+    eng : process(clk) is
+      variable lc : natural range 0 to LW_TOT;
+    begin
+      if rising_edge(clk) then
+        a_wwe <= '0'; e_wwe <= '0'; c_wwe <= '0'; k_wwe <= '0';
+        a_wre <= '0'; e_wre <= '0'; c_wre <= '0';
+        bdone <= '0'; x_ld_p <= '0'; x_sv_p <= '0';
+        p2_v <= p1_v; p2_tag <= p1_tag; p2_odd <= p1_odd; p2_last <= p1_last;
+        p1_v <= '0';
+        if rst = '1' then
+          bbsy <= '0'; pend <= '0'; d_seen <= '0'; efin <= '0';
+          ld_on <= '0'; sv_on <= '0'; lhi <= '0'; p1_v <= '0'; p2_v <= '0';
+        else
+          -- ---- the job: start, and done once the movers AND this engine are through ----
+          if bbsy = '0' and (load_start = '1' or save_start = '1') then
+            bbsy <= '1'; pend <= '1'; b_is_save <= save_start; efin <= '0';
+            lcnt <= 0; lb_a <= 0; lb_e <= 0; lb_c <= 0; lb_k <= 0; lhi <= '0';
+            s_tag <= 0; s_b <= 0; scnt <= 0;
+          end if;
+          if pend = '1' and lrrst = '0' and brst_w = '0' then
+            pend   <= '0';
+            x_ld_p <= not b_is_save; x_sv_p <= b_is_save;
+            ld_on  <= not b_is_save; sv_on  <= b_is_save;
+          end if;
+          if d_dn = '1' and bbsy = '1' and pend = '0' then
+            d_seen <= '1';
+          end if;
+          if d_seen = '1' and efin = '1' then
+            bdone <= '1'; bbsy <= '0'; d_seen <= '0'; efin <= '0';
+          end if;
+
+          -- ---- LOAD: write each word where its tag says, in beat order ----
+          if ld_on = '1' and lw_valid = '1' then
+            case lw_tag is
+              when 0 =>
+                a_wwe <= '1'; a_wwb <= lb_a; a_wwd <= lw_data(MW_DW-1 downto 0);
+                lb_a  <= lb_a + 1;
+              when 1 =>
+                e_wwe <= '1'; e_wwb <= lb_e; lb_e <= lb_e + 1;
+                if lhi = '1' then e_wwd <= lw_data(2*AXI_DW-1 downto AXI_DW);
+                else e_wwd <= lw_data(AXI_DW-1 downto 0); end if;
+              when 2 =>
+                c_wwe <= '1'; c_wwb <= lb_c; lb_c <= lb_c + 1;
+                if lhi = '1' then c_wwd <= lw_data(2*AXI_DW-1 downto AXI_DW);
+                else c_wwd <= lw_data(AXI_DW-1 downto 0); end if;
+              when others =>
+                k_wwe <= '1'; k_wwb <= lb_k; lb_k <= lb_k + 1;
+                if lhi = '1' then k_wwd <= lw_data(2*AXI_DW-1 downto AXI_DW);
+                else k_wwd <= lw_data(AXI_DW-1 downto 0); end if;
+            end case;
+            if lw_tag /= 0 and lw_half = '0' and lhi = '0' then
+              lhi <= '1';                         -- the word's high beat is next
+            else
+              lhi <= '0';                         -- the word is consumed (lw_ready)
+              lc  := lcnt + 1;
+              lcnt <= lc;
+              if lc = LW_TOT then
+                ld_on <= '0'; efin <= '1';
+              end if;
+            end if;
+          end if;
+
+          -- ---- SAVE: read every memory in the movers' order while the crossing has room ----
+          if sv_on = '1' and s_tag < 3 and sw_room = '1' then
+            p1_v <= '1'; p1_tag <= s_tag;
+            case s_tag is
+              when 0 =>
+                a_wre <= '1'; a_wrb <= s_b;
+                p1_odd <= '0';
+                if s_b = TW_A-1 then
+                  p1_last <= '1'; s_tag <= 1; s_b <= 0;
+                else
+                  p1_last <= '0'; s_b <= s_b + 1;
+                end if;
+              when 1 =>
+                e_wre <= '1'; e_wrb <= s_b;
+                if s_b mod 2 = 1 then p1_odd <= '1'; else p1_odd <= '0'; end if;
+                if s_b = EXP_BEATS-1 then
+                  p1_last <= '1'; s_tag <= 2; s_b <= 0;
+                else
+                  p1_last <= '0'; s_b <= s_b + 1;
+                end if;
+              when others =>
+                c_wre <= '1'; c_wrb <= s_b;
+                if s_b mod 2 = 1 then p1_odd <= '1'; else p1_odd <= '0'; end if;
+                if s_b = CONV_BEATS-1 then
+                  p1_last <= '1'; s_tag <= 3; s_b <= 0;
+                else
+                  p1_last <= '0'; s_b <= s_b + 1;
+                end if;
+            end case;
+          end if;
+          if p2_v = '1' then
+            if p2_tag /= 0 and p2_odd = '0' then
+              lo_q <= x_wrd;                      -- the low beat of the next word
+            end if;
+            if sw_valid = '1' then
+              if scnt + 1 = SW_TOT then
+                sv_on <= '0'; efin <= '1';
+              end if;
+              scnt <= scnt + 1;
+            end if;
+          end if;
+        end if;
+      end if;
+    end process;
+
+    -- synthesis translate_off
+    -- The store side counts beats per tag; a word beyond a tag's count is the movers and
+    -- this engine disagreeing on the geometry, which would otherwise write out of range.
+    eck : process(clk) is
+    begin
+      if rising_edge(clk) then
+        if rst = '0' and ld_on = '1' and lw_valid = '1' then
+          assert (lw_tag = 0 and lb_a < TW_A) or (lw_tag = 1 and lb_e < EXP_BEATS)
+                 or (lw_tag = 2 and lb_c < CONV_BEATS)
+                 or (lw_tag = 3 and CONST_EN and lb_k < CONST_BEATS)
+            report "gdn_state_store: a load word arrived beyond its tag's beat count (tag "
+                 & integer'image(lw_tag) & ")"
+            severity failure;
+        end if;
+      end if;
+    end process;
+    -- synthesis translate_on
+  end generate;
 
   -- ================= the AXI 4:1 ========================================
   -- Outputs follow `sel`.  Inputs are FORCED LOW to the movers that do not
@@ -691,53 +1547,9 @@ begin
   m_rc <= a_rc when bsy = '1' else st_rcol;
   m_rg <= a_rg when bsy = '1' else st_rgrp;
 
-  -- The unit's read port is the store's, unconditionally.  It is only
-  -- MEANINGFUL when the unit owns the store, and the assertion below is what
-  -- says so; gating the data would hide the violation rather than report it.
-  st_rdata <= m_rd;
+  -- u_mem is in gb1 below, beside u_exp; the banked arm is gbn.  The mantissa
+  -- mover u_dma is in gsplit0 / gsplit1 above, as are u_edma, u_cdma and u_kdma.
 
-  u_mem : entity work.gdn_state_mem
-    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
-                RECUR_LANES => RECUR_LANES, STYLE => STYLE,
-                WIDE => WIDE, WPB => AXI_DW / WBITS)
-    port map(clk => clk,
-             r_en => m_re, r_head => m_rh, r_col => m_rc, r_grp => m_rg,
-             r_data => m_rd,
-             w_en => m_we, w_head => m_wh, w_col => m_wc, w_grp => m_wg,
-             w_data => m_wd,
-             -- the beat-wide port: the mantissa mover's, WIDE only
-             ww_en => a_wwe, ww_beat => a_wwb, ww_data => a_wwd,
-             wr_en => a_wre, wr_beat => a_wrb, wr_data => a_wrd);
-
-  u_dma : entity work.gdn_state_axi
-    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
-                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
-                WORD_BITS => WBITS, N_GRP => NBR,
-                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => MANT_BYTES,
-                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
-                MAXB => MAXB, MAXOUT => MAXOUT,
-                PIPE => PIPE, WIDE => WIDE)
-    port map(clk => clk, rst => rst,
-             load_start => a_load, save_start => a_save,
-             layer => layer, state_base => state_base,
-             busy => a_busy, done => a_done, err => a_err,
-             m_w_en => a_we, m_w_head => a_wh, m_w_col => a_wc,
-             m_w_grp => a_wg, m_w_data => a_wd,
-             m_r_en => a_re, m_r_head => a_rh, m_r_col => a_rc,
-             m_r_grp => a_rg, m_r_data => m_rd,
-             mw_en => a_wwe, mw_beat => a_wwb, mw_data => a_wwd,
-             mr_en => a_wre, mr_beat => a_wrb, mr_data => a_wrd,
-             r_arvalid => a_arvalid, r_arready => a_arready,
-             r_araddr => a_araddr, r_arlen => a_arlen, r_arsize => a_arsize,
-             r_arburst => a_arburst, r_rvalid => a_rvalid,
-             r_rready => a_rready, r_rdata => r_rdata, r_rlast => r_rlast,
-             r_rresp => r_rresp,
-             w_awvalid => a_awvalid, w_awready => a_awready,
-             w_awaddr => a_awaddr, w_awlen => a_awlen, w_awsize => a_awsize,
-             w_awburst => a_awburst, w_wvalid => a_wvalid,
-             w_wready => a_wready, w_wdata => a_wdata, w_wstrb => a_wstrb,
-             w_wlast => a_wlast, w_bvalid => a_bvalid, w_bready => a_bready,
-             w_bresp => w_bresp);
 
   -- ================= the exponent store =================================
   -- gdn_exp_mem has two SEPARATE write ports and resolves a collision in
@@ -751,57 +1563,171 @@ begin
   e_rd        <= std_logic_vector(e_rd_s);
   e_unit_wen  <= se_wen and not bsy;
 
-  u_exp : entity work.gdn_exp_mem
-    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM, STYLE => EXP_STYLE,
-                WIDE => NWIDE, WPB => WPB_E)
-    port map(clk => clk,
-             -- `se_rdata` IS DRIVEN DIRECTLY BY THE INSTANCE, with no
-             -- intermediate signal relaying it out.  Such a relay is free in
-             -- hardware and is NOT free in a bench: it inserts a delta, and a
-             -- testbench that checks a combinational read after a fixed
-             -- number of `wait for 0 ns` then sees the PREVIOUS address.
-             -- MEASURED here: 767 of 768 exponent bytes mismatched, every one
-             -- shifted by exactly one entry, and the defect was in neither
-             -- the memory nor the mover.
-             r_head => se_rhead, r_col => se_rcol, r_data => se_rdata,
-             w_en => e_unit_wen, w_head => se_whead,
-             w_col => se_wcol, w_data => se_wdata,
-             m_r_addr => e_r_addr, m_r_data => e_rd_s,
-             m_w_en => e_we, m_w_addr => e_w_addr,
-             m_w_data => e_wd_s,
-             -- the beat-wide port: the exponent mover's, NWIDE only
-             ww_en => e_wwe, ww_beat => e_wwb, ww_data => e_wwd,
-             wr_en => e_wre, wr_beat => e_wrb, wr_data => e_wrd);
+  -- ================= the memories: ONE pair (NB_ENG 1) ====================
+  -- The two instances exactly as they were; only the enclosing generate is new.
+  gb1 : if NB_ENG = 1 generate
+    -- The unit's read port is the store's, unconditionally.  It is only
+    -- MEANINGFUL when the unit owns the store, and the assertion below is what
+    -- says so; gating the data would hide the violation rather than report it.
+    st_rdata <= m_rd;
 
-  u_edma : entity work.gdn_state_axi
-    generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
-                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
-                WORD_BITS => 8, N_GRP => 1,
-                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => EXP_BYTES,
-                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
-                MAXB => MAXB, MAXOUT => MAXOUT,
-                PIPE => PIPE, WIDE => NWIDE)
-    port map(clk => clk, rst => rst,
-             load_start => e_load, save_start => e_save,
-             layer => layer, state_base => exp_base,
-             busy => e_busy, done => e_done, err => e_err,
-             m_w_en => e_we, m_w_head => e_wh, m_w_col => e_wc,
-             m_w_grp => open, m_w_data => e_wd,
-             m_r_en => e_re, m_r_head => e_rh, m_r_col => e_rc,
-             m_r_grp => open, m_r_data => e_rd,
-             mw_en => e_wwe, mw_beat => e_wwb, mw_data => e_wwd,
-             mr_en => e_wre, mr_beat => e_wrb, mr_data => e_wrd,
-             r_arvalid => e_arvalid, r_arready => e_arready,
-             r_araddr => e_araddr, r_arlen => e_arlen, r_arsize => e_arsize,
-             r_arburst => e_arburst, r_rvalid => e_rvalid,
-             r_rready => e_rready, r_rdata => r_rdata, r_rlast => r_rlast,
-             r_rresp => r_rresp,
-             w_awvalid => e_awvalid, w_awready => e_awready,
-             w_awaddr => e_awaddr, w_awlen => e_awlen, w_awsize => e_awsize,
-             w_awburst => e_awburst, w_wvalid => e_wvalid,
-             w_wready => e_wready, w_wdata => e_wdata, w_wstrb => e_wstrb,
-             w_wlast => e_wlast, w_bvalid => e_bvalid, w_bready => e_bready,
-             w_bresp => w_bresp);
+    u_mem : entity work.gdn_state_mem
+      generic map(VAL_HEADS => VAL_HEADS, DIM => DIM,
+                  RECUR_LANES => RECUR_LANES, STYLE => STYLE,
+                  WIDE => WIDE, WPB => MW_DW / WBITS)
+      port map(clk => clk,
+               r_en => m_re, r_head => m_rh, r_col => m_rc, r_grp => m_rg,
+               r_data => m_rd,
+               w_en => m_we, w_head => m_wh, w_col => m_wc, w_grp => m_wg,
+               w_data => m_wd,
+               -- the beat-wide port: the mantissa mover's, WIDE only
+               ww_en => a_wwe, ww_beat => a_wwb, ww_data => a_wwd,
+               wr_en => a_wre, wr_beat => a_wrb, wr_data => a_wrd);
+
+    u_exp : entity work.gdn_exp_mem
+      generic map(VAL_HEADS => VAL_HEADS, DIM => DIM, STYLE => EXP_STYLE,
+                  WIDE => NWIDE, WPB => WPB_E)
+      port map(clk => clk,
+               -- `se_rdata` IS DRIVEN DIRECTLY BY THE INSTANCE, with no
+               -- intermediate signal relaying it out.  Such a relay is free in
+               -- hardware and is NOT free in a bench: it inserts a delta, and a
+               -- testbench that checks a combinational read after a fixed
+               -- number of `wait for 0 ns` then sees the PREVIOUS address.
+               -- MEASURED here: 767 of 768 exponent bytes mismatched, every one
+               -- shifted by exactly one entry, and the defect was in neither
+               -- the memory nor the mover.
+               r_head => se_rhead, r_col => se_rcol, r_data => se_rdata,
+               w_en => e_unit_wen, w_head => se_whead,
+               w_col => se_wcol, w_data => se_wdata,
+               m_r_addr => e_r_addr, m_r_data => e_rd_s,
+               m_w_en => e_we, m_w_addr => e_w_addr,
+               m_w_data => e_wd_s,
+               -- the beat-wide port: the exponent mover's, NWIDE only
+               ww_en => e_wwe, ww_beat => e_wwb, ww_data => e_wwd,
+               wr_en => e_wre, wr_beat => e_wrb, wr_data => e_wrd);
+
+    stx_rdata <= (others => '0');
+    sex_rdata <= (others => (others => '0'));
+  end generate;
+
+  -- ================= the memories: NB_ENG banks (lever H) ================
+  -- Bank e is a gdn_state_mem and a gdn_exp_mem of G_ENG heads.  Its NARROW ports are
+  -- engine e's (engine 0 on st_*/se_*, engine e on slot e-1 of stx_*/sex_*), with the
+  -- global head made local; its WIDE ports are the movers', enabled only for the
+  -- beats that are its own.  The wide READ data is chosen by a register holding the
+  -- requested beat's bank, captured on the request edge, because the memories'
+  -- wide read is one cycle: the mover collects the beat on the edge after.
+  -- The narrow MOVER ports (m_*, the movers at WIDE false) cannot be live here
+  -- (bad_engines_need_wide_movers), so they are tied off: m_rd and e_rd_s read zero.
+  -- UNLIKE gb1, the exponent read here passes through relay signals (the global head,
+  -- its local copy, serd), a few deltas in a bench and nothing in hardware.  Every
+  -- consumer at NB_ENG > 1 (gdn_block, the mover benches) samples it on a clock edge;
+  -- a bench that checks it after a fixed count of `wait for 0 ns` would not (see u_exp).
+  gbn : if NB_ENG > 1 generate
+    type wrd_t is array (0 to NB_ENG-1) of std_logic_vector(AXI_DW-1 downto 0);
+    type mwrd_t is array (0 to NB_ENG-1) of std_logic_vector(MW_DW-1 downto 0);
+    signal b_awrd : mwrd_t;
+    signal b_ewrd : wrd_t;
+    signal a_bsel_q, e_bsel_q : natural range 0 to NB_ENG-1 := 0;
+    constant Z8 : signed(7 downto 0) := (others => '0');
+  begin
+    m_rd   <= (others => '0');
+    e_rd_s <= (others => '0');
+    a_wrd  <= b_awrd(a_bsel_q);
+    e_wrd  <= b_ewrd(e_bsel_q);
+
+    psel : process(clk) is
+    begin
+      if rising_edge(clk) then
+        if a_wre = '1' then a_bsel_q <= bank_of(a_wrb, ST_BPB); end if;
+        if e_wre = '1' then e_bsel_q <= bank_of(e_wrb, EX_BPB); end if;
+      end if;
+    end process;
+
+    gbk : for e in 0 to NB_ENG-1 generate
+      -- engine e's narrow ports, GLOBAL heads, before localising
+      signal g_ren, g_wen, g_sewen : std_logic;
+      signal g_rh, g_wh, g_serh, g_sewh : natural;
+      signal g_rc, g_wc, g_serc, g_sewc : natural range 0 to DIM-1;
+      signal g_rg, g_wg : natural range 0 to NBR-1;
+      signal g_wd : std_logic_vector(WBITS-1 downto 0);
+      signal g_sewd : signed(7 downto 0);
+      -- the bank's own ports
+      signal ren, wen, sewen : std_logic;
+      signal rh, wh, serh, sewh : natural range 0 to G_ENG-1;
+      signal rd : std_logic_vector(WBITS-1 downto 0);
+      signal serd : signed(7 downto 0);
+      signal wwe, wre, ewwe, ewre : std_logic;
+      signal wwb, wrb : natural range 0 to ST_BPB-1;
+      signal ewwb, ewrb : natural range 0 to EX_BPB-1;
+    begin
+      g0 : if e = 0 generate
+        g_ren <= st_ren; g_rh <= st_rhead; g_rc <= st_rcol; g_rg <= st_rgrp;
+        g_wen <= st_wen; g_wh <= st_whead; g_wc <= st_wcol; g_wg <= st_wgrp;
+        g_wd  <= st_wdata;
+        g_serh <= se_rhead; g_serc <= se_rcol;
+        g_sewen <= se_wen; g_sewh <= se_whead; g_sewc <= se_wcol;
+        g_sewd  <= se_wdata;
+        st_rdata <= rd;
+        se_rdata <= serd;
+      end generate;
+      gx : if e > 0 generate
+        g_ren <= stx_ren(e-1); g_rh <= stx_rhead(e-1);
+        g_rc  <= stx_rcol(e-1); g_rg <= stx_rgrp(e-1);
+        g_wen <= stx_wen(e-1); g_wh <= stx_whead(e-1);
+        g_wc  <= stx_wcol(e-1); g_wg <= stx_wgrp(e-1);
+        g_wd  <= stx_wdata(e*WBITS-1 downto (e-1)*WBITS);
+        g_serh <= sex_rhead(e-1); g_serc <= sex_rcol(e-1);
+        g_sewen <= sex_wen(e-1); g_sewh <= sex_whead(e-1);
+        g_sewc  <= sex_wcol(e-1); g_sewd <= sex_wdata(e-1);
+        stx_rdata(e*WBITS-1 downto (e-1)*WBITS) <= rd;
+        sex_rdata(e-1) <= serd;
+      end generate;
+
+      -- the unit owns the banks only while no mover does: the same gate the
+      -- single pair has (m_* mux, e_unit_wen), and the guard reads the raw ports.
+      ren   <= g_ren and not bsy;
+      wen   <= g_wen and not bsy;
+      sewen <= g_sewen and not bsy;
+      rh    <= loc(g_rh, e*G_ENG, G_ENG);
+      wh    <= loc(g_wh, e*G_ENG, G_ENG);
+      serh  <= loc(g_serh, e*G_ENG, G_ENG);
+      sewh  <= loc(g_sewh, e*G_ENG, G_ENG);
+
+      wwe  <= a_wwe and inb(a_wwb, e*ST_BPB, ST_BPB);
+      wre  <= a_wre and inb(a_wrb, e*ST_BPB, ST_BPB);
+      wwb  <= loc(a_wwb, e*ST_BPB, ST_BPB);
+      wrb  <= loc(a_wrb, e*ST_BPB, ST_BPB);
+      ewwe <= e_wwe and inb(e_wwb, e*EX_BPB, EX_BPB);
+      ewre <= e_wre and inb(e_wrb, e*EX_BPB, EX_BPB);
+      ewwb <= loc(e_wwb, e*EX_BPB, EX_BPB);
+      ewrb <= loc(e_wrb, e*EX_BPB, EX_BPB);
+
+      u_memb : entity work.gdn_state_mem
+        generic map(VAL_HEADS => G_ENG, DIM => DIM,
+                    RECUR_LANES => RECUR_LANES, STYLE => STYLE,
+                    WIDE => WIDE, WPB => MW_DW / WBITS)
+        port map(clk => clk,
+                 r_en => ren, r_head => rh, r_col => g_rc, r_grp => g_rg,
+                 r_data => rd,
+                 w_en => wen, w_head => wh, w_col => g_wc, w_grp => g_wg,
+                 w_data => g_wd,
+                 ww_en => wwe, ww_beat => wwb, ww_data => a_wwd,
+                 wr_en => wre, wr_beat => wrb, wr_data => b_awrd(e));
+
+      u_expb : entity work.gdn_exp_mem
+        generic map(VAL_HEADS => G_ENG, DIM => DIM, STYLE => EXP_STYLE,
+                    WIDE => NWIDE, WPB => WPB_E)
+        port map(clk => clk,
+                 r_head => serh, r_col => g_serc, r_data => serd,
+                 w_en => sewen, w_head => sewh, w_col => g_sewc, w_data => g_sewd,
+                 m_r_addr => 0, m_r_data => open,
+                 m_w_en => '0', m_w_addr => 0, m_w_data => Z8,
+                 ww_en => ewwe, ww_beat => ewwb, ww_data => e_wwd,
+                 wr_en => ewre, wr_beat => ewrb, wr_data => b_ewrd(e));
+    end generate;
+  end generate;
+
 
   -- ================= the conv tap store =================================
   -- The write is GATED rather than muxed, the same as the exponent store's:
@@ -832,37 +1758,6 @@ begin
              ww_en => c_wwe, ww_beat => c_wwb, ww_data => c_wwd,
              wr_en => c_wre, wr_beat => c_wrb, wr_data => c_wrd);
 
-  u_cdma : entity work.gdn_state_axi
-    -- VAL_HEADS 1 and N_GRP 1, so `col` IS the flat word address and the
-    -- wiring below is names to names.  See the signal declarations.
-    generic map(VAL_HEADS => 1, DIM => CONV_WORDS,
-                RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
-                WORD_BITS => 16, N_GRP => 1,
-                LAYER_STRIDE => LAYER_STRIDE, MANT_BYTES => CONV_BYTES,
-                AXI_DW => AXI_DW, ADDR_W => ADDR_W,
-                MAXB => MAXB, MAXOUT => MAXOUT,
-                PIPE => PIPE, WIDE => NWIDE)
-    port map(clk => clk, rst => rst,
-             load_start => c_load, save_start => c_save,
-             layer => layer, state_base => conv_base,
-             busy => c_busy, done => c_done, err => c_err,
-             m_w_en => c_we, m_w_head => open, m_w_col => c_wa,
-             m_w_grp => open, m_w_data => c_wd,
-             m_r_en => c_re, m_r_head => open, m_r_col => c_ra,
-             m_r_grp => open, m_r_data => c_rd,
-             mw_en => c_wwe, mw_beat => c_wwb, mw_data => c_wwd,
-             mr_en => c_wre, mr_beat => c_wrb, mr_data => c_wrd,
-             r_arvalid => c_arvalid, r_arready => c_arready,
-             r_araddr => c_araddr, r_arlen => c_arlen, r_arsize => c_arsize,
-             r_arburst => c_arburst, r_rvalid => c_rvalid,
-             r_rready => c_rready, r_rdata => r_rdata, r_rlast => r_rlast,
-             r_rresp => r_rresp,
-             w_awvalid => c_awvalid, w_awready => c_awready,
-             w_awaddr => c_awaddr, w_awlen => c_awlen, w_awsize => c_awsize,
-             w_awburst => c_awburst, w_wvalid => c_wvalid,
-             w_wready => c_wready, w_wdata => c_wdata, w_wstrb => c_wstrb,
-             w_wlast => c_wlast, w_bvalid => c_bvalid, w_bready => c_bready,
-             w_bresp => w_bresp);
 
   -- ================= the constants: weights, scalars, mover ==============
   -- Present only under CONST_EN.  The `else` arm ties every signal the rest
@@ -876,8 +1771,6 @@ begin
     -- is dropped, which is what keeps the clamp from ever writing.
     signal kw_we  : std_logic;
     signal kw_wa  : natural range 0 to CW_WORDS-1;
-    -- The read side of a load-only mover: tied off, never consulted.
-    signal k_rd_z : std_logic_vector(15 downto 0) := (others => '0');
 
     -- TRACK BNARROW: the same region split, one BEAT at a time.  It is a
     -- beat comparison and not a word comparison, and `bad_cw_words_not_beat_
@@ -973,41 +1866,6 @@ begin
     sc_a_e  <= ex_m(4);
     sn_exp  <= ex_m(5);
 
-    u_kdma : entity work.gdn_state_axi
-      -- VAL_HEADS 1 and N_GRP 1, so `col` IS the flat word address, as for
-      -- the conv taps.  `save_start` is a constant '0': this region is
-      -- never written by the card.
-      generic map(VAL_HEADS => 1, DIM => CONST_WORDS,
-                  RECUR_LANES => RECUR_LANES, LAYERS => LAYERS,
-                  WORD_BITS => 16, N_GRP => 1,
-                  LAYER_STRIDE => CONST_STRIDE, MANT_BYTES => CONST_BYTES,
-                  AXI_DW => AXI_DW, ADDR_W => ADDR_W,
-                  MAXB => MAXB, MAXOUT => MAXOUT,
-                  PIPE => PIPE, WIDE => NWIDE)
-      port map(clk => clk, rst => rst,
-               load_start => k_load, save_start => '0',
-               layer => layer, state_base => const_base,
-               busy => k_busy, done => k_done, err => k_err,
-               m_w_en => k_we, m_w_head => open, m_w_col => k_wa,
-               m_w_grp => open, m_w_data => k_wd,
-               m_r_en => open, m_r_head => open, m_r_col => open,
-               m_r_grp => open, m_r_data => k_rd_z,
-               -- Load only, so there is a wide WRITE and no wide read;
-               -- `mr_data` carries a default and is left open for the same
-               -- reason `m_r_data` is tied off.
-               mw_en => k_wwe, mw_beat => k_wwb, mw_data => k_wwd,
-               mr_en => open, mr_beat => open,
-               r_arvalid => k_arvalid, r_arready => k_arready,
-               r_araddr => k_araddr, r_arlen => k_arlen, r_arsize => k_arsize,
-               r_arburst => k_arburst, r_rvalid => k_rvalid,
-               r_rready => k_rready, r_rdata => r_rdata, r_rlast => r_rlast,
-               r_rresp => r_rresp,
-               w_awvalid => k_awvalid, w_awready => k_awready,
-               w_awaddr => k_awaddr, w_awlen => k_awlen, w_awsize => k_awsize,
-               w_awburst => k_awburst, w_wvalid => k_wvalid,
-               w_wready => k_wready, w_wdata => k_wdata, w_wstrb => k_wstrb,
-               w_wlast => k_wlast, w_bvalid => k_bvalid, w_bready => k_bready,
-               w_bresp => w_bresp);
   else generate
     -- The stand-in-free constants: zeros.  Every signal the 4:1 and the
     -- sequencer read from this side is a constant, so the disabled leg
@@ -1041,12 +1899,32 @@ begin
   begin
     if rising_edge(clk) then
       if bsy = '1' and (st_ren = '1' or st_wen = '1' or se_wen = '1'
-                        or cvw_en = '1') then
+                        or cvw_en = '1'
+                        or (NB_ENG > 1 and ((or stx_ren) = '1' or (or stx_wen) = '1'
+                                            or (or sex_wen) = '1'))) then
         report "gdn_state_store: gdn_block accessed the recurrent state while "
              & "the HBM mover owned it.  A read here returns a mixture of "
              & "this layer and the previous one, and a write is lost.  Wait "
              & "for `busy` to fall before starting the unit."
           severity failure;
+      end if;
+      -- LEVER H: an engine strobing a head outside its own bank would be read from, or
+      -- written to, head 0 of that bank (loc), silently.  Engine 0 is st_*, engine e
+      -- slot e-1 of stx_*.
+      if NB_ENG > 1 then
+        assert not ((st_ren = '1' and st_rhead >= G_ENG)
+                    or (st_wen = '1' and st_whead >= G_ENG)
+                    or (se_wen = '1' and se_whead >= G_ENG))
+          report "gdn_state_store: engine 0 strobed a head outside bank 0"
+          severity failure;
+        for e in 1 to NB_ENG-1 loop
+          assert not ((stx_ren(e-1) = '1' and inb(stx_rhead(e-1), e*G_ENG, G_ENG) = '0')
+                      or (stx_wen(e-1) = '1' and inb(stx_whead(e-1), e*G_ENG, G_ENG) = '0')
+                      or (sex_wen(e-1) = '1' and inb(sex_whead(e-1), e*G_ENG, G_ENG) = '0'))
+            report "gdn_state_store: engine " & integer'image(e)
+                 & " strobed a head outside its bank"
+            severity failure;
+        end loop;
       end if;
     end if;
   end process;

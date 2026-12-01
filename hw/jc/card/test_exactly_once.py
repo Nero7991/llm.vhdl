@@ -531,7 +531,7 @@ def test_card_real_run_executes_every_command_exactly_once(tmp_path):
         ("git", lambda a: _has(a, "apply", "--check"), "apply --check"),
         ("git", lambda a: _has(a, "apply") and _lacks(a, "--check"), "apply (real)"),
         ("git", lambda a: _has(a, "rev-parse"), "rev-parse"),
-        ("sha256sum", lambda a: _has(a, "build12_levers_off.patch"), "sha256sum(patch)"),
+        ("sha256sum", lambda a: _has(a, "levers_off.patch"), "sha256sum(patch)"),
         ("python3", lambda a: _has(a, "gen_fk33_card.py"), "gen_fk33_card.py"),
         ("python3", lambda a: _has(a, "gen_jc_card.py"), "gen_jc_card.py"),
         ("vivado", lambda a: _has(a, "-mode"), "-mode"),

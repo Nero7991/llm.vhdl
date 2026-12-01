@@ -1,0 +1,91 @@
+B225RUN_BUDGET MemAvailable=21434748928 min_avail=17179869184 cap=24G swap_kill=32212254720 nonce=b225hbm_1795895594_300834 directives=explore cdc_only=off ip_hard=x6,x7 nb_eng=1
+B225RUN_CAP memory.high=25769803776
+B225RUN_FAIL B225HBM_FAIL A floorplan after placement: 1 failure(s), 23/24 tiles, 12/12 IP cells inside
+B225HBM_NONCE b225hbm_1795895594_300834
+B225HBM_MODE directives explore cdc_only off creq conv ip_hard x6,x7 nb_eng 1
+B225HBM_PART xcvu35p-fsvh2104-2L-e
+B225HBM_SYNTH_DONE
+B225HBM_GENERIC NWIDE on (1 occurrence(s), all bound to 1/true)
+B225HBM_GENERIC CLK_SPLIT on (1 occurrence(s), all bound to 1/true)
+B225HBM_GENERIC RECUR_LANES ok (7 occurrence(s), all bound to 16)
+B225HBM_GENERIC NB_ENG ok (5 occurrence(s), all bound to 1)
+B225HBM_GENERIC B_NB_ENG ok (1 occurrence(s), all bound to 1)
+B225HBM_CELLS bd b225_i tcore b225_i/top/inst/a/g_split.u stub b225_i/top/inst/stub bsplit b225_i/card/inst/u/gb_split.u_bsplit clocks core clk_out3_b225_clk_wiz_0_0 aclk clk_out1_b225_clk_wiz_a_0 bclk clk_out2_b225_clk_wiz_a_0
+B225HBM_PBLOCKS column_pblocks 7 tiles 24 ip 12
+B225HBM_CARD_PBLOCK pb_card_slr1 cell b225_i/card range CLOCKREGION_X0Y4:CLOCKREGION_X7Y7
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 31
+JCCARD_B_CELLS hoisted candidates 24 accepted 24 refused 0
+JCCARD_B_PBLOCK pb_b_slr0 range CLOCKREGION_X0Y0:CLOCKREGION_X7Y3 children {pb_a450_ip_x7 pb_a450_x0 pb_a450_x1 pb_a450_x2 pb_a450_x3 pb_a450_x4 pb_a450_x5 pb_a450_x6}
+B225HBM_IP_HARD pb_a450_x6 IS_SOFT 0 EXCLUDE_PLACEMENT 0 PARENT pb_b_slr0 range CLOCKREGION_X6Y0:CLOCKREGION_X6Y3 cells 4 ip {d_cdc:SAXI_29 d_rs:SAXI_29}
+B225HBM_IP_HARD pb_a450_ip_x7 IS_SOFT 0 EXCLUDE_PLACEMENT 0 PARENT pb_b_slr0 range CLOCKREGION_X7Y0:CLOCKREGION_X7Y3 cells 6 ip {bcgrant:SAXI_30 bc_rs0:SAXI_30 bc_cc0:SAXI_30 bc_cc1:SAXI_30 bc_ccw:SAXI_30 bc_rs1:SAXI_31}
+A450PB_PLACED pblock pb_a450_ip_x7 cells 6 soft 0
+A450PB_PLACED pblock pb_a450_x0 cells 8 soft 1
+A450PB_PLACED pblock pb_a450_x1 cells 8 soft 1
+A450PB_PLACED pblock pb_a450_x2 cells 10 soft 1
+A450PB_PLACED pblock pb_a450_x3 cells 6 soft 1
+A450PB_PLACED pblock pb_a450_x4 cells 8 soft 1
+A450PB_PLACED pblock pb_a450_x5 cells 10 soft 1
+A450PB_PLACED pblock pb_a450_x6 cells 4 soft 0
+A450PB_PLACED tile 0 column X0 primitives 8863 unplaced 0 sites 685 in_column 0.985 outside {X1Y3:1 X1Y2:9} ok
+A450PB_PLACED tile 1 column X0 primitives 8767 unplaced 0 sites 656 in_column 1.000 outside {} ok
+A450PB_PLACED tile 2 column X0 primitives 8767 unplaced 0 sites 667 in_column 0.999 outside {X1Y1:1} ok
+A450PB_PLACED tile 3 column X1 primitives 8767 unplaced 0 sites 658 in_column 0.989 outside {X0Y3:1 X0Y2:3 X2Y0:3} ok
+A450PB_PLACED tile 4 column X1 primitives 8767 unplaced 0 sites 716 in_column 0.999 outside {X0Y2:1} ok
+A450PB_PLACED tile 5 column X1 primitives 8767 unplaced 0 sites 698 in_column 1.000 outside {} ok
+A450PB_PLACED tile 6 column X1 primitives 8767 unplaced 0 sites 681 in_column 0.846 outside {X2Y3:23 X2Y2:35 X0Y2:3 X2Y1:30 X2Y0:14} ok
+A450PB_PLACED tile 7 column X2 primitives 8767 unplaced 0 sites 700 in_column 1.000 outside {} ok
+A450PB_PLACED tile 8 column X2 primitives 8766 unplaced 0 sites 701 in_column 0.996 outside {X1Y2:3} ok
+A450PB_PLACED tile 9 column X2 primitives 8767 unplaced 0 sites 678 in_column 1.000 outside {} ok
+A450PB_PLACED tile 10 column X2 primitives 8767 unplaced 0 sites 657 in_column 0.995 outside {X3Y1:1 X3Y0:2} ok
+A450PB_PLACED tile 11 column X2 primitives 8767 unplaced 0 sites 682 in_column 0.955 outside {X3Y3:2 X3Y2:11 X3Y0:18} ok
+A450PB_PLACED tile 12 column X3 primitives 8767 unplaced 0 sites 663 in_column 0.994 outside {X2Y2:2 X2Y1:2} ok
+A450PB_PLACED tile 13 column X3 primitives 8767 unplaced 0 sites 653 in_column 1.000 outside {} ok
+A450PB_PLACED tile 14 column X3 primitives 8767 unplaced 0 sites 661 in_column 1.000 outside {} ok
+A450PB_PLACED tile 15 column X4 primitives 8767 unplaced 0 sites 723 in_column 0.992 outside {X3Y3:2 X3Y2:3 X5Y1:1} ok
+A450PB_PLACED tile 16 column X4 primitives 8767 unplaced 0 sites 728 in_column 0.997 outside {X5Y0:2} ok
+A450PB_PLACED tile 17 column X4 primitives 8767 unplaced 0 sites 716 in_column 0.784 outside {X5Y3:28 X5Y2:44 X5Y1:29 X5Y0:54} BAD
+A450PB_PLACED tile 18 column X5 primitives 8767 unplaced 0 sites 702 in_column 0.997 outside {X4Y2:1 X4Y0:1} ok
+A450PB_PLACED tile 19 column X5 primitives 8766 unplaced 0 sites 749 in_column 0.960 outside {X6Y1:10 X6Y0:19 X4Y0:1} ok
+A450PB_PLACED tile 20 column X5 primitives 8767 unplaced 0 sites 774 in_column 1.000 outside {} ok
+A450PB_PLACED tile 21 column X5 primitives 8767 unplaced 0 sites 782 in_column 1.000 outside {} ok
+A450PB_PLACED tile 22 column X5 primitives 8767 unplaced 0 sites 746 in_column 0.814 outside {X6Y3:1 X6Y2:44 X6Y1:54 X6Y0:40} ok
+A450PB_PLACED tile 23 column X6 primitives 8767 unplaced 0 sites 646 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/ld_cdc column X0 primitives 2817 unplaced 0 sites 273 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/ld_rs column X0 primitives 2001 unplaced 0 sites 108 in_column 0.991 outside {X1Y0:1} ok
+A450PB_PLACED ip b225_i/d_cdc column X6 primitives 2817 unplaced 0 sites 231 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/d_rs column X6 primitives 2001 unplaced 0 sites 99 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bcgrant column X7 primitives 1552 unplaced 0 sites 449 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_rs0 column X7 primitives 1904 unplaced 0 sites 182 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_cc0 column X7 primitives 1249 unplaced 0 sites 150 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_cc1 column X7 primitives 1249 unplaced 0 sites 151 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_ccw column X7 primitives 1417 unplaced 0 sites 152 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/bc_rs1 column X7 primitives 1904 unplaced 0 sites 192 in_column 1.000 outside {} ok
+A450PB_PLACED ip b225_i/hbm_sc column X4 primitives 20963 unplaced 0 sites 1602 in_column 0.954 outside {X5Y2:1 X3Y1:3 X5Y1:5 X5Y0:61 X3Y0:4} ok
+A450PB_PLACED ip b225_i/sc_rs column X4 primitives 1923 unplaced 0 sites 112 in_column 1.000 outside {} ok
+B225HBM_PLACED pblocks 8 tiles_inside 23 ip_inside 12 min_in_column 0.784 failures 1
+B225HBM_PLACED_BAD tile 17: primitives 8767 unplaced 0 in_column 0.784 (min 0.80) outside {X5Y3:28 X5Y2:44 X5Y1:29 X5Y0:54}
+B225HBM_FAIL A floorplan after placement: 1 failure(s), 23/24 tiles, 12/12 IP cells inside
+readback MemoryHigh=25769803776
+readback memory.high=25769803776
+sampled_peak_current=19603951616 sampled_peak_swap=956035072 last_memory.peak=19606167552 sys_min_MemAvailable=2949447680 sys_min_SwapFree=49872596992
+12:53:18 start swap_used_MB=16703 unit=b225hbm_1795895594_300834.service
+12:53:18 swap_used_MB=16703 avail_MB=19990
+12:56:18 swap_used_MB=16679 avail_MB=14553
+12:59:18 swap_used_MB=16746 avail_MB=4092
+13:02:18 swap_used_MB=17751 avail_MB=18087
+13:05:18 swap_used_MB=17710 avail_MB=16997
+13:08:18 swap_used_MB=17971 avail_MB=4348
+13:11:18 swap_used_MB=17900 avail_MB=18263
+13:14:18 swap_used_MB=17887 avail_MB=17101
+13:17:18 swap_used_MB=17878 avail_MB=19561
+13:20:18 swap_used_MB=17808 avail_MB=18040
+13:23:18 swap_used_MB=17754 avail_MB=15475
+13:26:18 swap_used_MB=17694 avail_MB=10415
+13:29:18 swap_used_MB=17685 avail_MB=9646
+13:32:18 swap_used_MB=17658 avail_MB=9583
+13:35:18 swap_used_MB=17653 avail_MB=8882
+13:38:18 swap_used_MB=17646 avail_MB=9536
+13:41:18 swap_used_MB=17640 avail_MB=9543
+13:44:18 swap_used_MB=17630 avail_MB=9481
+13:47:18 swap_used_MB=17616 avail_MB=9386

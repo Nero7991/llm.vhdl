@@ -1,0 +1,47 @@
+B225RUN_BUDGET MemAvailable=22089781248 min_avail=17179869184 cap=20G swap_kill=8589934592 nonce=b225hbm_1795714961_3878942 directives=explore cdc_only=none
+B225RUN_CDC none unexpected 0 teeth 0
+B225RUN_CDC_CLEAN
+B225HBM_NONCE b225hbm_1795714961_3878942
+B225HBM_MODE directives explore cdc_only none creq conv
+B225HBM_PART xcvu35p-fsvh2104-2L-e
+B225BD_CJOIN net
+B225BD_CREQ conv bc_cc0/m_axi_arvalid,bc_cc1/m_axi_arvalid,bc_ccw/m_axi_awvalid
+B225BD_DONE
+B225HBM_SYNTH_DONE
+B225HBM_GENERIC NWIDE on (1 occurrence(s), all bound to 1/true)
+B225HBM_GENERIC CLK_SPLIT on (1 occurrence(s), all bound to 1/true)
+B225HBM_GENERIC RECUR_LANES ok (7 occurrence(s), all bound to 16)
+B225HBM_GENERIC NB_ENG ok (3 occurrence(s), all bound to 3)
+B225HBM_GENERIC B_NB_ENG ok (1 occurrence(s), all bound to 3)
+B225HBM_CELLS bd b225_i tcore b225_i/top/inst/a/g_split.u stub b225_i/top/inst/stub bsplit b225_i/card/inst/u/gb_split.u_bsplit clocks core clk_out3_b225_clk_wiz_0_0 aclk clk_out1_b225_clk_wiz_a_0 bclk clk_out2_b225_clk_wiz_a_0
+B225HBM_CDC_RULE done_yexp 8
+B225HBM_CDC_RULE fifo_rp_gray 1
+B225HBM_CDC_RULE fifo_wp_gray 1
+B225HBM_CDC_RULE hbm_sc_node_fifo 704
+B225HBM_CDC_RULE ip_cc_fifo 4
+B225HBM_CDC_RULE job_alpe 8
+B225HBM_CDC_RULE job_bete 8
+B225HBM_CDC_RULE job_cbk 128
+B225HBM_CDC_RULE job_lastv_r 32
+B225HBM_CDC_RULE job_layer 6
+B225HBM_CDC_RULE job_md_r 2
+B225HBM_CDC_RULE job_nb_r 10
+B225HBM_CDC_RULE job_os_r 5
+B225HBM_CDC_RULE job_qexp 24
+B225HBM_CDC_RULE job_rows_r 29
+B225HBM_CDC_RULE job_srst 1
+B225HBM_CDC_RULE job_tadv 1
+B225HBM_CDC_RULE job_tk0 1
+B225HBM_CDC_RULE job_zexp 8
+B225HBM_CDC_RULE nfx_ar_rp_gray 1
+B225HBM_CDC_RULE nfx_ar_wp_gray 1
+B225HBM_CDC_RULE nfx_r_rp_gray 1
+B225HBM_CDC_RULE nfx_r_wp_gray 1
+B225HBM_CDC_RULE static_state_base 158
+B225HBM_CDC_RULE stub_base 459
+B225HBM_CDC_RULE stub_beats 200
+B225HBM_CDC synth flagged_summary 1802 flagged_rows 1802 unlisted 0
+B225HBM_CDC_TEETH 0
+B225HBM_CDC_UNEXPECTED 0
+B225HBM_CDC_ONLY_DONE none
+RC=0

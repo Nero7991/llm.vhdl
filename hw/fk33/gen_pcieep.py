@@ -1314,6 +1314,25 @@ def _refuse_card_levers_mismatch(env=None):
                  % (card_levers or "(unset)", env_levers or "(unset)",
                     env_levers or "(unset)"))
     print("FK33_A_LEVERS %s (card stamp agrees)" % (card_levers or "(unset)"))
+    # plan 2026-11-23-b-lanes-nwide: FK33_B_LEVERS (B at 16 lanes, narrow movers a beat
+    # wide) is the Jungle Cat's only.  Refused on the plain FK33 path whether it arrives
+    # in this environment or in the card wrapper's stamp: no FK33 card changes.
+    card_b = genstamp.value(rows, "env", "FK33_B_LEVERS", default=None)
+    env_b = env.get("FK33_B_LEVERS") or None
+    if "1" in (card_b, env_b) and (env.get(JC_IMPORT_MARKER) or None) != "1":
+        sys.exit("ABORT: FK33_B_LEVERS=1 (card stamp %s, this environment %s) outside "
+                 "hw/jc/card/gen_jc_card.py's own import (%s unset).  B at 16 lanes with "
+                 "wide narrow movers is built for the Jungle Cat card only (JC_B_LEVERS=1); "
+                 "the plain FK33 card must never set it.  Unset it and regenerate:  "
+                 "python3 hw/fk33/gen_fk33_card.py"
+                 % (card_b or "(unset)", env_b or "(unset)", JC_IMPORT_MARKER))
+    if (card_b == "1") != (env_b == "1"):
+        sys.exit("ABORT: hw/fk33/rtl/fk33_card.vhd's GENSTAMP has FK33_B_LEVERS=%s, but "
+                 "this import's environment has FK33_B_LEVERS=%s.  gen_jc_card.py sets both "
+                 "from JC_B_LEVERS; regenerate the card with the same value:  "
+                 "FK33_B_LEVERS=%s python3 hw/fk33/gen_fk33_card.py"
+                 % (card_b or "(unset)", env_b or "(unset)", env_b or "(unset)"))
+    print("FK33_B_LEVERS %s (card stamp agrees)" % (card_b or "(unset)"))
 
 # Listed explicitly, in dependency order, and NOT globbed.  A glob would pull
 # in whichever half-edited file another track has open; sim/ooc_fk33_a.tcl
@@ -1700,10 +1719,15 @@ CARD_SRCS = [
     "attn_softmax.vhd", "imrope_pkg.vhd", "attn_twiddle.vhd",
     "fixed_pkg.vhd", "rmsnorm_rs.vhd", "attn_block.vhd", "attn_kv_axi.vhd",
     "gdn_conv.vhd", "gdn_head_emit.vhd", "gdn_silu.vhd", "gdn_y_emit.vhd",
-    "rmsnorm_bf.vhd", "gdn_emit_chain.vhd", "gdn_exp_capture.vhd",
+    # plan 2026-11-23-b-lanes-nwide Task 8: gdn_emit_chain uses gdn_eng_pkg (ieee only)
+    "rmsnorm_bf.vhd", "gdn_eng_pkg.vhd", "gdn_emit_chain.vhd", "gdn_exp_capture.vhd",
     "gdn_recur_pipe.vhd", "gdn_scalar.vhd", "l2norm_rs.vhd", "gdn_block.vhd",
     "gdn_job_seq.vhd", "gdn_conv_tap_mem.vhd", "gdn_conv_w_mem.vhd",
     "gdn_exp_mem.vhd",
+    # plan 2026-11-23-b-lanes-nwide Task 14: gdn_state_store instantiates mv_tsync and
+    # gdn_bxfer (its CLK_SPLIT arm; Vivado and GHDL still need them with the arm off).
+    # gdn_bxfer instantiates async_fifo, which ENG_SRCS already adds ahead of this list.
+    "mv_tsync.vhd", "gdn_bxfer.vhd",
     "gdn_state_axi.vhd", "gdn_state_mem.vhd", "gdn_state_store.vhd",
     "model_cfg_pkg.vhd", "llama_map_pkg.vhd",
     "region_mem.vhd", "vec_mem.vhd", "rmsnorm_rs_mem.vhd",
@@ -1720,6 +1744,10 @@ CARD_SRCS = [
     "swiglu_mem.vhd",
     "sampler_stream.vhd", "seq_desc_fetch.vhd", "seq_opdec.vhd",
     "seq_region_lock.vhd", "seq_vec_issue.vhd", "seq_vec_res.vhd",
+    # plan 2026-11-23-b-lanes-nwide Task 15: llama_top's `gb_split` (B_CLK_SPLIT) binds
+    # gdn_bsplit, which instantiates act_mem_dp, mv_tsync and the store, and `gnmx`
+    # binds b_nfx (async_fifo, in ENG_SRCS).  Vivado needs them with the arm off.
+    "act_mem_dp.vhd", "b_nfx.vhd", "gdn_bsplit.vhd",
 ]
 
 # VHDL 2008, STATED RATHER THAN INHERITED.  `add_files` alone leaves a .vhd at
@@ -2155,8 +2183,13 @@ def _card_clock_lines():
     return L
 
 
-def _card_reset_lines():
-    """card/rst (active high) and bcgrant/rstn (active low) from core_reset."""
+def _card_reset_lines(grant_rstn=None):
+    """card/rst (active high) and bcgrant/rstn (active low) from core_reset.
+
+    `grant_rstn` = the pin that resets the grant instead of core_reset's
+    peripheral_aresetn: the Jungle Cat's B levers card runs bcgrant on aclk_a
+    (hw/jc/card/gen_jc_card.py, plan 2026-11-23-b-lanes-nwide Task 16).  None is
+    the FK33, byte for byte."""
     L = []
     a = L.append
     a("# RESET POLARITY, read back rather than assumed.  The card takes an ACTIVE")
@@ -2166,7 +2199,8 @@ def _card_reset_lines():
     a("set_property CONFIG.POLARITY ACTIVE_HIGH [get_bd_pins %s/rst]" % CARD_CELL)
     a("set_property CONFIG.POLARITY ACTIVE_LOW  [get_bd_pins %s/rstn]" % GRANT_CELL)
     a("connect_bd_net [get_bd_pins core_reset/peripheral_reset]   [get_bd_pins %s/rst]" % CARD_CELL)
-    a("connect_bd_net [get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins %s/rstn]" % GRANT_CELL)
+    a("connect_bd_net [get_bd_pins %s] [get_bd_pins %s/rstn]"
+      % (grant_rstn or "core_reset/peripheral_aresetn", GRANT_CELL))
     a("")
     return L
 
@@ -2332,21 +2366,29 @@ def _card_hostseam_lines():
     return L
 
 
-def _card_grant_lines():
-    """B's and C's masters onto bcgrant, and the two request ORs."""
+def _card_grant_lines(c_src=None):
+    """B's and C's masters onto bcgrant, and the two request ORs.
+
+    `c_src` = (c0, c1, c) pin prefixes that drive the grant's C pins in place of
+    the card's kv0_, kv1_, kv_ (and C's three request VALIDs with them): the
+    Jungle Cat's B levers card puts C behind three axi_clock_converters, so the
+    grant (on aclk_a) sees their M side, e.g. ("bc_cc0/m_axi_", ...).  None is
+    the FK33, byte for byte."""
     L = []
     a = L.append
+    kv0, kv1, kv = c_src or ("%s/kv0_" % CARD_CELL, "%s/kv1_" % CARD_CELL,
+                             "%s/kv_" % CARD_CELL)
     a("# ---- B and C onto the grant -----------------------------------------------")
     for sig in GRANT_B:
         a("connect_bd_net [get_bd_pins %s/b_%s] [get_bd_pins %s/bst_%s]"
           % (GRANT_CELL, sig, CARD_CELL, sig))
-    for i in (0, 1):
+    for i, src in ((0, kv0), (1, kv1)):
         for sig in GRANT_CRD:
-            a("connect_bd_net [get_bd_pins %s/c%d_%s] [get_bd_pins %s/kv%d_%s]"
-              % (GRANT_CELL, i, sig, CARD_CELL, i, sig))
+            a("connect_bd_net [get_bd_pins %s/c%d_%s] [get_bd_pins %s%s]"
+              % (GRANT_CELL, i, sig, src, sig))
     for sig in GRANT_CWR:
-        a("connect_bd_net [get_bd_pins %s/c_%s] [get_bd_pins %s/kv_%s]"
-          % (GRANT_CELL, sig, CARD_CELL, sig))
+        a("connect_bd_net [get_bd_pins %s/c_%s] [get_bd_pins %s%s]"
+          % (GRANT_CELL, sig, kv, sig))
     a("")
     a("# THE REQUESTS.  Neither B nor C exposes a `want the bus` line, and their")
     a("# `busy` outputs are the WRONG signal: busy means `I have traffic in")
@@ -2362,12 +2404,12 @@ def _card_grant_lines():
     a("connect_bd_net [get_bd_pins b_req_or/Res]   [get_bd_pins %s/b_req]" % GRANT_CELL)
     a("create_bd_cell -type ip -vlnv xilinx.com:ip:util_vector_logic:2.0 c_req_or0")
     a("set_property -dict [list CONFIG.C_SIZE {1} CONFIG.C_OPERATION {or}] [get_bd_cells c_req_or0]")
-    a("connect_bd_net [get_bd_pins %s/kv0_arvalid] [get_bd_pins c_req_or0/Op1]" % CARD_CELL)
-    a("connect_bd_net [get_bd_pins %s/kv1_arvalid] [get_bd_pins c_req_or0/Op2]" % CARD_CELL)
+    a("connect_bd_net [get_bd_pins %sarvalid] [get_bd_pins c_req_or0/Op1]" % kv0)
+    a("connect_bd_net [get_bd_pins %sarvalid] [get_bd_pins c_req_or0/Op2]" % kv1)
     a("create_bd_cell -type ip -vlnv xilinx.com:ip:util_vector_logic:2.0 c_req_or1")
     a("set_property -dict [list CONFIG.C_SIZE {1} CONFIG.C_OPERATION {or}] [get_bd_cells c_req_or1]")
     a("connect_bd_net [get_bd_pins c_req_or0/Res]  [get_bd_pins c_req_or1/Op1]")
-    a("connect_bd_net [get_bd_pins %s/kv_awvalid]  [get_bd_pins c_req_or1/Op2]" % CARD_CELL)
+    a("connect_bd_net [get_bd_pins %sawvalid]  [get_bd_pins c_req_or1/Op2]" % kv)
     a("connect_bd_net [get_bd_pins c_req_or1/Res]  [get_bd_pins %s/c_req]" % GRANT_CELL)
     a("")
     return L
@@ -5057,6 +5099,80 @@ def i1_teeth():
          "_GEN_PCIEEP_JC_IMPORT=1 is set")
 
 
+def b_levers_teeth():
+    """plan 2026-11-23-b-lanes-nwide: FK33_B_LEVERS=1 is refused on the plain FK33 path
+    in two cases -- in this import's environment over an unset card stamp, and with a card
+    wrapper stamped 1 and the environment agreeing but no JC import marker (the refusal
+    must name the missing "own import", so the mismatch check alone cannot pass it) -- and passes
+    with the JC import marker set and the two agreeing (gen_jc_card.py's own import).
+    The stamped wrapper is built in a throwaway copy, as i1_teeth builds its own."""
+    import shutil
+    import subprocess
+    import tempfile
+    me = os.path.abspath(__file__)
+    base = {"FK33_CARD": "1", "FK33_CB_STYLE": "distributed", "FK33_ENG_CORE_MHZ": "75"}
+
+    def _clean():
+        e = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
+        for k in ("FK33_A_LEVERS", "FK33_B_LEVERS", JC_IMPORT_MARKER):
+            e.pop(k, None)
+        return e
+
+    tmp = tempfile.mkdtemp(prefix="bleversteeth_")
+    r = subprocess.run([sys.executable, me, "--emit-to", tmp],
+                       env=dict(_clean(), FK33_B_LEVERS="1", **base),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode == 0 or "own import" not in out:
+        sys.exit("SELFTEST FAIL: FK33_B_LEVERS=1 in a plain import's environment was not "
+                 "refused (rc=%d):\n%s" % (r.returncode, out[-800:]))
+    print("BLEVERSTEETH refused FK33_B_LEVERS=1 in a plain import's environment")
+
+    root = tempfile.mkdtemp(prefix="bleversteeth_tree_")
+    for rel in ("tools", "rtl"):
+        shutil.copytree(os.path.join(REPO, rel), os.path.join(root, rel))
+    os.makedirs(os.path.join(root, "sim"))
+    shutil.copy(os.path.join(REPO, "sim", "check_bd_ports.py"),
+                os.path.join(root, "sim", "check_bd_ports.py"))
+    shutil.copytree(os.path.join(REPO, "hw", "fk33"), os.path.join(root, "hw", "fk33"),
+                    ignore=shutil.ignore_patterns("results", "__pycache__"))
+    r = subprocess.run([sys.executable, os.path.join(root, "hw", "fk33", "gen_fk33_card.py")],
+                       cwd=root, env=dict(_clean(), FK33_B_LEVERS="1"),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode != 0:
+        sys.exit("SELFTEST FAIL: b_levers_teeth's scratch gen_fk33_card.py run failed "
+                 "(rc=%d):\n%s" % (r.returncode, r.stdout.decode("utf-8", "replace")[-1200:]))
+    card = os.path.join(root, "hw", "fk33", "rtl", "fk33_card.vhd")
+    if genstamp.value(genstamp.read_inputs(card), "env", "FK33_B_LEVERS", default=None) != "1":
+        sys.exit("SELFTEST FAIL: the scratch card's GENSTAMP does not show FK33_B_LEVERS=1")
+    ctext = open(card).read()
+    if not re.search(r"B_RECUR_LANES\s+=> 16", ctext) or not re.search(r"B_NWIDE\s+=> true", ctext):
+        sys.exit("SELFTEST FAIL: the scratch card stamped FK33_B_LEVERS=1 does not bind "
+                 "B_RECUR_LANES => 16 and B_NWIDE => true")
+    gp = os.path.join(root, "hw", "fk33", "gen_pcieep.py")
+    out_dir = os.path.join(root, "outtmp")
+    os.makedirs(out_dir)
+    # the review-I1 shape: stamp and environment AGREE on FK33_B_LEVERS=1, and only the
+    # missing JC import marker says this is the plain FK33 path
+    r = subprocess.run([sys.executable, gp, "--emit-to", out_dir], cwd=root,
+                       env=dict(_clean(), FK33_B_LEVERS="1", **base),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode == 0 or "own import" not in out:
+        sys.exit("SELFTEST FAIL: a card stamped FK33_B_LEVERS=1 with the plain import's "
+                 "environment agreeing (no JC marker) was not refused (rc=%d):\n%s"
+                 % (r.returncode, out[-800:]))
+    print("BLEVERSTEETH refused FK33_B_LEVERS=1 agreeing on the plain (non-JC) path")
+    r = subprocess.run([sys.executable, gp, "--emit-to", out_dir], cwd=root,
+                       env=dict(_clean(), FK33_B_LEVERS="1", **{JC_IMPORT_MARKER: "1"}, **base),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0 or "FK33_B_LEVERS 1 (card stamp agrees)" not in out:
+        sys.exit("SELFTEST FAIL: the JC import (marker set, stamp and environment agreeing "
+                 "on FK33_B_LEVERS=1) was refused (rc=%d):\n%s" % (r.returncode, out[-800:]))
+    print("BLEVERSTEETH control: the JC import with FK33_B_LEVERS=1 agreeing passes")
+
+
 def genstamp_teeth():
     """Two properties, each with its mutant built from the THING.
 
@@ -5377,6 +5493,7 @@ def selftest():
     model_teeth()
     levers_teeth()
     i1_teeth()
+    b_levers_teeth()
 
     print("SELFTEST PASS")
 

@@ -23,8 +23,9 @@ WHAT IS IN THE BD
         SAXI_30, SAXI_31         bcgrant m0, m1 (gen_pcieep.CARD_SAXI): the B/C grant's
                                  POOL.  Neither port is "B's" or "C's": bc_port_grant
                                  gives both to whichever of B and C holds the grant
-                                 (B read+write on m0; C read 0 + C write on m0 and C
-                                 read 1 on m1).
+                                 (rtl/bc_port_grant.vhd's mux: B read on m0 and B
+                                 write on m1; C read 0 and C write on m0, C read 1
+                                 on m1).
     eng, fk33_seam_0, card, bcgrant   the FK33 card cells, wired by gen_pcieep.py's own
                                  emission functions (imported, not copied)
     ctl (jc_ctl_core)            the USER3 control core: AXI-Lite master -> axil2eng
@@ -140,7 +141,11 @@ def stamp_inputs(env=None):
     link_refclk(env)
     a_split(env)
     a_levers(env)
+    b_levers(env)
+    b_nb_eng(env)
     return [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
+            ("env", B_LEVERS_ENV, env.get(B_LEVERS_ENV) or None),
+            ("env", B_NB_ENG_ENV, env.get(B_NB_ENG_ENV) or None),
             ("env", CLK_CORE_ENV, env.get(CLK_CORE_ENV) or None),
             ("env", LINK_RATE_ENV, env.get(LINK_RATE_ENV) or None),
             ("env", LINK_REFCLK_ENV, env.get(LINK_REFCLK_ENV) or None),
@@ -161,6 +166,8 @@ def stamp_block(comment, env=None):
 # /mnt/storage/fk33_builds/wt27/hw/fk33/rtl/fk33_card.vhd).  None = unset.
 JC_CARD_ENV = {
     "FK33_A_LEVERS": None,            # "1" under JC_A_LEVERS=1: see jc_card_env()
+    "FK33_B_LEVERS": None,            # "1" under JC_B_LEVERS=1: see jc_card_env()
+    "FK33_B_NB_ENG": None,            # JC_B_NB_ENG (default 1) under JC_B_LEVERS=1
     "FK33_A_ROWS_IF": None,
     "FK33_C_KV_BLOCK": "16",
     "FK33_C_MAXPOS": "16384",
@@ -395,12 +402,119 @@ def a_levers(env=None):
     return lv
 
 
+B_LEVERS_ENV = "JC_B_LEVERS"
+
+
+def b_levers(env=None):
+    """JC_B_LEVERS=1 (plan 2026-11-23-b-lanes-nwide): subsystem B at 16 recurrence lanes
+    with gdn_state_store's narrow movers a beat wide (FK33_B_LEVERS=1 for
+    gen_fk33_card.py: B_RECUR_LANES=16, B_NWIDE=true on the card top).  Needs
+    JC_A_TILED=1, as JC_A_LEVERS does: it is built only on the tiled card."""
+    env = os.environ if env is None else env
+    lv = _flag(env, B_LEVERS_ENV)
+    if lv and not a_tiled(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the B levers are built on the tiled card only"
+                 % (B_LEVERS_ENV, A_TILED_ENV))
+    # Task 16 (R31): the split B (B_CLK_SPLIT, rtl/gdn_bsplit.vhd) runs its movers and the
+    # bst_* master on aclk_a and its block on bclk, both from clk_wiz_a.
+    if lv and not a_split(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the split B runs on aclk_a and bclk, which "
+                 "exist on the split card only" % (B_LEVERS_ENV, A_SPLIT_ENV))
+    return lv
+
+
+# lever H's head engine count on the card (plan 2026-11-23-b-lanes-nwide R31, P4).  The 27B
+# shape admits 1 or 3 (VAL_HEADS 48, KEY_HEADS 16, R19), but spec rev 4 section 2.8
+# (2026-11-30) retires NB_ENG 3 for this card: the levers card is NB_ENG 1, B in SLR0, at
+# aclk_a 400 / bclk 200.  So the default under JC_B_LEVERS=1 is 1 and an explicit 3 is
+# refused by name (Task 21).  Passed to gen_fk33_card.py as FK33_B_NB_ENG.  Set without
+# JC_B_LEVERS=1 it is refused: it would bind nothing.
+B_NB_ENG_ENV = "JC_B_NB_ENG"
+B_NB_ENG_DEFAULT = "1"
+
+
+def b_nb_eng(env=None):
+    """JC_B_NB_ENG's value under JC_B_LEVERS=1 (always "1"), None with the levers off."""
+    env = os.environ if env is None else env
+    v = env.get(B_NB_ENG_ENV) or None
+    if not b_levers(env):
+        if v is not None:
+            sys.exit("ABORT: %s=%s needs %s=1" % (B_NB_ENG_ENV, v, B_LEVERS_ENV))
+        return None
+    v = v or B_NB_ENG_DEFAULT
+    if v == "3":
+        sys.exit("ABORT: %s=3 is retired on the levers card (spec 2026-11-23 rev 4 section "
+                 "2.8): NB_ENG 1 only" % B_NB_ENG_ENV)
+    if v != "1":
+        sys.exit("ABORT: %s=%r; the levers card takes 1 only (3 is retired, spec rev 4 "
+                 "section 2.8)" % (B_NB_ENG_ENV, v))
+    return v
+
+
+# bclk (plan 2026-11-23-b-lanes-nwide Task 16): the split B's block clock, clk_wiz_a's
+# second output at half aclk_a (rtl/gdn_bsplit.vhd's header: bclk = aclk / 2, both
+# faster than clk_core).  clk_wiz_a's lock is already in lock_and, so bclk's domain
+# leaves reset with aclk_a's.
+BCLK = "clk_wiz_a/clk_out2"
+BCLK_MHZ = 225
+
+# aclk_a / bclk ON THE LEVERS CARD (spec 2026-11-23-b-lanes-nwide rev 4, section 2.8,
+# 2026-11-30): with JC_B_LEVERS=1 the split B shares SLR0 with A, and the B gate routed
+# aclk_a -0.244 / bclk -0.217 at 450/225 even at NB_ENG 1 (docs/debugging/
+# 2026-11-29_b225-timing.md), so the levers card runs 400/200, same MMCM, same 2:1.
+# JC_B_LEVERS unset keeps ACLK_A_MHZ / BCLK_MHZ (450/225), byte for byte.  The MMCM
+# (clk_wiz_a, 200 MHz in, MMCME4 VCO 800..1600 MHz) makes both from one VCO: 400/200 from
+# 1200 MHz (M 6, /3, /6), 450/225 from 1125 MHz (M 5.625, /2.5, /5) (MEASURED, clk_wiz 6.0
+# in Vivado 2023.2 on this part, b225_3_2026-11-29/mmcm_probe); the build reads the achieved
+# frequencies back.  No new stamp input: the clocks are a function of JC_B_LEVERS, which
+# is already stamped.
+ACLK_A_MHZ_LEVERS = 400
+BCLK_MHZ_LEVERS = 200
+
+
+def aclk_a_mhz(env=None):
+    """aclk_a in MHz: 400 under JC_B_LEVERS=1, else ACLK_A_MHZ (450)."""
+    return ACLK_A_MHZ_LEVERS if b_levers(env) else ACLK_A_MHZ
+
+
+def mmcm_readback_lines(cell, fin, f1, f2, proc, tag):
+    """Tcl that reads back the MMCM settings clk_wiz chose for <cell> and refuses unless
+    the ACHIEVED clkout1/clkout2 equal the requested f1/f2 (to 0.001 MHz) with the VCO in
+    the MMCME4 range 800..1600 MHz.  Prints <tag> <cell> vco .. clkout1 .. clkout2 ..."""
+    return [
+        "# the MMCM's achieved frequencies, read back (spec rev 4 section 2.8)",
+        "proc %s {cell fin f1 f2} {" % proc,
+        "  set c [get_bd_cells $cell]",
+        "  set d [get_property CONFIG.MMCM_DIVCLK_DIVIDE $c]",
+        "  set m [get_property CONFIG.MMCM_CLKFBOUT_MULT_F $c]",
+        "  set o0 [get_property CONFIG.MMCM_CLKOUT0_DIVIDE_F $c]",
+        "  set o1 [get_property CONFIG.MMCM_CLKOUT1_DIVIDE $c]",
+        "  set vco [expr {$fin * $m / $d}]",
+        "  set a1 [expr {$vco / $o0}]",
+        "  set a2 [expr {$vco / $o1}]",
+        "  puts \"%s $cell vco [format %%.3f $vco] divclk $d mult $m clkout1 [format %%.3f $a1] (/$o0) clkout2 [format %%.3f $a2] (/$o1) want $f1 $f2\"" % tag,
+        "  if {$vco < 800.0 || $vco > 1600.0 || abs($a1 - $f1) > 0.001 || abs($a2 - $f2) > 0.001} {",
+        "    error \"%s FAIL $cell achieved $a1/$a2 MHz (VCO $vco), requested $f1/$f2\"" % tag,
+        "  }",
+        "}",
+        "%s %s %.3f %.3f %.3f" % (proc, cell, fin, f1, f2),
+    ]
+
+
+def bclk_mhz(env=None):
+    """bclk in MHz (exists only under JC_B_LEVERS=1): 200."""
+    return BCLK_MHZ_LEVERS if b_levers(env) else BCLK_MHZ
+
+
 def jc_card_env(env=None):
     """gen_fk33_card.py's environment for this card: JC_CARD_ENV, with FK33_A_LEVERS=1
-    when JC_A_LEVERS=1."""
+    when JC_A_LEVERS=1 and FK33_B_LEVERS=1 when JC_B_LEVERS=1."""
     want = dict(JC_CARD_ENV)
     if a_levers(env):
         want["FK33_A_LEVERS"] = "1"
+    if b_levers(env):
+        want["FK33_B_LEVERS"] = "1"
+        want["FK33_B_NB_ENG"] = b_nb_eng(env)
     return want
 
 
@@ -659,14 +773,39 @@ def clock_lines(mhz, env=None):
             "# clk_core and %d MHz together (their lcm is above the VCO range)." % ACLK_A_MHZ,
             "create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_wiz_a",
             "set_property -dict [list CONFIG.PRIM_IN_FREQ.VALUE_SRC USER] [get_bd_cells clk_wiz_a]",
+        ]
+        if b_levers(env):
+            L += ["# bclk (JC_B_LEVERS=1): the split B's block clock on clk_wiz_a's clk_out2,",
+                  "# half aclk_a (%s)." % BCLK]
+        L += [
             "set_property -dict [list CONFIG.PRIM_SOURCE {Global_buffer} CONFIG.PRIM_IN_FREQ {200.000} \\",
             "  CONFIG.USE_RESET {false} \\",
-            "  CONFIG.CLKOUT1_USED {true} CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {%.3f}] [get_bd_cells clk_wiz_a]"
-            % ACLK_A_MHZ,
-            "foreach {k v} {PRIM_SOURCE Global_buffer USE_RESET false CLKOUT1_REQUESTED_OUT_FREQ %.3f} {"
-            % ACLK_A_MHZ,
+        ]
+        if b_levers(env):
+            L += [
+                "  CONFIG.CLKOUT1_USED {true} CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {%.3f} \\"
+                % aclk_a_mhz(env),
+                "  CONFIG.CLKOUT2_USED {true} CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {%.3f}] [get_bd_cells clk_wiz_a]"
+                % bclk_mhz(env),
+                "foreach {k v} {PRIM_SOURCE Global_buffer USE_RESET false CLKOUT1_REQUESTED_OUT_FREQ %.3f"
+                % aclk_a_mhz(env),
+                "               CLKOUT2_USED true CLKOUT2_REQUESTED_OUT_FREQ %.3f} {" % bclk_mhz(env),
+            ]
+        else:
+            L += [
+                "  CONFIG.CLKOUT1_USED {true} CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {%.3f}] [get_bd_cells clk_wiz_a]"
+                % aclk_a_mhz(env),
+                "foreach {k v} {PRIM_SOURCE Global_buffer USE_RESET false CLKOUT1_REQUESTED_OUT_FREQ %.3f} {"
+                % aclk_a_mhz(env),
+            ]
+        L += [
             "  jcc_want clk_wiz_a $k $v",
             "}",
+        ]
+        if b_levers(env):
+            L += mmcm_readback_lines("clk_wiz_a", 200.0, aclk_a_mhz(env), bclk_mhz(env),
+                                     "jcc_mmcm", "JCCARD_MMCM")
+        L += [
             _c(REF_CLK, "clk_wiz_a/clk_in1"),
             "",
             "# THE RESET TREE (a450 Task 9 fix).  Every HBM AXI port is reset by aclk_reset,",
@@ -699,7 +838,7 @@ def clock_lines(mhz, env=None):
 
 def hbm_lines(mhz, env=None):
     split = a_split(env)
-    amhz = ACLK_A_MHZ if split else mhz
+    amhz = aclk_a_mhz(env) if split else mhz
     aclk, arstn = (ACLK_A, ACLK_A_RSTN) if split else (CORE_CLK, CORE_RSTN)
     L = [
         "",
@@ -995,9 +1134,24 @@ def d_split_hbm_lines(P, hl):
     return hl[:i] + chain + hl[i + 1:]
 
 
-def pool_split_lines(P):
+def pool_split_lines(P, env=None):
     """bcgrant/m0, m1 -> axi_clock_converter -> hbm/SAXI_30, SAXI_31 on aclk_a: the FK33
-    shape of gen_pcieep._card_pool_lines(one_clock=None), with the Jungle Cat's clocks."""
+    shape of gen_pcieep._card_pool_lines(one_clock=None), with the Jungle Cat's clocks.
+    Under JC_B_LEVERS=1 the grant itself is on aclk_a, so m0, m1 go straight into the
+    register slices, with no bc_cdc* (plan 2026-11-23-b-lanes-nwide Task 16)."""
+    if b_levers(env):
+        L = ["# ---- the grant's pool onto SAXI_30/31, no converter (JC_B_LEVERS: the grant",
+             "# is on aclk_a, the HBM ports' own clock) ------------------------------------"]
+        for i, port in enumerate(P.CARD_SAXI):
+            L += [
+                "set _gp [get_property CONFIG.PROTOCOL [get_bd_intf_pins %s/m%d]]" % (P.GRANT_CELL, i),
+                "if {$_gp ne \"AXI3\"} { error \"JCCARD_BD FAIL: %s/m%d PROTOCOL is $_gp, not AXI3\" }"
+                % (P.GRANT_CELL, i),
+                "set_property CONFIG.USER_SAXI_%02d {true} [get_bd_cells hbm]" % port,
+                _c(ACLK_A, "hbm/AXI_%02d_ACLK" % port),
+                _c(ACLK_A_RSTN, "hbm/AXI_%02d_ARESET_N" % port),
+            ] + rs_lines("bc_rs%d" % i, "%s/m%d" % (P.GRANT_CELL, i), port)
+        return L
     L = ["# ---- the grant's pool onto SAXI_30/31 through converters (JC_A_CLK_SPLIT) -----"]
     for i, port in enumerate(P.CARD_SAXI):
         cc = "bc_cdc%d" % i
@@ -1021,24 +1175,94 @@ def pool_split_lines(P):
     return L
 
 
+# C behind three clock converters (JC_B_LEVERS=1, plan 2026-11-23-b-lanes-nwide Task 16):
+# (converter, the card's C interface).  S side on clk_core with the card, M side on aclk_a
+# with the grant.  PROTOCOL AXI4, not AXI3: the card's kv0, kv1, kv are inferred AXI4
+# (8-bit lengths), and an AXI3 S_AXI cannot be joined to them by interface (MEASURED
+# BD 41-1285, hw/jc/card/results/cprobe_2026-11-26/cprobe.txt); the grant's C pins are
+# 8-bit lengths too, and the grant keeps the low 4 (its m0/m1 stay AXI3 into the HBM).
+# The M side joins the grant pin by pin (the probe's `net` join), as C's pins joined it
+# before: the grant's c0/c1 are not inferred interfaces, and joining by interface would
+# add three slave segments to the card's C address spaces (the probe's intf variants).
+C_CC = (("bc_cc0", "kv0"), ("bc_cc1", "kv1"), ("bc_ccw", "kv"))
+C_CC_PROTOCOL = "AXI4"
+C_CC_RW = {"bc_cc0": "READ_ONLY", "bc_cc1": "READ_ONLY", "bc_ccw": "WRITE_ONLY"}
+
+
+def c_cc_lines(P):
+    L = ["# ---- C behind three clock converters (JC_B_LEVERS): card (clk_core) -> bc_cc* ->",
+         "# bcgrant (aclk_a).  The converters ARE the crossing (R28): c_req below is the OR of",
+         "# their M-side VALIDs, on the grant's clock."]
+    for cc, intf in C_CC:
+        L += [
+            "set _cp [get_property CONFIG.PROTOCOL [get_bd_intf_pins %s/%s]]" % (P.CARD_CELL, intf),
+            "if {$_cp ne \"%s\"} { error \"JCCARD_BD FAIL: %s/%s PROTOCOL is $_cp, not %s\" }"
+            % (C_CC_PROTOCOL, P.CARD_CELL, intf, C_CC_PROTOCOL),
+            "create_bd_cell -type ip -vlnv xilinx.com:ip:axi_clock_converter:2.1 %s" % cc,
+            "set_property -dict [list CONFIG.PROTOCOL {%s}] [get_bd_cells %s]" % (C_CC_PROTOCOL, cc),
+            "jcc_want %s PROTOCOL %s" % (cc, C_CC_PROTOCOL),
+            _c(CORE_CLK, "%s/s_axi_aclk" % cc),
+            _c(CORE_RSTN, "%s/s_axi_aresetn" % cc),
+            _c(ACLK_A, "%s/m_axi_aclk" % cc),
+            _c(ACLK_A_RSTN, "%s/m_axi_aresetn" % cc),
+            "connect_bd_intf_net [get_bd_intf_pins %s/%s] [get_bd_intf_pins %s/S_AXI]"
+            % (P.CARD_CELL, intf, cc),
+        ]
+    L.append("")
+    return L
+
+
+def c_cc_check_lines(env=None):
+    """After validation: the converters' propagated widths and modes, read back.  The M
+    side joins the grant by net, so a 32-bit address here would truncate silently."""
+    if not b_levers(env):
+        return []
+    L = ["# C's converters after validation (JC_B_LEVERS): 33-bit addresses, 256-bit data."]
+    for cc, _ in C_CC:
+        L.append("foreach {k v} {ADDR_WIDTH 33 DATA_WIDTH 256 READ_WRITE_MODE %s} { jcc_want %s $k $v }"
+                 % (C_CC_RW[cc], cc))
+    return L
+
+
 def card_lines(P, env=None):
     one = (CORE_CLK, CORE_RSTN)
+    bl = b_levers(env)
     L = P._card_cells_lines()
     L += card_27b_lines(P)
-    L += [
-        "# CLOCKS.  Both cells sit wholly in the core domain, %s, which on this" % CORE_CLK,
-        "# board also clocks every HBM AXI port, so the grant's masters reach the HBM",
-        "# directly (the pool section below) with no clock converter.",
-        _c(CORE_CLK, "%s/clk" % P.CARD_CELL),
-        _c(CORE_CLK, "%s/clk" % P.GRANT_CELL),
-        "",
-    ]
-    L += P._card_reset_lines()
+    if bl:
+        L += [
+            "# CLOCKS (JC_B_LEVERS=1).  The card on clk_core (%s); the split B inside it" % CORE_CLK,
+            "# on b_aclk (aclk_a, %s: its movers and the bst_* master) and b_bclk (bclk," % ACLK_A,
+            "# %s: its block).  The grant on aclk_a, the clock of bst_* and of its HBM" % BCLK,
+            "# ports; C reaches it through bc_cc0, bc_cc1, bc_ccw.  bst_* joins the grant pin",
+            "# by pin, so the card's inferred ASSOCIATED_BUSIF (bst on clk, read-only in the",
+            "# BD, BD 41-737) checks nothing and is left as inferred.",
+            _c(CORE_CLK, "%s/clk" % P.CARD_CELL),
+            _c(ACLK_A, "%s/clk" % P.GRANT_CELL),
+            _c(ACLK_A, "%s/b_aclk" % P.CARD_CELL),
+            _c(BCLK, "%s/b_bclk" % P.CARD_CELL),
+            "",
+        ]
+        L += P._card_reset_lines(grant_rstn=ACLK_A_RSTN)
+    else:
+        L += [
+            "# CLOCKS.  Both cells sit wholly in the core domain, %s, which on this" % CORE_CLK,
+            "# board also clocks every HBM AXI port, so the grant's masters reach the HBM",
+            "# directly (the pool section below) with no clock converter.",
+            _c(CORE_CLK, "%s/clk" % P.CARD_CELL),
+            _c(CORE_CLK, "%s/clk" % P.GRANT_CELL),
+            "",
+        ]
+        L += P._card_reset_lines()
     L += P._card_aseam_lines()
     L += P._card_engctl_lines(one_clock=one)
     L += P._card_hostseam_lines()
-    L += P._card_grant_lines()
-    L += pool_split_lines(P) if a_split(env) else P._card_pool_lines(one_clock=one)
+    if bl:
+        L += c_cc_lines(P)
+        L += P._card_grant_lines(c_src=tuple("%s/m_axi_" % cc for cc, _ in C_CC))
+    else:
+        L += P._card_grant_lines()
+    L += pool_split_lines(P, env) if a_split(env) else P._card_pool_lines(one_clock=one)
     L += P._card_grant_addr_lines()
     L += P._card_a_addr_lines()
     L += ["# ---- end subsystems B, C, D -----------------------------------------------", ""]
@@ -1170,6 +1394,7 @@ def reset_polarity_lines(env=None):
 def check_lines(P, env=None):
     L = [P.UNCONNECTED_PIN_CHECK.rstrip("\n")]
     L += reset_polarity_lines(env)
+    L += c_cc_check_lines(env)
     L += [
         "set _nmr [llength [get_bd_cells -hierarchical -quiet -filter {VLNV =~ \"*:module_ref:*\"}]]",
         "if {$_nmr != %d} {" % N_MODULE_REFS,
@@ -1321,6 +1546,64 @@ def render_top(env=None):
 
 
 # ---- running ----------------------------------------------------------------------------
+def check_b_split_topology(P, tcl, env=None):
+    """STRAY-NEXTJOB's extension to the split B (JC_B_LEVERS=1; plan 2026-11-23-b-lanes-nwide
+    R29, Task 16), on the emitted text, beside gen_pcieep.check_reset_topology.  The grant
+    and C's converters now sit on aclk_a, so the rule the engine's reset obeys is stated
+    for them: hbm/AXI_30_ARESET_N, AXI_31_ARESET_N and bcgrant/rstn on the engine ports'
+    reset net; every converter's M-side reset on it and its S side on the card's domain;
+    card/rst a proc_sys_reset output whose ext_reset_in is that net and nothing else feeds
+    it; card/b_aclk and card/b_bclk from clk_wiz_a (whose lock is in lock_and).  A no-op
+    with the levers off.  Exits on the first breach; returns the lines it checked."""
+    if not b_levers(env):
+        return []
+    peers = P._bd_net_peers
+    bad = []
+
+    def one(pin):
+        got = peers(tcl, pin)
+        if len(got) != 1:
+            bad.append("%s has %d drivers (%s)" % (pin, len(got), ", ".join(got) or "none"))
+            return None
+        return got[0]
+
+    ref = one("hbm/AXI_%02d_ARESET_N" % P.ENG_PORT_MAP[0])
+    want = [("hbm/AXI_%02d_ARESET_N" % p, ref) for p in P.CARD_SAXI]
+    want.append(("%s/rstn" % P.GRANT_CELL, ref))
+    for cc, _ in C_CC:
+        want.append(("%s/m_axi_aresetn" % cc, ref))
+        want.append(("%s/s_axi_aresetn" % cc, CORE_RSTN))
+    want.append(("%s/b_aclk" % P.CARD_CELL, ACLK_A))
+    want.append(("%s/b_bclk" % P.CARD_CELL, BCLK))
+    for pin, w in want:
+        got = one(pin)
+        if got is not None and w is not None and got != w:
+            bad.append("%s is driven by %s, not %s" % (pin, got, w))
+    rst = one("%s/rst" % P.CARD_CELL)
+    if rst is not None:
+        cell = rst.rsplit("/", 1)[0]
+        if not rst.endswith("/peripheral_reset") or (
+                "create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 %s" % cell) not in tcl:
+            bad.append("%s/rst is driven by %s, not a proc_sys_reset's peripheral_reset"
+                       % (P.CARD_CELL, rst))
+        else:
+            ext = peers(tcl, "%s/ext_reset_in" % cell)
+            if ext != [ref]:
+                bad.append("%s/ext_reset_in is driven by %s, not the HBM ports' reset %s: "
+                           "card/rst is a SIBLING of the grant's and its ports' reset"
+                           % (cell, ", ".join(ext) or "nothing", ref))
+            for aux in ("aux_reset_in", "mb_debug_sys_rst"):
+                if peers(tcl, "%s/%s" % (cell, aux)):
+                    bad.append("%s/%s is driven: card/rst gains a reset the grant's ports lack"
+                               % (cell, aux))
+    if bad:
+        sys.exit("ABORT: the split B's reset and clock topology re-opens STRAY-NEXTJOB "
+                 "(plan 2026-11-23-b-lanes-nwide R29):\n  " + "\n  ".join(bad))
+    print("JCCARD_BSPLIT_RESETGUARD bcgrant/rstn, AXI_30/31_ARESET_N and bc_cc* m-side on %s; "
+          "card/rst descends from it; b_aclk on %s, b_bclk on %s" % (ref, ACLK_A, BCLK))
+    return want
+
+
 def card_is_jc(path=CARD_RTL, env=None):
     """(True, rows) if the card wrapper's GENSTAMP equals jc_card_env(env)."""
     rows = genstamp.read_inputs(path)
@@ -1349,12 +1632,15 @@ def load_pcieep(mhz):
     # (success or failure) so it never leaks into any later subprocess gen_pcieep.py
     # call made with a copy of this environment.
     JC_IMPORT_MARKER = "_GEN_PCIEEP_JC_IMPORT"
-    if a_levers():
-        os.environ["FK33_A_LEVERS"] = "1"
-        os.environ[JC_IMPORT_MARKER] = "1"
-    else:
-        os.environ.pop("FK33_A_LEVERS", None)
-        os.environ.pop(JC_IMPORT_MARKER, None)
+    # plan 2026-11-23-b-lanes-nwide: FK33_B_LEVERS the same way (gen_pcieep refuses it
+    # without the marker, and refuses a card stamp that disagrees with it).
+    os.environ.pop(JC_IMPORT_MARKER, None)
+    for name, on in (("FK33_A_LEVERS", a_levers()), ("FK33_B_LEVERS", b_levers())):
+        if on:
+            os.environ[name] = "1"
+            os.environ[JC_IMPORT_MARKER] = "1"
+        else:
+            os.environ.pop(name, None)
     saved = sys.argv
     sys.argv = [os.path.join(REPO, "hw", "fk33", "gen_pcieep.py")]
     sys.path.insert(0, os.path.join(REPO, "hw", "fk33"))
@@ -1390,6 +1676,7 @@ def generate_in_place(outdir, pkg_outdir):
     tcl = render_tcl(P, mhz)
     # gen_pcieep.py's own refusals, on THIS text.
     P.check_reset_topology(tcl)
+    check_b_split_topology(P, tcl)
     P.check_seam_tieoff(tcl)
     outs = {OUT_TCL: tcl, OUT_XDC: render_xdc(), OUT_TOP: render_top()}
     for name, text in outs.items():

@@ -1,0 +1,16 @@
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 29
+JCCARD_B_CELLS hoisted candidates 30 accepted 30 refused 0
+PROBE_CASE default
+JCCARD_B_LEAVES planned 59 present 59 removed_by_opt 0
+JCCARD_B_PLACED primitives 401193 unplaced 0 sites 36109 in_pblock 36098 share 1.000 region CLOCKREGION_X0Y0:CLOCKREGION_X7Y3 BAD
+JCCARD_CARD_SLR_NONB sites_slr0 14 sites_slr1 239 share_slr0 0.0553
+PROBE_SKIP write_checkpoint
+JCCARD_B_PLACED_DCP /nonexistent/placed_refused.dcp
+PROBE_JCC_FAIL B placement: share 1.000 (min 0.80), unplaced 0, non-B card in SLR0 0.0553 (max 0.01)
+PROBE_CASE gate
+JCCARD_B_LEAVES planned 59 present 59 removed_by_opt 0
+JCCARD_CARD_SLR_NONB_EXCLUDED {b225_i/card/inst/u/bstub} primitives 907 sites_slr0 14 sites_slr1 130
+JCCARD_B_PLACED primitives 401193 unplaced 0 sites 36109 in_pblock 36098 share 1.000 region CLOCKREGION_X0Y0:CLOCKREGION_X7Y3 ok
+JCCARD_CARD_SLR_NONB sites_slr0 0 sites_slr1 109 share_slr0 0.0000
+PROBE_DONE

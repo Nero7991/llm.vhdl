@@ -1,0 +1,74 @@
+{
+ "tb": "tb_bmover_phases",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/mv_tsync.vhd",
+  "rtl/async_fifo.vhd",
+  "rtl/gdn_bxfer.vhd",
+  "rtl/gdn_eng_pkg.vhd",
+  "rtl/gdn_conv_tap_mem.vhd",
+  "rtl/gdn_conv_w_mem.vhd",
+  "rtl/gdn_exp_mem.vhd",
+  "rtl/gdn_job_seq.vhd",
+  "rtl/gdn_state_axi.vhd",
+  "rtl/gdn_state_mem.vhd",
+  "rtl/gdn_state_store.vhd",
+  "sim/tb_bmover_phases.vhd"
+ ],
+ "stop_time": "10sec",
+ "timeout_s": 1800,
+ "pass_re": "\\(report note\\): tb_bmover_phases: PASS, checks=",
+ "generics": [
+  "-gVAL_HEADS=48",
+  "-gKEY_HEADS=16",
+  "-gDIM=128",
+  "-gLAYERS=48",
+  "-gRECUR_LANES=16",
+  "-gMAXOUT=8",
+  "-gRD_LAT=40",
+  "-gB_RUN=60000",
+  "-gNWIDE=true"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "E1",
+   "file": "rtl/gdn_exp_mem.vhd",
+   "why": "NWIDE exponent LOAD: byte k of a beat lands one word on (word misalignment)",
+   "old": "      wd <= signed(ww_data((k+1)*8-1 downto k*8)) when ww_en = '1'",
+   "new": "      wd <= signed(ww_data(((k+1) mod WPB + 1)*8-1 downto ((k+1) mod WPB)*8)) when ww_en = '1'",
+   "expect": "KILLED",
+   "kill_re": "tb_bmover_phases: MISMATCH"
+  },
+  {
+   "tag": "E2",
+   "file": "rtl/gdn_exp_mem.vhd",
+   "why": "NWIDE exponent SAVE: byte k of a beat taken from bank k+1 (word misalignment)",
+   "old": "      wr_data((k+1)*8-1 downto k*8) <= std_logic_vector(rq(k));",
+   "new": "      wr_data((k+1)*8-1 downto k*8) <= std_logic_vector(rq((k+1) mod WPB));",
+   "expect": "KILLED",
+   "kill_re": "tb_bmover_phases: MISMATCH"
+  },
+  {
+   "tag": "T1",
+   "file": "rtl/gdn_conv_tap_mem.vhd",
+   "why": "NWIDE tap LOAD: a beat's word order transposed (lane and sub-group swapped)",
+   "old": "      constant BQ   : natural := JS*CONV_LANES + LANE;",
+   "new": "      constant BQ   : natural := LANE*GS + JS;",
+   "expect": "KILLED",
+   "kill_re": "tb_bmover_phases: MISMATCH"
+  },
+  {
+   "tag": "T2",
+   "file": "rtl/gdn_conv_tap_mem.vhd",
+   "why": "NWIDE tap SAVE: a beat's word order transposed (lane and sub-group swapped)",
+   "old": "          <= rqw((sq_q*CONV_LANES + (q mod CONV_LANES))*GS + q/CONV_LANES);",
+   "new": "          <= rqw((sq_q*CONV_LANES + (q / GS) mod CONV_LANES)*GS + q mod GS);",
+   "expect": "KILLED",
+   "kill_re": "tb_bmover_phases: MISMATCH"
+  }
+ ]
+}

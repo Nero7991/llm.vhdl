@@ -558,6 +558,62 @@ if A_LEVERS_ENV == "1":
                            "--generic", "A_X_KEEP=true",
                            "--generic", "A_X_WIDE=true"]
 
+# THE B LEVERS (plan docs/superpowers/plans/2026-11-23-b-lanes-nwide.md): FK33_B_LEVERS=1
+# builds subsystem B at 16 recurrence lanes (B_RECUR_LANES, the ceiling WPB >= 1 in
+# rtl/gdn_state_axi.vhd allows) with gdn_state_store's narrow movers a beat wide (B_NWIDE).
+# Values are bit-identical (sim/tb_gdn_block_vec_27b*.vhd, sim/tb_bmover_phases_27b*.vhd);
+# only the cycles move.  Unset (the default, and every FK33 card) binds neither, so the
+# card keeps fk33_llama_top's B_RECUR_LANES 4 and the levers patch's B_NWIDE false.  Only
+# the Jungle Cat card sets it (hw/jc/card/gen_jc_card.py JC_B_LEVERS=1); gen_pcieep.py
+# refuses it on the plain FK33 path.
+B_LEVERS_ENV = os.environ.get("FK33_B_LEVERS") or None
+if B_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_B_LEVERS must be unset or 1, got %r" % B_LEVERS_ENV)
+# plan 2026-11-23-b-lanes-nwide Task 16: under FK33_B_LEVERS=1 the card also binds
+# B_CLK_SPLIT => true (lever W: B's block on b_bclk, its movers and the bst_* master on
+# b_aclk, rtl/gdn_bsplit.vhd) and B_NB_ENG => FK33_B_NB_ENG (lever H's head engines,
+# default 1: legal at every shape, so a card that does not ask gets one engine; only
+# hw/jc/card/gen_jc_card.py asks, JC_B_NB_ENG, default 1 since spec rev 4 section 2.8, which
+# retires 3 on the JC levers card).  The generator refuses an
+# engine count the model's heads cannot split (R19: VAL_HEADS mod n = 0 and
+# (VAL_HEADS / n) mod KEY_HEADS = 0; 1 or 3 at 27B, 1 or 2 at 9B), so a bad knob dies
+# here and not at elaboration.  Without the levers the two clock inputs b_aclk and
+# b_bclk are OMITTED from the wrapper (tools/gen_bd_wrapper.py --omit, R34): they are
+# unused with B_CLK_SPLIT false and would reach the block design as unconnected clocks
+# (BD 41-758).  FK33_B_NB_ENG without FK33_B_LEVERS=1 is refused: it would bind nothing.
+B_NB_ENG_ENV = os.environ.get("FK33_B_NB_ENG") or None
+
+
+def b_nb_eng_refusal(n_text, val_heads, key_heads):
+    """None if `n_text` is a legal B_NB_ENG for the shape, else the reason (R19)."""
+    if not re.fullmatch(r"[1-9][0-9]*", n_text or ""):
+        return "is not a positive integer"
+    n = int(n_text)
+    if val_heads % n:
+        return "does not divide VAL_HEADS %d" % val_heads
+    if (val_heads // n) % key_heads:
+        return ("gives %d value heads per engine, not a multiple of KEY_HEADS %d (R19)"
+                % (val_heads // n, key_heads))
+    return None
+
+
+if B_NB_ENG_ENV is not None and B_LEVERS_ENV != "1":
+    sys.exit("FK33_B_NB_ENG=%s needs FK33_B_LEVERS=1: B_NB_ENG is bound only on the "
+             "B levers card" % B_NB_ENG_ENV)
+if B_LEVERS_ENV == "1":
+    _nb = B_NB_ENG_ENV or "1"
+    _why = b_nb_eng_refusal(_nb, MODEL_PKG.field(MODEL_NAME, "lin_val_heads"),
+                            MODEL_PKG.field(MODEL_NAME, "lin_key_heads"))
+    if _why:
+        sys.exit("FK33_B_NB_ENG=%s refused for %s: it %s" % (_nb, MODEL_NAME, _why))
+    _i = ARGS.index("B_CONST_HBM=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "B_RECUR_LANES=16",
+                           "--generic", "B_NWIDE=true",
+                           "--generic", "B_CLK_SPLIT=true",
+                           "--generic", "B_NB_ENG=%s" % _nb]
+else:
+    ARGS += ["--omit", "b_aclk", "--omit", "b_bclk"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -573,7 +629,9 @@ if A_LEVERS_ENV == "1":
 STAMP_INPUTS = ([("env", "FK33_MODEL", MODEL_ENV)]
                 + [("env", "FK33_" + _k, os.environ.get("FK33_" + _k) or None)
                    for _k in TRIMMABLE]
-                + [("env", "FK33_A_LEVERS", A_LEVERS_ENV)])
+                + [("env", "FK33_A_LEVERS", A_LEVERS_ENV),
+                   ("env", "FK33_B_LEVERS", B_LEVERS_ENV),
+                   ("env", "FK33_B_NB_ENG", B_NB_ENG_ENV)])
 
 
 def stamp_cmd(inputs):

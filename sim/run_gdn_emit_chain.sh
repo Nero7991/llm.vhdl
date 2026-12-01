@@ -20,7 +20,7 @@ gcc -O2 -o "$WORK/gec" ref/gdn_emit_chain_vec.c -lm
 ( cd "$WORK" && "$WORK/gec" gdn_emit_chain_vec.txt "$BLOCKS" 24 128 )
 
 for f in util_pkg fixed_luts_pkg fixed_pkg \
-         gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_emit_chain; do
+         gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_eng_pkg gdn_emit_chain; do
   ghdl -a --std=08 -frelaxed --workdir="$WORK" "rtl/$f.vhd"
 done
 ghdl -a --std=08 -frelaxed --workdir="$WORK" sim/tb_gdn_emit_chain.vhd

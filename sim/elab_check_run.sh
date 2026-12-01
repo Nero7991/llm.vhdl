@@ -113,14 +113,24 @@ row_top() {
   case "$1" in
     teeth|c_base|c_tree) echo attn_block;;
     swg_base|swg_w1|swg_w8) echo swiglu_mem;;
+    y_ha) echo gdn_y_emit;;
+    c_rl3) echo gdn_emit_chain;;
+    s_nw27) echo gdn_state_store;;
+    s_h27) echo gdn_state_store;;
+    s_x27|s_xr27) echo gdn_state_store;;
+    x_rl) echo gdn_bxfer;;
+    g_h27) echo gdn_block;;
+    b_x27) echo gdn_bsplit_x27;;
     a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled) echo matvec_int4_desc_axi;;
-    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio) echo fk33_llama_top;;
+    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0) echo fk33_llama_top;;
     *) return 1;;
   esac
 }
 row_extra() {
   # ONLY the teeth row reads the mutant directory.
-  case "$1" in teeth) echo "$ROOT/mutant";; *) echo "";; esac
+  # b_x27 reads the wrapper that binds gdn_bsplit's record generic SHAPE to the 27B shape
+  # (sim/elab_x27/gdn_bsplit_x27.vhd; the tree must carry sim/elab_x27/).
+  case "$1" in teeth) echo "$ROOT/mutant";; b_x27) echo "$ROOT/sim/elab_x27";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
@@ -145,6 +155,33 @@ row_gen() {
     d_adw)    echo "$DCARD A_DRAIN_WIDE=true";;
     # plan 2026-11-17-a-job-overhead: all three of unit A's levers, as JC_A_LEVERS=1
     d_aio)    echo "$DCARD A_DRAIN_WIDE=true A_X_KEEP=true A_X_WIDE=true";;
+    # plan 2026-11-23-b-lanes-nwide: JC_B_LEVERS's two generics (d_blv), the levers
+    # patch's B_NWIDE false (d_bnw0), 32 lanes past gdn_state_axi's WPB >= 1 ceiling
+    # (d_bl32, must FAIL: the teeth of the 16-lane maximum), and the store alone at the
+    # 27B card's shape with 16 lanes and NWIDE (s_nw27)
+    d_blv)    echo "$DCARD B_RECUR_LANES=16 B_NWIDE=true";;
+    d_bnw0)   echo "$DCARD B_NWIDE=false";;
+    d_bl32)   echo "$DCARD B_RECUR_LANES=32 B_NWIDE=true";;
+    y_ha)     echo "HEADS=48 DIM=128 HEAD_ADDR=true";;
+    # Task 10/17 ruling: check_elab_rows flags RESULT_LATCH (Task 8b, 30f6979a) as an
+    # arm no synthesiser has been given. This is the elaboration row that accounts for
+    # it (spec 3.7: a row, not an exemption), at the NB_ENG > 1 geometry the latch exists
+    # for, with the control value (false) that the teeth row (Task 8b) needed.
+    c_rl3)    echo "NB_ENG=3 RESULT_LATCH=false";;
+    d_bh2)    echo "$DCARD B_RECUR_LANES=16 B_NWIDE=true B_NB_ENG=2";;
+    d_bh4)    echo "$DCARD B_RECUR_LANES=16 B_NWIDE=true B_NB_ENG=4";;
+    # plan 2026-11-23-b-lanes-nwide Task 15: B on three clocks (B_CLK_SPLIT, gdn_bsplit) on
+    # the card top; d_bsxnw0 must FAIL (bad_bsplit_needs_wide_movers); b_x27 is gdn_bsplit
+    # at the 27B shape with 3 engines, through its wrapper (the shape is a record generic).
+    d_bsx)    echo "$DCARD B_RECUR_LANES=16 B_NWIDE=true B_NB_ENG=2 B_CLK_SPLIT=true";;
+    d_bsxnw0) echo "$DCARD B_RECUR_LANES=16 B_NWIDE=false B_NB_ENG=2 B_CLK_SPLIT=true";;
+    b_x27)    echo "";;
+    g_h27)    echo "KEY_HEADS=16 VAL_HEADS=48 DIM=128 KCONV=4 LAYERS=48 CONV_LANES=4 RECUR_LANES=16 RECUR_SLOTS=16 L2_LANES=4 SILU_LANES=8 RMS_LANES=4 STRICT_PRODUCER=true NB_ENG=3";;
+    s_h27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3";;
+    s_x27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3 CLK_SPLIT=true";;
+    s_xr27)   echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3 CLK_SPLIT=true XFER_REPORT=true";;
+    x_rl)     echo "AXI_DW=256 DEPTH=16 REPORT_LVL=true";;
+    s_nw27)   echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true";;
     d_swgw1)  echo "$DCARD SWG_WIDE=true SWG_LANES=1";;
     d_swgw8)  echo "$DCARD SWG_WIDE=true SWG_LANES=8";;
     d_normanchor) echo "$DCARD NORM_ANCHOR=true";;
@@ -155,10 +192,10 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0) echo fail;; *) echo pass;; esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled d_aio}"
+ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27}"
 
 vivado_present() {
   local p e

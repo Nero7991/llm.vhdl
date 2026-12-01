@@ -26,7 +26,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 for f in util_pkg fixed_luts_pkg fixed_pkg \
-         gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_emit_chain \
+         gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_eng_pkg gdn_emit_chain \
          gdn_conv gdn_exp_capture gdn_scalar l2norm_rs gdn_recur_pipe \
          gdn_block; do
   ghdl -a --std=08 -frelaxed --workdir="$WORK" "rtl/$f.vhd"

@@ -8,6 +8,7 @@ must not depend on what else happens to be running on the box).
 
     python3 -m pytest hw/jc/card/test_run_card.py -q
 """
+import hashlib
 import os
 import re
 import subprocess
@@ -16,8 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 RUN_CARD = os.path.join(HERE, "run_card.sh")
 BUILD_CARD = os.path.join(HERE, "build_card.tcl")
-PATCH = os.path.join(REPO, "hw", "fk33", "results", "card_build20_2026-09-24",
-                      "build12_levers_off.patch")
+PATCH = os.path.join(REPO, "hw", "jc", "card", "levers_off.patch")
 
 
 def _dry_run(root, extra=(), flags=()):
@@ -641,7 +641,7 @@ def test_a450_build_reads_every_tiled_file_as_vhdl2008():
 # ---- a450 Task 9b: split builds use the gate's explore directives ----------------------
 def _dry_env(root, env, flags=()):
     e = dict(os.environ)
-    for k in ("JC_A_TILED", "JC_A_CLK_SPLIT", "JC_A_LEVERS"):
+    for k in ("JC_A_TILED", "JC_A_CLK_SPLIT", "JC_A_LEVERS", "JC_B_LEVERS"):
         e.pop(k, None)
     e.update(env)
     args = ["bash", RUN_CARD, "--dry-run", "--allow-scratch-root", *flags, root]
@@ -791,3 +791,302 @@ def test_split_refuses_any_other_impl_and_split_off_keeps_default(tmp_path):
     b = _build_card_text()
     assert 'if {$impl ni {default congestion explore}}' in b
     assert "puts \"JCCARD_DIRECTIVES %s\"" % _EXPLORE in b
+
+
+# ---- plan 2026-11-23-b-lanes-nwide Task 1: the successor levers patch -------------------
+def test_levers_patch_turns_every_lever_off_on_head(tmp_path):
+    """hw/jc/card/levers_off.patch applies to HEAD's four files and leaves FAST_POP,
+    SWEEP_PIPE, SCORE_EARLY and B_NWIDE false, PIPE/WIDE/MAXOUT 8 untouched, and the
+    gdn_state_store instance reading B_NWIDE (so the default is what a card binds)."""
+    files = ["hw/fk33/gen_fk33_engine.py", "hw/fk33/rtl/fk33_engine.vhd",
+             "rtl/fk33_llama_top.vhd", "rtl/llama_top.vhd"]
+    for f in files:
+        (tmp_path / os.path.dirname(f)).mkdir(parents=True, exist_ok=True)
+        with open(os.path.join(REPO, f)) as src:
+            (tmp_path / f).write_text(src.read())
+    r = subprocess.run(["git", "apply", PATCH], cwd=str(tmp_path), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    eng = (tmp_path / "hw/fk33/rtl/fk33_engine.vhd").read_text()
+    assert re.search(r"^\s*FAST_POP : boolean := false\s*$", eng, re.M)
+    assert "FAST_POP_DEFAULT = False" in (tmp_path / "hw/fk33/gen_fk33_engine.py").read_text()
+    for top in ("rtl/fk33_llama_top.vhd", "rtl/llama_top.vhd"):
+        t = (tmp_path / top).read_text()
+        assert re.search(r"^\s*B_NWIDE\s*:\s*boolean\s*:=\s*false;", t, re.M), top
+        assert "SWEEP_PIPE => false, SCORE_EARLY => false)" in t, top
+        assert t.count("NWIDE        => B_NWIDE,") == 1, top
+        for keep in ("MAXOUT       => 8,", "PIPE         => true,", "WIDE         => true)"):
+            assert keep in t, (top, keep)
+
+
+# ---- plan 2026-11-23-b-lanes-nwide Task 5: JC_B_LEVERS ------------------------------------
+def test_b_levers_reach_gen_fk33_card_and_need_tiled(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1"}
+    r = _dry_env(str(tmp_path / "a"), lv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_B_LEVERS JC_B_LEVERS=1$", r.stdout, re.M), r.stdout
+    # Task 21 (spec rev 4 section 2.8): NB_ENG defaults to 1 under the levers
+    assert re.search(r"FK33_MODEL=QWEN38_27B FK33_B_LEVERS=1 FK33_B_NB_ENG=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+    assert re.search(r"^JCCARD_B_NB_ENG 1$", r.stdout, re.M), r.stdout
+    r = _dry_env(str(tmp_path / "b"), {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"})
+    assert r.returncode == 0 and "FK33_B_LEVERS=1" not in r.stdout, r.stdout
+    r = _dry_env(str(tmp_path / "c"), {"JC_B_LEVERS": "1"})
+    assert r.returncode != 0 and "JC_B_LEVERS=1 needs JC_A_TILED=1" in r.stdout, r.stdout
+    r = _dry_env(str(tmp_path / "d"), {"JC_A_TILED": "1", "JC_B_LEVERS": "2"})
+    assert r.returncode != 0 and "JC_B_LEVERS=2 is 0 or 1" in r.stdout, r.stdout
+    assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    # Task 16 (R31): the split is required, checked after the two above
+    r = _dry_env(str(tmp_path / "g"), {"JC_A_TILED": "1", "JC_B_LEVERS": "1"})
+    assert r.returncode != 0 and "JC_B_LEVERS=1 needs JC_A_CLK_SPLIT=1" in r.stdout, r.stdout
+    assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    r = _dry_env(str(tmp_path / "h"), dict(lv, JC_B_NB_ENG="1"))
+    assert r.returncode == 0 and re.search(r"FK33_B_NB_ENG=1 python3 hw/fk33/gen_fk33_card\.py",
+                                           r.stdout), r.stdout
+    assert re.search(r"^JCCARD_B_NB_ENG 1$", r.stdout, re.M), r.stdout
+    r = _dry_env(str(tmp_path / "i"), dict(lv, JC_B_NB_ENG="2"))
+    assert r.returncode != 0 and "JC_B_NB_ENG=2 is not 1" in r.stdout, r.stdout
+    # Task 21: an explicit 3 is refused by name, before any generator command
+    r = _dry_env(str(tmp_path / "k"), dict(lv, JC_B_NB_ENG="3"))
+    assert r.returncode != 0 and re.search(
+        r"^JCCARD_FAIL JC_B_NB_ENG=3 is retired on the levers card \(spec rev 4 section 2\.8\)", r.stdout, re.M), r.stdout
+    assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    r = _dry_env(str(tmp_path / "j"), {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_NB_ENG": "3"})
+    assert r.returncode != 0 and "JC_B_NB_ENG=3 needs JC_B_LEVERS=1" in r.stdout, r.stdout
+    assert 'echo "jc_b_levers=${JC_B_LEVERS:-(unset)}"' in _run_card_text()
+    assert 'echo "jc_b_nb_eng=' in _run_card_text()
+
+
+def test_both_generator_commands_unset_the_callers_fk33_b_levers(tmp_path):
+    r = _dry_env(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_B_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    assert re.search(r"-u FK33_B_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout), r.stdout
+    assert re.search(r"-u FK33_B_NB_ENG\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    assert re.search(r"-u FK33_B_NB_ENG\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout), r.stdout
+
+
+def test_a_and_b_levers_together_reach_gen_fk33_card(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_A_LEVERS": "1", "JC_B_LEVERS": "1"}
+    r = _dry_env(str(tmp_path / "f"), lv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"FK33_A_LEVERS=1 FK33_B_LEVERS=1 FK33_B_NB_ENG=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+
+
+# ---- plan 2026-11-23-b-lanes-nwide Task 6: B's placement and the B lever read-back --------
+def test_b_place_reaches_tclargs_defaults_to_slr1_and_needs_the_split(tmp_path):
+    split = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}
+    r = _dry_env(str(tmp_path / "a"), split, flags=("--b-place", "slr0"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-overconstrain \S+ -bplace slr0\b", r.stdout), r.stdout
+    assert re.search(r"^JCCARD_B_PLACE b_place=slr0$", r.stdout, re.M), r.stdout
+    r = _dry_env(str(tmp_path / "b"), split)
+    assert r.returncode == 0 and re.search(r"-bplace slr1\b", r.stdout), r.stdout
+    r = _dry_env(str(tmp_path / "c"), split, flags=("--b-place", "x7"))
+    assert r.returncode != 0 and "--b-place takes slr1 or slr0" in r.stdout, r.stdout
+    r = _dry_env(str(tmp_path / "d"), {"JC_A_TILED": "1"}, flags=("--b-place", "slr0"))
+    assert r.returncode != 0 and "--b-place slr0 needs JC_A_CLK_SPLIT=1" in r.stdout, r.stdout
+    assert 'echo "b_place=$BPLACE"' in _run_card_text()
+
+
+def test_build_card_reads_b_levers_from_the_bd_stamp_and_checks_both_generics():
+    t = _build_card_text()
+    assert re.search(r"regexp -line \{\^#\\s\+env\\s\+JC_B_LEVERS", t)
+    assert "set rl_want [expr {$::jcc_b_levers ? 16 : 4}]" in t
+    assert 'set nw_want [expr {$::jcc_b_levers ? "on" : "off"}]' in t
+    assert "jccard_param_check RECUR_LANES $rl_want $logtxt" in t
+    i = t.index("jccard_param_check RECUR_LANES")
+    assert i < t.index('puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want')
+
+
+def test_build_card_b_pblock_after_the_card_pblock_and_checked_before_route():
+    t = _build_card_text()
+    assert "source $here/jccard_bplace.tcl" in t
+    card = t.index('puts "JCCARD_CARD_PBLOCK pb_card_slr1')
+    bp = t.index('if {$bplace eq "slr0"} { jcc_b_pblock }')
+    assert card < bp < t.index('puts "JCCARD_A450_SPLIT off"')
+    assert re.search(r'puts "JCCARD_A450_SPLIT off"\s*\n(?:[^\n]*\n){1}\s*if \{\$bplace ne "slr1"\} \{ error', t)
+    ex = t.index("place_design -directive ExtraTimingOpt")
+    assert ex < t.index("jcc_b_placed", ex) < t.index("route_design -directive AggressiveExplore", ex)
+    assert t.index("jcc_a450_placed", ex) < t.index("jcc_b_placed", ex)
+
+
+# ---- Task 20d: the card's clocks, stated and recorded (spec rev 4 section 2.8) ----------
+def test_20d_dry_run_states_400_200_on_the_levers_card_and_450_otherwise(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1", "JC_B_NB_ENG": "1"}
+    r = _dry_env(str(tmp_path / "a"), lv)
+    assert re.search(r"^JCCARD_CLOCKS aclk_a_mhz=400 bclk_mhz=200$", r.stdout, re.M), r.stdout + r.stderr
+    r = _dry_env(str(tmp_path / "b"), {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"})
+    assert re.search(r"^JCCARD_CLOCKS aclk_a_mhz=450 bclk_mhz=none$", r.stdout, re.M), r.stdout + r.stderr
+    r = _dry_env(str(tmp_path / "c"), {})
+    assert "JCCARD_CLOCKS" not in r.stdout
+
+
+# ---- Task 21: the levers card's defaults (spec rev 4 section 2.8) --------------------------
+def test_21_levers_default_b_place_slr0_and_refuse_slr1(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1"}
+    r = _dry_env(str(tmp_path / "a"), lv)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_B_PLACE b_place=slr0$", r.stdout, re.M), r.stdout
+    assert re.search(r"-bplace slr0\b", r.stdout), r.stdout
+    r = _dry_env(str(tmp_path / "b"), lv, flags=("--b-place", "slr0"))
+    assert r.returncode == 0 and re.search(r"-bplace slr0\b", r.stdout), r.stdout
+    r = _dry_env(str(tmp_path / "c"), lv, flags=("--b-place", "slr1"))
+    assert r.returncode != 0 and re.search(
+        r"^JCCARD_FAIL --b-place slr1 with JC_B_LEVERS=1: the levers card places B in SLR0", r.stdout, re.M), r.stdout
+    assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    # levers off: unchanged, slr1 by default and slr1 accepted
+    split = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}
+    r = _dry_env(str(tmp_path / "d"), split, flags=("--b-place", "slr1"))
+    assert r.returncode == 0 and re.search(r"-bplace slr1\b", r.stdout), r.stdout
+    # the levers without the split still refuse by their own names, not on --b-place
+    r = _dry_env(str(tmp_path / "e"), {"JC_A_TILED": "1", "JC_B_LEVERS": "1"})
+    assert r.returncode != 0 and "JC_B_LEVERS=1 needs JC_A_CLK_SPLIT=1" in r.stdout, r.stdout
+
+
+def test_21_levers_dry_run_states_the_b_plan(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1"}
+    r = _dry_env(str(tmp_path / "a"), lv)
+    assert re.search(r"^JCCARD_A450_PLAN .*a450_ip_chains_bsplit, 12 IP cells.*b225_cdc_rules", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_B_PLAN generics=NWIDE:on,RECUR_LANES:16,NB_ENG:1,CLK_SPLIT:on "
+                     r"clocks=aclk_a:2\.500ns,bclk:5\.000ns\(refuse\) .*JCCARD_B_CDC_UNEXPECTED.*"
+                     r"wns=JCCARD_WNS_CLK\(clk_core,aclk_a,bclk;refuse<0\) b_place=slr0$", r.stdout, re.M), r.stdout
+    r = _dry_env(str(tmp_path / "b"), {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"})
+    assert re.search(r"^JCCARD_A450_PLAN .*a450_ip_pblocks\(10 IP cells\)", r.stdout, re.M), r.stdout
+    assert "JCCARD_B_PLAN" not in r.stdout
+
+
+def test_21_build_card_checks_nb_eng_and_clk_split_by_inner_name():
+    t = _build_card_text()
+    assert re.search(r"regexp -line \{\^#\\s\+env\\s\+JC_B_NB_ENG", t)
+    assert "jccard_b_nb_eng_want $::jcc_b_levers $_bnb" in t
+    assert "jccard_b_lever_checks $::jcc_b_levers $nb_want $logtxt" in t
+    i = t.index("jccard_b_lever_checks $::jcc_b_levers")
+    assert i < t.index('puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off '
+                       'SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"')
+
+
+def test_21_build_card_clock_periods_b_bounds_ip12_and_wns_per_clock():
+    t = _build_card_text()
+    # clock periods read back after synthesis (M10): aclk_a 400 under the levers, bclk 5.000
+    assert "set ::jcc_aclk_a_mhz [expr {$::jcc_b_levers ? 400 : 450}]" in t
+    assert "if {abs($pa_got - 1000.0 / $::jcc_aclk_a_mhz) > 0.001} {" in t
+    assert "if {abs($pb_got - 5.000) > 0.001} { error" in t
+    # the gate's procs, sourced, not copied
+    assert "source $repo/hw/jc/b225/b225_cdc.tcl" in t
+    assert "set ::jcc_cb [b225_cdc $::jcc_bs $::a450_cc $::a450_ca]" in t
+    assert "b225_cdc_readback $::jcc_bs $::a450_cc $::jcc_cb $::a450_ca {{done_tsd bst_done_i}}" in t
+    assert "proc b225_cdc" not in t and "proc a450_ip_chains_bsplit" not in t
+    # the 12 IP cells under the levers, 10 otherwise, before and after placement
+    assert "set nip [a450_ip_pblocks [a450_ip_chains_bsplit [a450_re_quote $::a450_bd]]]" in t
+    assert "$nip != $::jcc_nip_want" in t and "$ni != $::jcc_nip_want" in t
+    assert re.search(r"if \{\$::jcc_b_levers\} \{\n\s*set ::jcc_nip_want 12\n\s*set nip \[a450_ip_pblocks "
+                     r"\[a450_ip_chains_bsplit \[a450_re_quote \$::a450_bd\]\]\]\n\s*\} else \{\n"
+                     r"\s*set ::jcc_nip_want 10\n\s*set nip \[a450_ip_pblocks \[a450_ip_chains ", t)
+    assert "!= 10" not in t
+    # the B report_cdc scan, refused when non-zero, and the vacuous-pass refusal
+    assert 'puts "JCCARD_B_CDC_UNEXPECTED [llength $b_unexp]"' in t
+    assert re.search(r'if \{\[llength \$b_unexp\] > 0\} \{ jcc_fail', t)
+    assert re.search(r'if \{\[llength \$b_miss\] > 0\} \{ jcc_fail', t)
+    # per-clock WNS after the over-constraint release, refused when negative unless allow_neg
+    rel = t.index("set_clock_uncertainty -setup 0 -from $oc_c -to $oc_c")
+    w = t.index('puts "JCCARD_WNS_CLK $tag')
+    assert rel < w < t.index("write_bitstream -force")
+    assert "-group [get_property NAME $ck]" in t
+    # the same clocks' path groups checked to exist before placement (in the constraints block)
+    g = t.index("if {[llength [get_path_groups -quiet [get_property NAME $ck]]] != 1} {")
+    assert g < t.index('jcc_fail "constraints: $err"') < t.index("place_design -directive ExtraTimingOpt")
+    assert "foreach {tag ck} $::jcc_wclk {" in t[w - 400:w]
+    assert "if {[info exists ::jcc_cb]} { lappend ::jcc_wclk bclk $::jcc_cb }" in t
+    assert re.search(r'if \{\[llength \$wclk_neg\] > 0\} \{\n\s*if \{!\$allow_neg\} \{ jcc_fail', t)
+
+
+# ---- Task 24b: the levers card's ip-hard, stated by the dry run ----------------------------
+def test_24b_dry_run_states_ip_hard_for_the_levers_card_only(tmp_path):
+    lv = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1"}
+    r = _dry_env(str(tmp_path / "a"), lv)
+    assert r.returncode == 0 and re.search(r"^JCCARD_IP_HARD_PLAN ip_hard=x6,x7 ", r.stdout, re.M), r.stdout
+    for env in ({"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}, {}):
+        r = _dry_env(str(tmp_path / ("b%d" % len(env))), env)
+        assert r.returncode == 0 and "IP_HARD" not in r.stdout, r.stdout
+
+
+# ---- Task 24c: --resume-routed ---------------------------------------------------------
+def _resume_root(tmp_path, dcp=True, stamp=True, prov=True):
+    root = tmp_path / "root"
+    (root / "proj").mkdir(parents=True)
+    (root / "src" / "hw" / "jc" / "card").mkdir(parents=True)
+    if dcp:
+        (root / "proj" / "jc_card_routed.dcp").write_text("routed")
+    if stamp:
+        (root / "src" / "hw" / "jc" / "card" / "jc_card_bd.tcl").write_text("#     env  JC_B_LEVERS     = 1\n")
+    if prov:
+        (root / "PROVENANCE.txt").write_text(
+            "head=x\nclk_core_mhz=125\njc_b_levers=1\njc_b_nb_eng=1\nimpl=explore\n"
+            "impl_directives=opt=ExploreWithRemap place=ExtraTimingOpt\noverconstrain_ns=2.15\nb_place=slr0\n"
+            + ("jc_card_bd.tcl_sha256=%s\n" % hashlib.sha256(b"#     env  JC_B_LEVERS     = 1\n").hexdigest() if stamp else ""))
+    return root
+
+
+def _ls(root):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+def test_24c_resume_dry_run_states_the_plan_and_touches_nothing(tmp_path):
+    root = _resume_root(tmp_path)
+    before = _ls(root)
+    r = _dry_env(str(root), {}, flags=("--resume-routed",))
+    assert r.returncode == 0, r.stdout + r.stderr
+    sha = hashlib.sha256(b"routed").hexdigest()
+    assert re.search(r"^JCCARD_RESUMED_FROM %s/proj/jc_card_routed\.dcp %s$" % (re.escape(str(root)), sha), r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_RESUME_PLAN dcp=\S+ stamp=\S+jc_card_bd\.tcl jc_b_levers=1 clk_core_mhz=125 "
+                     r"src=\S+/resume_src_jccard_resume_\d+_\d+ \(git archive HEAD\) log=\S+/resume_jccard_resume_\d+_\d+\.log ",
+                     r.stdout, re.M), r.stdout
+    m = re.search(r"-tclargs (.*)$", r.stdout, re.M)
+    assert m and re.search(r"-clk_mhz 125 .*-nonce jccard_resume_\d+_\d+ .*-resume_routed %s/proj/jc_card_routed\.dcp "
+                           r"-bdstamp %s/src/hw/jc/card/jc_card_bd\.tcl$" % (re.escape(str(root)), re.escape(str(root))), m.group(1)), r.stdout
+    assert "levers_off.patch" not in r.stdout and "gen_fk33_card.py" not in r.stdout and "gen_jc_card.py" not in r.stdout
+    assert re.search(r"-source \S+/resume_src_jccard_resume_\d+_\d+/hw/jc/card/build_card\.tcl", r.stdout), r.stdout
+    assert "run_capped.sh jccard_resume_" in r.stdout and "24G 32212254720" in r.stdout
+    assert _ls(root) == before
+
+
+def test_24c_resume_refusals_and_the_build_root_rule_unchanged(tmp_path):
+    for kw, msg in (("dcp", "no routed checkpoint"), ("stamp", "no generated BD stamp"), ("prov", "no " )):
+        root = _resume_root(tmp_path / kw, **{kw: False})
+        r = _dry_env(str(root), {}, flags=("--resume-routed",))
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL --resume-routed: %s" % msg, r.stdout, re.M), (kw, r.stdout)
+    # without --resume-routed a non-empty root is still refused
+    root = _resume_root(tmp_path / "plain")
+    r = _dry_env(str(root), {})
+    assert r.returncode != 0 and "already exists and is not empty" in r.stdout, r.stdout
+
+
+# ---- Task 24c follow-up: the resume takes the build's options from its own record ---------
+def test_24cf_resume_header_from_provenance_not_the_environment(tmp_path):
+    root = _resume_root(tmp_path)
+    r = _dry_env(str(root), {}, flags=("--resume-routed",))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_RESUME_BUILD head=x .*jc_b_levers=1 jc_b_nb_eng=1 b_place=slr0 impl=explore "
+                     r"overconstrain_ns=2\.15 clk_core_mhz=125 .*\(PROVENANCE\.txt\)$", r.stdout, re.M), r.stdout
+    for env_line in ("JCCARD_LINK_ENV", "JCCARD_A_ENV", "JCCARD_A_LEVERS", "JCCARD_B_LEVERS"):
+        assert not re.search(r"^%s " % env_line, r.stdout, re.M), env_line
+    assert re.search(r"^JCCARD_B_PLACE b_place=slr0$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_OVERCONSTRAIN ns=2\.15$", r.stdout, re.M), r.stdout
+    assert re.search(r"-impl explore .*-overconstrain 2\.15 -bplace slr0 -resume_routed ", r.stdout), r.stdout
+    assert re.search(r"^\+ append to \S+/PROVENANCE\.txt: resumed_from=\S+jc_card_routed\.dcp dcp_sha256=[0-9a-f]{64} nonce=jccard_resume_", r.stdout, re.M), r.stdout
+    assert "PROVENANCE" in r.stdout and (root / "PROVENANCE.txt").read_text().count("resumed_from") == 0   # dry: nothing written
+
+
+def test_24cf_resume_refuses_build_options_and_generator_env(tmp_path):
+    root = _resume_root(tmp_path)
+    for flags in (("--impl", "explore"), ("--clk-mhz", "125"), ("--overconstrain-ns", "2.15")):
+        r = _dry_env(str(root), {}, flags=flags + ("--resume-routed",))
+        assert r.returncode != 0 and "--resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place" in r.stdout, (flags, r.stdout)
+    for v in ("JC_B_NB_ENG", "JC_LINK_RATE", "JC_A_LEVERS"):
+        r = _dry_env(str(root), {v: "1"}, flags=("--resume-routed",))
+        assert r.returncode != 0 and "--resume-routed with %s set" % v in r.stdout, (v, r.stdout)
+    # a stamp that is not the one the build recorded
+    (root / "src" / "hw" / "jc" / "card" / "jc_card_bd.tcl").write_text("#     env  JC_B_LEVERS     = (unset)\n")
+    r = _dry_env(str(root), {}, flags=("--resume-routed",))
+    assert r.returncode != 0 and "is not PROVENANCE.txt's" in r.stdout, r.stdout

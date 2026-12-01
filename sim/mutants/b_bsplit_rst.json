@@ -1,0 +1,46 @@
+{
+ "tb": "tb_bmover_phases_xrst_sv",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/mv_tsync.vhd",
+  "rtl/async_fifo.vhd",
+  "rtl/gdn_bxfer.vhd",
+  "rtl/gdn_eng_pkg.vhd",
+  "rtl/gdn_conv_tap_mem.vhd",
+  "rtl/gdn_conv_w_mem.vhd",
+  "rtl/gdn_exp_mem.vhd",
+  "rtl/gdn_job_seq.vhd",
+  "rtl/gdn_state_axi.vhd",
+  "rtl/gdn_state_mem.vhd",
+  "rtl/gdn_state_store.vhd",
+  "sim/tb_bmover_phases.vhd",
+  "sim/tb_bmover_phases_xrst_sv.vhd"
+ ],
+ "stop_time": "10sec",
+ "timeout_s": 1800,
+ "pass_re": "\\(report note\\): tb_bmover_phases: PASS, checks=",
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "R1",
+   "file": "rtl/gdn_state_store.vhd",
+   "why": "CLK_SPLIT reset order: the load FIFO's reader reset bound to plain rst instead of the held one, so the reader leaves reset before its writer (arst). Oracle: gdn_bxfer's rck check, which asserts the order itself and fires at ANY reset (here the bench's start-up reset).",
+   "old": "               load_rrst => lrrst,\n",
+   "new": "               load_rrst => rst,\n",
+   "expect": "KILLED",
+   "kill_re": "load_rrst released while load_wrst is still asserted"
+  },
+  {
+   "tag": "R2",
+   "file": "rtl/gdn_state_store.vhd",
+   "why": "CLK_SPLIT reset order: the save FIFO's write side never reset, so after a mid-save reset its reader (reset) sees the writer's stale pointer and replays stale words. Oracle: the bench watchdog after the RST_SV reset.",
+   "old": "               save_wrst => brst_w,\n",
+   "new": "               save_wrst => '0',\n",
+   "expect": "KILLED",
+   "kill_re": "tb_bmover_phases: job did not complete within [0-9]+ cycles after reset"
+  }
+ ]
+}

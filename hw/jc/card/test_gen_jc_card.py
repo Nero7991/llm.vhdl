@@ -793,6 +793,92 @@ def test_x_pipe_defaults_agree_between_engine_and_card_top():
     assert "X_PIPE" not in _render(_LEVERS).replace("A_X_PIPE", "")
 
 
+# ---- JC_B_LEVERS (plan 2026-11-23-b-lanes-nwide, Task 5) -------------------------------
+_BLEVERS = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1"}
+
+
+def test_b_levers_default_off_need_tiled_and_are_stamped():
+    assert not G.b_levers({})
+    with pytest.raises(SystemExit):
+        G.b_levers({"JC_B_LEVERS": "1"})                  # untiled: refused
+    for bad in ("2", "yes"):
+        with pytest.raises(SystemExit):
+            G.b_levers({"JC_A_TILED": "1", "JC_B_LEVERS": bad})
+    assert "JC_B_LEVERS" in {n for _, n, _ in G.stamp_inputs({})}
+    assert G.jc_card_env({})["FK33_B_LEVERS"] is None
+    on = G.jc_card_env(_BLEVERS)
+    assert on["FK33_B_LEVERS"] == "1" and on["FK33_A_LEVERS"] is None   # independent of A's
+    both = G.jc_card_env(dict(_BLEVERS, JC_A_LEVERS="1"))
+    assert both["FK33_A_LEVERS"] == "1" and both["FK33_B_LEVERS"] == "1"
+    # Task 16 (R31): the split is required.  Task 21 (spec rev 4 section 2.8): JC_B_NB_ENG
+    # defaults to 1 under the levers and an explicit 3 is refused by name, passed on
+    with pytest.raises(SystemExit):
+        G.b_levers({"JC_A_TILED": "1", "JC_B_LEVERS": "1"})
+    assert on["FK33_B_NB_ENG"] == "1"
+    assert G.jc_card_env(dict(_BLEVERS, JC_B_NB_ENG="1"))["FK33_B_NB_ENG"] == "1"
+    with pytest.raises(SystemExit, match=r"JC_B_NB_ENG='2'; the levers card takes 1 only"):
+        G.jc_card_env(dict(_BLEVERS, JC_B_NB_ENG="2"))
+    with pytest.raises(SystemExit, match=r"JC_B_NB_ENG=3 is retired on the levers card \(spec 2026-11-23 rev 4 section 2\.8\)"):
+        G.jc_card_env(dict(_BLEVERS, JC_B_NB_ENG="3"))
+    assert {k: v for k, v in on.items() if k not in ("FK33_B_LEVERS", "FK33_B_NB_ENG")} == \
+        {k: v for k, v in G.JC_CARD_ENV.items() if k not in ("FK33_B_LEVERS", "FK33_B_NB_ENG")}
+
+
+def test_b_levers_bd_adds_bclk_converters_and_moves_the_grant():
+    """Task 16: the B levers card's BD gains bclk (clk_wiz_a/clk_out2 at 225), C's three
+    clock converters, and the grant on aclk_a (no bc_cdc*).  build_card.tcl reads
+    JC_B_LEVERS from this stamp (Task 6)."""
+    split = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1"}
+    on, off = _render(_BLEVERS), _render(split)
+    # bclk at 200 on the levers card (spec rev 4 section 2.8, Task 20d)
+    for s in ("CLKOUT2_REQUESTED_OUT_FREQ {200.000}] [get_bd_cells clk_wiz_a]", "bc_cc0", "bc_cc1", "bc_ccw"):
+        assert s in on and s not in off, s
+    assert "bc_cdc0" not in on and "bc_cdc0" in off
+    assert re.search(r"^#\s+env\s+JC_B_LEVERS\s*=\s*1$", G.stamp_block("#", _BLEVERS), re.M)
+    assert re.search(r"^#\s+env\s+JC_B_LEVERS\s*=\s*\(unset\)$", G.stamp_block("#", split), re.M)
+
+
+def test_refuse_conflicting_env_pins_fk33_b_levers_under_the_flag():
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("FK33_") or k.startswith("JC_"))}
+    env.update(_BLEVERS)
+    env["FK33_B_LEVERS"] = "1"            # consistent with JC_B_LEVERS=1: must not raise
+    env["FK33_B_NB_ENG"] = "1"            # consistent with JC_B_NB_ENG's default 1 (Task 21)
+    G._refuse_conflicting_env(G.CLK_CORE_DEFAULT, env)
+    env["FK33_B_NB_ENG"] = "3"            # inconsistent (JC_B_NB_ENG unset): must raise
+    with pytest.raises(SystemExit):
+        G._refuse_conflicting_env(G.CLK_CORE_DEFAULT, env)
+    env["FK33_B_NB_ENG"] = "1"
+    env["FK33_B_LEVERS"] = "0"            # inconsistent: must raise
+    with pytest.raises(SystemExit):
+        G._refuse_conflicting_env(G.CLK_CORE_DEFAULT, env)
+
+
+def test_generate_via_scratch_passes_fk33_b_levers_to_gen_fk33_card(tmp_path, monkeypatch):
+    for k in list(os.environ):
+        if k.startswith("FK33_") or k.startswith("JC_"):
+            monkeypatch.delenv(k, raising=False)
+    for k, v in _BLEVERS.items():
+        monkeypatch.setenv(k, v)
+    calls = []
+
+    def _fake_run(cmd, cwd=None, env=None, **kw):
+        calls.append((cmd, env))
+        class R:
+            returncode = 0
+        return R()
+
+    monkeypatch.setattr(G, "_populate",
+                        lambda scratch, rev="HEAD": os.makedirs(scratch, exist_ok=True))
+    monkeypatch.setattr(G.subprocess, "run", _fake_run)
+    outdir, pkg, scratch = (str(tmp_path / n) for n in ("out", "pkg", "scratch"))
+    G.generate_via_scratch(outdir, pkg, scratch)
+    cmd0, env0 = calls[0]
+    assert "gen_fk33_card.py" in cmd0[-1], cmd0
+    assert env0.get("FK33_B_LEVERS") == "1" and "FK33_A_LEVERS" not in env0, env0
+    assert env0.get("FK33_B_NB_ENG") == "1", env0
+
+
 def test_tiled_split_off_renders_today_s_clocking():
     t = _render({"JC_A_TILED": "1"})
     assert "clk_wiz_a" not in t and "axi_clock_converter" not in t
@@ -921,7 +1007,8 @@ def test_hbm_aresetn_forwarded_engine_to_tiled_array():
 # writes anything.  Task 8 rendered the split-on BD in these tests but never ran that
 # guard on it, so the split-on build's refusal was first seen by the build.  Run it here
 # on the full render (comments included, as the generator does) for every clocking.
-_RENDERS = [({}, "default"), ({"JC_A_TILED": "1"}, "split_off"), (_SPLIT, "split_on")]
+_RENDERS = [({}, "default"), ({"JC_A_TILED": "1"}, "split_off"), (_SPLIT, "split_on"),
+            (_BLEVERS, "b_levers")]
 
 
 @pytest.mark.parametrize("env", [e for e, _ in _RENDERS], ids=[n for _, n in _RENDERS])
@@ -955,6 +1042,102 @@ def test_reset_topology_guard_refuses_split_on_mutants(name, old, new, capsys):
     assert t.count(old) == 1, "anchor moved: this row would test nothing"
     with pytest.raises(SystemExit):
         P.check_reset_topology(t.replace(old, new))
+
+
+# ---- Task 16 (plan 2026-11-23-b-lanes-nwide R28, R29): the B levers card's grant, C's
+# converters, bclk, and STRAY-NEXTJOB's extension to them -----------------------------
+_GRANT_RSTN_LINE = "[get_bd_pins aclk_reset/peripheral_aresetn] [get_bd_pins bcgrant/rstn]"
+
+
+def test_b_levers_split_topology_guard_accepts_the_render(capsys):
+    t = G.render_tcl(P, G.CLK_CORE_DEFAULT, _BLEVERS)
+    assert G.check_b_split_topology(P, t, _BLEVERS)
+    assert re.search(r"^JCCARD_BSPLIT_RESETGUARD ", capsys.readouterr().out, re.M)
+    # levers off: a no-op on every other render
+    for env, _ in _RENDERS[:3]:
+        assert G.check_b_split_topology(P, G.render_tcl(P, G.CLK_CORE_DEFAULT, env), env) == []
+
+
+def test_split_grant_reset_on_core_refused():
+    """The grant on aclk_a reset by clk_core's core_reset: a sibling of its HBM ports'
+    reset.  check_b_split_topology refuses it; gen_pcieep.check_reset_topology alone (the
+    engine's rule) does not see the grant, which is why the new check exists."""
+    t = G.render_tcl(P, G.CLK_CORE_DEFAULT, _BLEVERS)
+    assert t.count(_GRANT_RSTN_LINE) == 1, "anchor moved: this row would test nothing"
+    m = t.replace(_GRANT_RSTN_LINE,
+                  "[get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins bcgrant/rstn]")
+    with pytest.raises(SystemExit):
+        G.check_b_split_topology(P, m, _BLEVERS)
+    P.check_reset_topology(m)            # attribution: the engine's guard passes it
+
+
+def test_split_grant_reset_on_core_attribution_control():
+    """The same grant reset with the split off (levers off: the grant IS on clk_core, and
+    core_reset is its correct reset) passes."""
+    t = G.render_tcl(P, G.CLK_CORE_DEFAULT, _SPLIT)
+    assert "[get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins bcgrant/rstn]" in t
+    assert G.check_b_split_topology(P, t, _SPLIT) == []
+
+
+_BSPLIT_MUTANTS = [
+    ("port30_reset_on_core",
+     "[get_bd_pins aclk_reset/peripheral_aresetn] [get_bd_pins hbm/AXI_30_ARESET_N]",
+     "[get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins hbm/AXI_30_ARESET_N]"),
+    ("cc0_m_reset_on_core",
+     "[get_bd_pins aclk_reset/peripheral_aresetn] [get_bd_pins bc_cc0/m_axi_aresetn]",
+     "[get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins bc_cc0/m_axi_aresetn]"),
+    ("ccw_s_reset_on_aclk",
+     "[get_bd_pins core_reset/peripheral_aresetn] [get_bd_pins bc_ccw/s_axi_aresetn]",
+     "[get_bd_pins aclk_reset/peripheral_aresetn] [get_bd_pins bc_ccw/s_axi_aresetn]"),
+    ("b_bclk_on_aclk",
+     "[get_bd_pins clk_wiz_a/clk_out2] [get_bd_pins card/b_bclk]",
+     "[get_bd_pins clk_wiz_a/clk_out1] [get_bd_pins card/b_bclk]"),
+    ("b_aclk_on_core",
+     "[get_bd_pins clk_wiz_a/clk_out1] [get_bd_pins card/b_aclk]",
+     "[get_bd_pins clk_wiz_0/clk_out3] [get_bd_pins card/b_aclk]"),
+    ("card_rst_aux_driven",
+     "[get_bd_pins one/dout] [get_bd_pins core_reset/dcm_locked]",
+     "[get_bd_pins one/dout] [get_bd_pins core_reset/dcm_locked]\n"
+     "connect_bd_net [get_bd_pins clk_wiz_0/locked] [get_bd_pins core_reset/aux_reset_in]"),
+]
+
+
+@pytest.mark.parametrize("name,old,new", _BSPLIT_MUTANTS, ids=[m[0] for m in _BSPLIT_MUTANTS])
+def test_b_split_topology_guard_refuses_mutants(name, old, new):
+    t = G.render_tcl(P, G.CLK_CORE_DEFAULT, _BLEVERS)
+    assert t.count(old) == 1, "anchor moved: this row would test nothing"
+    with pytest.raises(SystemExit):
+        G.check_b_split_topology(P, t.replace(old, new), _BLEVERS)
+
+
+def test_b_levers_grant_and_c_wiring():
+    t = _render(_BLEVERS)
+    nets = _nets(t)
+    assert G.ACLK_A in _net_of(nets, "bcgrant/clk")
+    assert G.ACLK_A_RSTN in _net_of(nets, "bcgrant/rstn")
+    assert G.ACLK_A in _net_of(nets, "card/b_aclk") and G.BCLK in _net_of(nets, "card/b_bclk")
+    assert G.CORE_CLK in _net_of(nets, "card/clk")
+    # c_req (R28): the converters' M-side VALIDs, not the card's
+    assert _net_of(nets, "c_req_or0/Op1") == {"c_req_or0/Op1", "bc_cc0/m_axi_arvalid", "bcgrant/c0_arvalid"}
+    assert _net_of(nets, "c_req_or0/Op2") == {"c_req_or0/Op2", "bc_cc1/m_axi_arvalid", "bcgrant/c1_arvalid"}
+    assert _net_of(nets, "c_req_or1/Op2") == {"c_req_or1/Op2", "bc_ccw/m_axi_awvalid", "bcgrant/c_awvalid"}
+    assert "card/bst_arvalid" in _net_of(nets, "b_req_or/Op1")
+    for i, cc in ((0, "bc_cc0"), (1, "bc_cc1")):
+        for s in P.GRANT_CRD:
+            assert _net_of(nets, "bcgrant/c%d_%s" % (i, s)) >= {"%s/m_axi_%s" % (cc, s)}, s
+    for s in P.GRANT_CWR:
+        assert _net_of(nets, "bcgrant/c_%s" % s) >= {"bc_ccw/m_axi_%s" % s}, s
+    # no card C pin reaches the grant directly
+    assert not re.search(r"card/kv[01]?_\w+\] \[get_bd_pins bcgrant|bcgrant/c[01]?_\w+\] \[get_bd_pins card/kv", t)
+    ints = _intf_nets(t)
+    for cc, intf in G.C_CC:
+        assert re.search(r"set_property -dict \[list CONFIG\.PROTOCOL \{AXI4\}\] \[get_bd_cells %s\]" % cc, t)
+        assert any({"card/%s" % intf, "%s/S_AXI" % cc} == set(n) for n in ints), intf
+    for i in (0, 1):
+        assert any({"bcgrant/m%d" % i, "bc_rs%d/S_AXI" % i} == set(n) for n in ints)
+    assert "axi_clock_converter:2.1 bc_cdc" not in t
+    # after validation: widths read back
+    assert t.index("validate_bd_design -force") < t.index("jcc_want bc_cc0 $k $v")
 
 
 def test_split_on_slave_reset_waits_for_both_locks():
@@ -1041,3 +1224,96 @@ def test_d_cdc_reset_check_refuses_mutants(name, mut):
     m = mut(t)
     assert m != t, name
     assert _d_cdc_reset_problems(m), name
+
+
+# ---- Task 20d: aclk_a 400 / bclk 200 on the levers card only (spec rev 4 section 2.8) ----
+_BLEV1 = dict(_BLEVERS, JC_A_LEVERS="1", JC_B_NB_ENG="1")
+_OFF_ENVS = {"default": {}, "tiled": {"JC_A_TILED": "1"}, "split": _SPLIT, "alev": _LEVERS}
+
+# sha256 of the generator's output for every JC_B_LEVERS-unset configuration, taken from the
+# generator BEFORE Task 20d (ancestor of this change, 2bbd507c): the levers-off cards are
+# byte-identical across the change.  A change that moves any of them fails here.
+_OFF_SHA = {
+    ("default", "tcl"): "78b9e38fce2c1379", ("default", "xdc"): "b9aa751a82a77ab2", ("default", "top"): "bb623c75844b314a",
+    ("tiled", "tcl"): "0a1df22977ffcc6c", ("tiled", "xdc"): "b0a825fed6565429", ("tiled", "top"): "d3b15acc6ebb2d22",
+    ("split", "tcl"): "8c576ad4bd0414ca", ("split", "xdc"): "071e8fc4805066e8", ("split", "top"): "66eeaf6d8047b8df",
+    ("alev", "tcl"): "9707989d456bd596", ("alev", "xdc"): "3c83f1253d9c5cd4", ("alev", "top"): "4445285d0ef57f95",
+}
+
+
+def _sha16(t):
+    import hashlib
+    return hashlib.sha256(t.encode()).hexdigest()[:16]
+
+
+def _outputs(env, gen=None):
+    gen = gen or G
+    return {"tcl": gen.render_tcl(P, gen.CLK_CORE_DEFAULT, env), "xdc": gen.render_xdc(env),
+            "top": gen.render_top(env)}
+
+
+def test_20d_levers_off_cards_are_byte_identical_to_before():
+    for name, env in _OFF_ENVS.items():
+        for kind, t in _outputs(env).items():
+            assert _sha16(t) == _OFF_SHA[(name, kind)], (name, kind)
+
+
+def test_20d_levers_off_identity_teeth_the_check_sees_a_450_to_400_change(monkeypatch):
+    # attribution control: if levers-off cards took the new clocks, the identity check fails
+    monkeypatch.setattr(G, "aclk_a_mhz", lambda env=None: 400)
+    t = _outputs(_SPLIT)["tcl"]
+    assert _sha16(t) != _OFF_SHA[("split", "tcl")]
+    assert "CLKOUT1_REQUESTED_OUT_FREQ {400.000}" in t
+
+
+def test_20d_clock_values_follow_jc_b_levers():
+    assert (G.aclk_a_mhz({}), G.bclk_mhz({})) == (450, 225)
+    assert (G.aclk_a_mhz(_SPLIT), G.bclk_mhz(_SPLIT)) == (450, 225)
+    assert (G.aclk_a_mhz(_BLEVERS), G.bclk_mhz(_BLEVERS)) == (400, 200)
+    assert (G.aclk_a_mhz(_BLEV1), G.bclk_mhz(_BLEV1)) == (400, 200)
+
+
+def test_20d_levers_card_bd_runs_400_200_everywhere():
+    for env in (_BLEVERS, _BLEV1):
+        t = _render(env)
+        assert "CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {400.000}" in t
+        assert "CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {200.000}] [get_bd_cells clk_wiz_a]" in t
+        assert "CLKOUT1_REQUESTED_OUT_FREQ 400.000" in t and "CLKOUT2_REQUESTED_OUT_FREQ 200.000} {" in t
+        assert "CONFIG.USER_AXI_INPUT_CLK_FREQ {400}" in t and "CONFIG.USER_AXI_INPUT_CLK1_FREQ {400}" in t
+        assert "USER_AXI_INPUT_CLK_FREQ 400 USER_AXI_INPUT_CLK1_FREQ 400" in t
+        assert "450" not in "\n".join(l for l in t.splitlines() if not l.lstrip().startswith("#"))
+        assert "jcc_mmcm clk_wiz_a 200.000 400.000 200.000" in t
+        assert "JCCARD_MMCM FAIL" in t and "$vco < 800.0 || $vco > 1600.0" in t
+
+
+def test_20d_mmcm_readback_is_on_the_levers_card_only():
+    assert "jcc_mmcm" not in _render(_SPLIT) and "jcc_mmcm" not in _render(_LEVERS)
+
+
+def test_20d_mmcm_readback_tcl_refuses_a_wrong_achieved_frequency():
+    import subprocess as sp
+    lines = G.mmcm_readback_lines("cw", 200.0, 400, 200, "pm", "PM")
+    body = "\n".join(lines[:-1])
+    stub = """
+proc get_bd_cells {c} { return $c }
+proc get_property {k c} { return [dict get $::CFG [string range $k 7 end]] }
+%s
+foreach {name cfg} {
+  ok    {MMCM_DIVCLK_DIVIDE 1 MMCM_CLKFBOUT_MULT_F 6.000 MMCM_CLKOUT0_DIVIDE_F 3.000 MMCM_CLKOUT1_DIVIDE 6}
+  off   {MMCM_DIVCLK_DIVIDE 1 MMCM_CLKFBOUT_MULT_F 5.625 MMCM_CLKOUT0_DIVIDE_F 2.500 MMCM_CLKOUT1_DIVIDE 5}
+  vco   {MMCM_DIVCLK_DIVIDE 1 MMCM_CLKFBOUT_MULT_F 10.000 MMCM_CLKOUT0_DIVIDE_F 5.000 MMCM_CLKOUT1_DIVIDE 10}
+} {
+  set ::CFG $cfg
+  puts "R $name [catch {pm cw 200.0 400 200}]"
+}
+""" % body
+    r = sp.run(["tclsh"], input=stub, capture_output=True, text=True)
+    assert "R ok 0" in r.stdout and "R off 1" in r.stdout and "R vco 1" in r.stdout, r.stdout + r.stderr
+    assert "PM cw vco 1200.000 divclk 1 mult 6.000 clkout1 400.000 (/3.000) clkout2 200.000 (/6) want 400 200" in r.stdout
+
+
+def test_20d_run_card_records_the_clocks():
+    t = open(os.path.join(HERE, "run_card.sh")).read()
+    assert "print(G.aclk_a_mhz(), G.bclk_mhz())" in t
+    assert 'echo "JCCARD_CLOCKS aclk_a_mhz=$ACLK_A_MHZ_EFF bclk_mhz=$BCLK_MHZ_EFF"' in t
+    assert 'echo "aclk_a_mhz=${ACLK_A_MHZ_EFF:-(unsplit)}"' in t and 'echo "bclk_mhz=${BCLK_MHZ_EFF:-(unsplit)}"' in t

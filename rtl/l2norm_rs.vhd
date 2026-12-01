@@ -174,8 +174,15 @@ architecture rtl of l2norm_rs is
   signal xa, xf : s16a := (others => (others => '0'));
   signal sq     : s32a := (others => (others => '0'));
   signal pk, pq : s64a := (others => (others => '0'));
-  signal va, vb, vf, v1 : std_logic := '0';
-  signal idx, idxf, idx1 : natural range 0 to NB := 0;
+  -- Task 20c (spec 2.8 item 2, 2026-11-30): the rounding sum is REGISTERED and the
+  -- shift and saturate run on the next cycle.  At 225 MHz the one-cycle form ran
+  -- bias -> 64-bit add -> variable shift -> sat16 -> k_reg/q_reg, 15 to 19 levels, and
+  -- was bclk's worst path (b225_3 full_nb1, -0.217).  ss_k/ss_q are pk+bias_k and
+  -- pq+bias_q, the same 64-bit sums; v2/idx2 are v1/idx1 one stage later.  Values and
+  -- the done cycle are unchanged (see S_EMIT).
+  signal ss_k, ss_q : s64a := (others => (others => '0'));
+  signal va, vb, vf, v1, v2 : std_logic := '0';
+  signal idx, idxf, idx1, idx2 : natural range 0 to NB := 0;
 
   signal k_reg, q_reg : std_logic_vector(N*16-1 downto 0) := (others => '0');
 
@@ -224,14 +231,16 @@ begin
   q_mant <= q_reg;
 
   -- S_EMIT's stage-2 saturate-and-place, verbatim, as combinational logic.
-  -- Same expression, same operands, same cycle; only where the result is
-  -- deposited has changed.
-  p_kqwd : process(pk, pq, bias_k, bias_q, sh_k, sh_q)
+  -- Same expression and operands; only where the result is deposited
+  -- has changed (and, since Task 20c, the sum is one cycle earlier, below).
+  -- Since Task 20c the sum is the registered ss_k/ss_q (stage 2a in S_EMIT); only the
+  -- shift and the saturate are here (stage 2b).
+  p_kqwd : process(ss_k, ss_q, sh_k, sh_q)
     variable ok, oq : signed(63 downto 0);
   begin
     for k in 0 to LANES-1 loop
-      ok := shift_right(pk(k) + bias_k, sh_k);
-      oq := shift_right(pq(k) + bias_q, sh_q);
+      ok := shift_right(ss_k(k), sh_k);
+      oq := shift_right(ss_q(k), sh_q);
       kq_wd_k((k+1)*16-1 downto k*16) <= std_logic_vector(sat16(ok));
       kq_wd_q((k+1)*16-1 downto k*16) <= std_logic_vector(sat16(oq));
     end loop;
@@ -245,7 +254,7 @@ begin
   gkq : for wi in 0 to NB-1 generate
     process(clk) begin
       if rising_edge(clk) then
-        if rst = '0' and state = S_EMIT and v1 = '1' and idx1 = wi then
+        if rst = '0' and state = S_EMIT and v2 = '1' and idx2 = wi then
           k_reg((wi+1)*LANES*16-1 downto wi*LANES*16) <= kq_wd_k;
           q_reg((wi+1)*LANES*16-1 downto wi*LANES*16) <= kq_wd_q;
         elsif rst = '0' and state = S_ZERO and idx = wi then
@@ -271,7 +280,7 @@ begin
     if rising_edge(clk) then
       if rst = '1' then
         state <= S_IDLE; done <= '0';
-        va <= '0'; vb <= '0'; vf <= '0'; v1 <= '0';
+        va <= '0'; vb <= '0'; vf <= '0'; v1 <= '0'; v2 <= '0';
       else
         done <= '0';
         case state is
@@ -464,8 +473,8 @@ begin
               pass  <= 1;
               state <= S_ARG;                 -- second rsqrt, q path
             else
-              idx <= 0; idxf <= 0; idx1 <= 0;
-              vf <= '0'; v1 <= '0';
+              idx <= 0; idxf <= 0; idx1 <= 0; idx2 <= 0;
+              vf <= '0'; v1 <= '0'; v2 <= '0';
               state <= S_EMIT;
             end if;
 
@@ -488,8 +497,10 @@ begin
               pk(k) <= resize(xf(k) * y_k, 64);
               pq(k) <= resize(xf(k) * y_q, 64);
             end loop;
-            -- stage 2: place.  Gated on v1/idx1, NOT v2/idx2, and the
-            -- difference is one pipeline stage.  rmsnorm_rs has TWO multiply
+            -- stage 2: place.  Before Task 20c this was gated on v1/idx1, NOT
+            -- v2/idx2 (now v2/idx2 is right: see the Task 20c note below, which
+            -- adds stage 2a); the alignment rule is what matters, one stage per
+            -- register between the products and the write.  The history:  rmsnorm_rs has TWO multiply
             -- stages (xm*inv, then *wm) so its products lag the index by two
             -- and match idx2; this unit has ONE (there is no weight multiply),
             -- so pk/pq lag by one and match idx1.  Copying the deeper unit's
@@ -501,8 +512,20 @@ begin
             -- emit_bias.  Never a per-element shift amount.  The saturate-and-
             -- place itself has moved OUT of this process, to the combinational
             -- kq_wd_k / kq_wd_q and the gkq generate above.  Nothing else about
-            -- this state changed and the completion condition is the
-            -- original's: the write still lands on the cycle it always did.
+            -- this state changed.
+            --
+            -- Task 20c: stage 2a registers the rounding sums and delays v1/idx1 to
+            -- v2/idx2; the write decode is gated on v2/idx2, so each place happens
+            -- one cycle later than before.  The completion condition is UNCHANGED:
+            -- on the edge that raises done, state is still S_EMIT and v2 holds the
+            -- last block, so the last place lands on that same edge, and the caller
+            -- reads k_mant/q_mant only after it sees done.  done therefore fires on
+            -- the cycle it always did (tb_l2norm_rs's cycle count is unchanged).
+            v2 <= v1; idx2 <= idx1;
+            for k in 0 to LANES-1 loop
+              ss_k(k) <= pk(k) + bias_k;
+              ss_q(k) <= pq(k) + bias_q;
+            end loop;
             if idx = NB and vf = '0' and v1 = '0' then
               done  <= '1';
               state <= S_IDLE;

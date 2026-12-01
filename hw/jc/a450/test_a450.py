@@ -375,11 +375,11 @@ puts "RESULT [llength $::a450_pb_expect] bad [llength $bad] ok $nt min [format %
 @pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
 def test_placed_share_refuses_the_unfloorplanned_card_and_accepts_the_closing_runs():
     """MEASURED fixtures: jccard_a450s1b (no pblocks, AltSpreadLogic_high) has 19 of 24 tiles
-    under 0.80 (min 0.022) and is refused; a450_hbm_7b_r6 (closed 450 MHz) and
+    under 0.80 and 17 under the tile refusal threshold 0.70 (min 0.022) and is refused; a450_hbm_7b_r6 (closed 450 MHz) and
     a450_hbm_9b_r2 (closed with the card's IP) pass all 24 (min 0.906, 0.910).  Per tile the
     threshold does not separate the two (5 unfloorplanned tiles pass); the build-level verdict
     (any failing tile refuses) does."""
-    assert _placed("jccard_a450s1b") == (24, 19, 5, 0.022)
+    assert _placed("jccard_a450s1b") == (24, 17, 7, 0.022)
     assert _placed("r6") == (24, 0, 24, 0.906)
     assert _placed("9b_r2") == (24, 0, 24, 0.910)
 
@@ -531,3 +531,240 @@ def test_card_reads_back_the_start_paths_after_route_when_split():
     g = _code(_read("build_a450.tcl"))
     assert "lassign [a450_start_readback $tc] prst ptog pa_ns rskew sfails" in g
     assert "foreach f $sfails { a4_check_fail $f }" in g
+
+
+# ---- border ports: two-column pblocks (docs/debugging/2026-11-28_a450-border-port-tiles.md) --
+PBTCL = os.path.join(HERE, "a450_pblocks.tcl")
+
+# MEASURED, xcvu35p (b225 results diag_iphard3.txt D3_*, diag_tile17.txt DT_*): port site
+# RPM_X, its clock region column, and the regions' SLICE RPM_X spans.
+SITE_RPM = {14: (3, 2344), 15: (3, 2520), 17: (4, 2904), 18: (4, 3136), 19: (4, 3240),
+            20: (5, 3344), 21: (5, 3520), 22: (5, 3616), 23: (5, 3720), 24: (5, 3880),
+            25: (6, 3984), 26: (6, 4160), 27: (6, 4256), 28: (6, 4360), 29: (6, 4520)}
+SPAN = {3: (2080, 2544), 4: (2608, 3216), 5: (3248, 3856), 6: (3888, 4496)}
+
+
+def _tcl(body, src=None):
+    script = (src if src is not None else "source %s\n" % PBTCL) + body
+    r = subprocess.run(["tclsh"], input=script, capture_output=True, text=True)
+    return r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_border_adj_on_the_measured_sites_finds_exactly_saxi_19_24_29():
+    body = ""
+    for n, (x, rpm) in sorted(SITE_RPM.items()):
+        lo, hi = SPAN[x]
+        body += 'puts "ADJ %d [a450_border_adj %d %d %d %d]"\n' % (n, rpm, lo, hi, x)
+    got = dict(re.findall(r"^ADJ (\d+) ?(\d*)$", _tcl(body), re.M))
+    assert len(got) == len(SITE_RPM)
+    assert {int(k): v for k, v in got.items() if v} == {19: "5", 24: "6", 29: "7"}
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_border_adj_ends_are_inside_left_border_and_bad_input():
+    out = _tcl('puts "A [a450_border_adj 3216 2608 3216 4]|[a450_border_adj 2608 2608 3216 4]"\n'
+               'puts "L [a450_border_adj 2600 2608 3216 4]"\n'
+               'puts "E [catch {a450_border_adj 2600 2608 3216 0}] [catch {a450_border_adj x 1 2 3}]"\n')
+    assert "A |\n" in out and "L 3\n" in out and "E 1 1\n" in out
+
+
+def _two_col_placed(cols, src=None):
+    body = """
+proc get_pblocks {args} { return {} }
+proc get_cells {args} { regexp {NAME == "([^"]*)"} [lindex $args end] -> n; return [list $n] }
+set ::a450_pb_expect [list [list 17 19 {} {} t17 4 {%s}] [list 18 20 {} {} t18 5]]
+proc a450_pb_regions {c} {
+  if {$c eq "t17"} { return [list {X4Y0 450 X4Y1 196 X5Y0 254 X5Y1 100} 1000 0] }
+  return [list {X5Y0 900 X6Y0 100} 1000 0]
+}
+lassign [a450_pblocks_placed] bad npb nt ni smin
+puts "RESULT bad [llength $bad] ok $nt min [format %%.3f $smin]"
+""" % cols
+    out = _tcl(body, src)
+    m = re.search(r"^RESULT bad (\d+) ok (\d+) min (\S+)$", out, re.M)
+    assert m, out
+    return int(m.group(1)), int(m.group(2)), float(m.group(3)), out
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_two_column_tile_counts_both_columns_and_one_column_tile_does_not():
+    # a tile 17 shape below the tile refusal threshold in X4 alone (0.646), 1.000 in X4+X5
+    assert _two_col_placed("4")[:3] == (1, 1, 0.646)
+    bad, ok, smin, out = _two_col_placed("4 5")
+    assert (bad, ok) == (0, 2) and smin == 0.9
+    assert "A450PB_PLACED tile 17 column X4+X5 " in out and "in_column 1.000" in out
+    # an entry with no column list (the pre-border 6-field shape) is its own column only
+    assert "A450PB_PLACED tile 18 column X5 " in out
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_two_column_teeth_mutant_counting_one_column_refuses():
+    src = open(PBTCL).read()
+    old = "[lsearch -exact -integer $cols $rx] >= 0"
+    assert src.count(old) == 1
+    mut = src.replace(old, "$rx == [lindex $cols 0]")
+    assert _two_col_placed("4 5", src=mut)[:3] == (1, 1, 0.646)
+
+
+_PB_STUBS = """
+array set ::RPM {BLI_HBM_AXI_INTF_X18Y0 3136 BLI_HBM_AXI_INTF_X19Y0 3240 BLI_HBM_AXI_INTF_X20Y0 3344}
+array set ::CR {BLI_HBM_AXI_INTF_X18Y0 X4Y0 BLI_HBM_AXI_INTF_X19Y0 X4Y0 BLI_HBM_AXI_INTF_X20Y0 X5Y0}
+array set ::SPN {4 {2608 3216} 5 {3248 3856}}
+array set ::PB {}
+set ::PBR {}
+proc a450_pb_span {x y} { return $::SPN($x) }
+proc get_cells {args} {
+  set a [lindex $args end]
+  if {[lsearch $args -of_objects] >= 0} {
+    if {[info exists ::PB($a)]} { return $::PB($a) }
+    regexp {AXI_(\\d+)} $a -> n; return "hc$n"
+  }
+  if {[regexp {g_t\\\\\\[(\\d+)\\\\\\]\\\\.tile} $a -> p]} { return "F/g_t\\[$p\\].tile" }
+  if {[regexp {g\\\\\\[(\\d+)\\\\\\]\\\\.lk} $a -> p]} { return "F/chain/g\\[$p\\].lk" }
+  return hbm
+}
+proc get_pins {args} {
+  set a [lindex $args end]
+  if {[regexp {AXI_(\\d+)_ARVALID} [join $args]] && [lsearch $args -filter] >= 0 && ![regexp DIRECTION [join $args]]} { return "bp[regexp -inline {\\d+} [lindex [regexp -inline {AXI_\\d+} [join $args]] 0]]" }
+  regexp {seg(\\d+)} $a -> n
+  if {[regexp {OUT} [join $args]]} { return "F/g_t\\[$::P($n)\\].tile/arv_reg/Q" }
+  return "hbm/AXI_$n/in"
+}
+proc get_nets {args} { regexp {(\\d+)} [lindex $args end] -> n; return "seg[scan $n %d]" }
+proc get_property {p o} {
+  switch $p { NAME { return $o } LOC { return "" } REF_NAME { return HBM_SNGLBLI_INTF_AXI }
+    RPM_X { return $::RPM($o) } GRID_RANGES { return $::PBR } }
+}
+proc get_sites {args} { return [lindex $args end] }
+proc get_clock_regions {args} { return $::CR([lindex $args end]) }
+proc create_pblock {n} { set ::PB($n) {}; lappend ::MADE $n; return $n }
+proc add_cells_to_pblock {pb c} { set ::PB($pb) [concat $::PB($pb) $c] }
+proc resize_pblock {pb a r} { lappend ::RANGES "$pb $r" }
+array set ::P {18 0 19 1 20 2}
+set ::MADE {}
+set ::RANGES {}
+"""
+
+
+def _pblocks_run(src=None):
+    body = _PB_STUBS + """
+set npb [a450_pblocks {F} "hbm/*" {18 19 20}]
+puts "NPB $npb MADE {$::MADE}"
+foreach r $::RANGES { puts "RANGE $r" }
+foreach e $::a450_pb_expect { puts "EXP [lindex $e 0] cols {[lindex $e 6]}" }
+puts "IN [lsort $::PB(pb_a450_x4)] | [lsort [expr {[info exists ::PB(pb_a450_x4_5)] ? $::PB(pb_a450_x4_5) : {}}]]"
+"""
+    return _tcl(body, src)
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_a450_pblocks_gives_the_border_tile_its_own_two_column_pblock():
+    out = _pblocks_run()
+    assert "NPB 3 MADE {pb_a450_x4_5 pb_a450_x4 pb_a450_x5}" in out, out
+    assert "RANGE pb_a450_x4_5 CLOCKREGION_X4Y0:CLOCKREGION_X5Y3" in out
+    assert "EXP 0 cols {4}" in out and "EXP 1 cols {4 5}" in out and "EXP 2 cols {5}" in out
+    assert "IN {F/chain/g[0].lk} {F/g_t[0].tile} | {F/chain/g[1].lk} {F/g_t[1].tile}" in out
+    assert re.search(r"^A450PB_BORDER tile 1 SAXI_19 site BLI_HBM_AXI_INTF_X19Y0 RPM_X 3240 "
+                     r"region X4Y0 slices 2608\.\.3216 adjacent X5 pblock pb_a450_x4_5", out, re.M)
+    assert re.search(r"^A450PB_BORDER tiles 1 pblocks 1$", out, re.M)
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_a450_pblocks_teeth_without_the_border_rule_tile_stays_in_one_column():
+    src = "source %s\nproc a450_border_adj {args} { return {} }\n" % PBTCL
+    out = _pblocks_run(src)
+    assert "NPB 2 MADE {pb_a450_x4 pb_a450_x5}" in out, out
+    assert "EXP 1 cols {4}" in out
+
+
+# ---- tile warn band (coordinator ruling, Task 20, 2026-11-29) --------------------------
+def _band(share_in, src=None):
+    k = int(round(share_in * 1000))
+    body = """
+proc get_pblocks {args} { return {} }
+proc get_cells {args} { regexp {NAME == "([^"]*)"} [lindex $args end] -> n; return [list $n] }
+set ::a450_pb_expect [list [list 21 23 {} {} t21 5]]
+set ::a450_pb_ip [list [list ipc 29 6 pb]]
+proc a450_pb_regions {c} {
+  if {$c eq "t21"} { return [list {X5Y0 %d X6Y1 %d} 1000 0] }
+  return [list {X6Y0 775 X7Y0 225} 1000 0]
+}
+lassign [a450_pblocks_placed] bad npb nt ni smin
+puts "RESULT bad [llength $bad] tiles $nt ip $ni warn [llength $::a450_pb_warn]"
+""" % (k, 1000 - k)
+    out = _tcl(body, src)
+    m = re.search(r"^RESULT bad (\d+) tiles (\d+) ip (\d+) warn (\d+)$", out, re.M)
+    assert m, out
+    return tuple(int(g) for g in m.groups()), out
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_tile_at_0775_warns_and_passes_tile_at_069_is_refused():
+    # the IP cell at 0.775 is refused in both: IP cells keep 0.80
+    (bad, nt, ni, nw), out = _band(0.775)
+    assert (bad, nt, ni, nw) == (1, 1, 0, 1)
+    assert re.search(r"^A450PB_PLACED_WARN tile 21: in_column 0\.775 \(refuse below 0\.70, warn below 0\.80\) "
+                     r"outside \{X6Y1:225\}$", out, re.M), out
+    assert re.search(r"^A450PB_PLACED tile 21 .* in_column 0\.775 .* WARN$", out, re.M)
+    (bad, nt, ni, nw), out = _band(0.69)
+    assert (bad, nt, nw) == (2, 0, 0) and "A450PB_PLACED_WARN" not in out
+    (bad, nt, ni, nw), out = _band(0.85)
+    assert (bad, nt, nw) == (1, 1, 0)
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_tile_band_teeth_old_080_refuses_0775():
+    src = open(PBTCL).read()
+    old = "set A450PB_TILE_MIN_IN 0.70\n"
+    assert src.count(old) == 1
+    (bad, nt, ni, nw), out = _band(0.775, src=src.replace(old, "set A450PB_TILE_MIN_IN 0.80\n"))
+    assert (bad, nt, nw) == (2, 0, 0)
+
+
+def test_gate_and_card_print_the_warn_lines():
+    b = open(os.path.join(REPO, "hw", "jc", "b225", "build_b225.tcl")).read()
+    c = open(os.path.join(REPO, "hw", "jc", "card", "build_card.tcl")).read()
+    assert 'foreach w $::a450_pb_warn { puts "B225HBM_PLACED_WARN $w" }' in b
+    assert 'foreach w $::a450_pb_warn { puts "JCCARD_A450_PBLOCKS_WARN $w" }' in c
+
+
+# ---- plan 2026-11-23-b-lanes-nwide Task 21 (R33): the levers card's IP chain list ----------
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_21_ip_chains_bsplit_is_the_b_gate_s_measured_list_and_the_levers_card_s_cells():
+    """a450_ip_chains_bsplit equals the B gate's b225_ip_chains (12/12 inside on full_400) cell
+    for cell, every cell exists in the levers card's block design on that HBM port, and the
+    a450 gate's own a450_ip_chains is unchanged (10 cells, bc_cdc0/1)."""
+    b225 = os.path.join(REPO, "hw", "jc", "b225", "b225_cdc.tcl")
+    r = subprocess.run(["tclsh"], input="source {%s}\nsource {%s}\nputs [a450_ip_chains_bsplit X]\n"
+                       "puts [b225_ip_chains X]\nputs [a450_ip_chains X]\n" % (PBTCL, b225),
+                       capture_output=True, text=True)
+    lines = r.stdout.splitlines()
+    assert len(lines) == 3, r.stdout + r.stderr
+    mine, gate, old = (l.split() for l in lines)
+    assert mine == gate and len(mine) == 24
+    assert len(old) == 20 and "X/bc_cdc0" in old and "X/bc_cdc0" not in mine
+    t = G.render_tcl(P, G.CLK_CORE_DEFAULT, {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1",
+                                              "JC_A_LEVERS": "1", "JC_B_LEVERS": "1"})
+    for i in range(0, len(mine), 2):
+        c = mine[i].split("/", 1)[1]
+        assert re.search(r"create_bd_cell[^\n]* %s\b" % re.escape(c), t), c
+    # the HBM-facing cells on their ports (the others are behind them on the same port)
+    for rs, port in (("ld_rs", 0), ("d_rs", 29), ("bc_rs0", 30), ("bc_rs1", 31), ("sc_rs", 16)):
+        assert re.search(r"\[get_bd_intf_pins %s/M_AXI\] \[get_bd_intf_pins hbm/SAXI_%02d\]" % (rs, port), t), rs
+        assert dict(zip(mine[0::2], mine[1::2]))["X/" + rs] == str(port), rs
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_21_teeth_ip_chains_bsplit_mutant_is_caught():
+    """Mutant: bc_ccw on SAXI 31 instead of 30.  The equality with the gate's list fails;
+    attribution control: the unmutated proc passes."""
+    b225 = os.path.join(REPO, "hw", "jc", "b225", "b225_cdc.tcl")
+    src = open(PBTCL).read()
+    i = src.index("proc a450_ip_chains_bsplit")
+    seg = src[i:src.index("\n}\n", i) + 3]
+    assert seg.count("bc_ccw 30") == 1
+    for body, want in ((seg.replace("bc_ccw 30", "bc_ccw 31"), False), (seg, True)):
+        r = subprocess.run(["tclsh"], input="source {%s}\n%s\nputs [expr {[a450_ip_chains_bsplit X] eq [b225_ip_chains X]}]\n"
+                           % (b225, body), capture_output=True, text=True)
+        assert r.stdout.strip() == ("1" if want else "0"), r.stdout + r.stderr

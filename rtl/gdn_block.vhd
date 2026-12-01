@@ -181,6 +181,7 @@
 -- measured register count for an unmeasured BRAM count, and Vivado is not
 -- being run.
 library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+use work.gdn_eng_pkg.all;
 
 entity gdn_block is
   generic(
@@ -246,7 +247,13 @@ entity gdn_block is
     -- producer is gdn_recur_pipe and it demonstrably cannot be stalled, so a
     -- refused column is a lost column.  Turning this off hides the only
     -- simulation-time detector that exists for it.
-    STRICT_PRODUCER : boolean := true
+    STRICT_PRODUCER : boolean := true;
+    -- LEVER H (plan 2026-11-23-b-lanes-nwide Task 9, spec 2.3): NB_ENG gdn_recur_pipe
+    -- engines in lockstep, engine e on the contiguous value heads e*G .. e*G+G-1,
+    -- G = VAL_HEADS/NB_ENG, which must be a multiple of KEY_HEADS so one knb/qsb read
+    -- feeds every engine (ruling R19).  1: today's block.
+    NB_ENG   : positive := 1;
+    EMIT_PAD : natural  := 0    -- gdn_emit_chain's, Task 11's deadline knob
   );
   port(
     clk : in std_logic;
@@ -351,7 +358,29 @@ entity gdn_block is
     -- was ever offered by gdn_recur_pipe and refused by gdn_emit_chain.  In
     -- hardware that column is gone; nothing else would say so.
     dbg_col_ready : out std_logic;
-    dbg_col_drop  : out std_logic
+    dbg_col_drop  : out std_logic;
+
+    -- ---- engines 1..NB_ENG-1 (lever H, ruling R22): slot k is engine k+1, heads GLOBAL
+    -- (k+1)*G + i, the same contracts as st_*/se_* above (state one cycle, exponents
+    -- combinational).  Unused at NB_ENG 1; inputs default to zeros. ----------------
+    stx_ren   : out std_logic_vector(eng_nx(NB_ENG)-1 downto 0);
+    stx_rhead : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    stx_rcol  : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    stx_rgrp  : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    stx_rdata : in  std_logic_vector(eng_nx(NB_ENG)*RECUR_LANES*16-1 downto 0)
+              := (others => '0');
+    stx_wen   : out std_logic_vector(eng_nx(NB_ENG)-1 downto 0);
+    stx_whead : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    stx_wcol  : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    stx_wgrp  : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    stx_wdata : out std_logic_vector(eng_nx(NB_ENG)*RECUR_LANES*16-1 downto 0);
+    sex_rhead : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    sex_rcol  : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    sex_rdata : in  s8_arr(0 to eng_nx(NB_ENG)-1) := (others => (others => '0'));
+    sex_wen   : out std_logic_vector(eng_nx(NB_ENG)-1 downto 0);
+    sex_whead : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    sex_wcol  : out nat_arr(0 to eng_nx(NB_ENG)-1);
+    sex_wdata : out s8_arr(0 to eng_nx(NB_ENG)-1)
   );
 end entity;
 
@@ -374,6 +403,13 @@ architecture rtl of gdn_block is
   -- the wrong rule is a statement about the mapping and the statement is
   -- false.  See P_HKQ below.
   constant NCOL   : integer := VAL_HEADS*DIM;   -- state columns per layer
+  -- LEVER H: the head group per engine, its columns, its v beats; the refusals (R19)
+  constant G_ENG  : positive := VAL_HEADS / NB_ENG;
+  constant NCOL_E : positive := G_ENG*DIM;
+  constant NBV_E  : positive := G_ENG*DIM/CONV_LANES;
+  constant NX     : positive := eng_nx(NB_ENG);
+  constant bad_nb_eng_not_divisor : natural := 0 - (VAL_HEADS mod NB_ENG);
+  constant bad_eng_group_not_key_multiple : natural := 0 - (G_ENG mod KEY_HEADS);
 
   -- ---- staging.  See the header note on why these are registers. ---------
   -- TRACK DISTRAM lever 2c, 2026-08-29.  qbuf and kbuf are the ASYMMETRIC pair:
@@ -420,10 +456,28 @@ architecture rtl of gdn_block is
   -- vbuf READ is taken in P_COL/P_DRAIN, and no path re-enters P_EXP/P_CVGO
   -- from there without passing P_IDLE.  Write phase and read phase are
   -- disjoint.
-  type vbuf_t is array (0 to NBV-1)
+  type vbuf_t is array (0 to NBV_E-1)
     of std_logic_vector(CONV_LANES*16-1 downto 0);
-  signal vbuf : vbuf_t := (others => (others => '0'));
-  attribute ram_style of vbuf : signal is "distributed";
+  -- LEVER H: bank e holds engine e's heads (the v segment is head-major); each bank is its
+  -- own distributed RAM with its own read, so the engines read in the same cycle.
+  -- Task 26 (2026-12-01, docs/debugging/2026-12-01_vbuf-ff-regression.md): the banks
+  -- were one array-of-arrays signal (vbank_t), indexed vbuf(e)(word) on both sides.
+  -- Vivado did NOT map that to LUT memory at ANY NB_ENG: it became ~98k flip-flops
+  -- (vbuf_reg[0][251][5]) on every top, undoing lever 2a.  Each bank is now its own
+  -- flat one-dimensional memory, declared inside the gvbank generate below, with the
+  -- 2026-08-29 pattern: one clocked indexed write, one asynchronous indexed read
+  -- (a concurrent assignment), no reset on the array.  The sequencer takes the read
+  -- word from vbrd(e) in the same cycle and under the same enable as before, so the
+  -- value and the schedule are unchanged.
+  type vbrd_t is array (0 to NB_ENG-1)
+    of std_logic_vector(CONV_LANES*16-1 downto 0);
+  signal vbrd   : vbrd_t;
+  -- the read word address, st_rh_i*DIM + st_rc_i over CONV_LANES: what the sequencer's
+  -- vword variable computed at the read, from the same two registers.  Clamped into the
+  -- bank so the concurrent read is in range on cycles where no read is taken (st_rh_i
+  -- spans VAL_HEADS, a bank G_ENG heads); on every cycle that DOES read it is the
+  -- identity, because st_rh_i < G_ENG there.
+  signal vraddr : integer range 0 to NBV_E-1 := 0;
   -- TRACK DISTRAM lever 2b, 2026-08-29.  knb and qsb are ALREADY head-granular
   -- on BOTH sides: gqsb/gknb write one whole DIM-element head (l2_q / l2_k) and
   -- P_HKQ reads one whole head.  So they become a KEY_HEADS-deep by DIM*16-wide
@@ -486,6 +540,12 @@ architecture rtl of gdn_block is
   -- ---- l2norm_rs ---------------------------------------------------------
   signal l2_start : std_logic := '0';
   signal l2_x     : std_logic_vector(DIM*16-1 downto 0) := (others => '0');
+  -- Task 20c (spec 2.8 item 2, 2026-11-30): l2_x's load enable, REGISTERED.  High in
+  -- exactly the cycles ph = P_L2GO (set with every `ph <= P_L2GO`, cleared by default
+  -- the next cycle; P_L2GO always leaves after one cycle).  It replaces the decode of
+  -- ph inside the sequencer, which at 225 MHz ran ph_reg -> LUT5 -> BUFGCE -> 1,994 CE
+  -- pins and missed (b225_3 full_nb1, -0.210).  Same cycle, same data.
+  signal l2_ld    : std_logic := '0';
   signal l2_done  : std_logic;
   signal l2_k     : std_logic_vector(DIM*16-1 downto 0);
   signal l2_q     : std_logic_vector(DIM*16-1 downto 0);
@@ -521,6 +581,23 @@ architecture rtl of gdn_block is
   signal rp_eo      : signed(7 downto 0);
   signal rp_resv    : std_logic;
   signal rp_errse   : std_logic;
+
+  -- ---- engines 1..NB_ENG-1 (lever H) ---------------------------------------
+  type u16_e is array (0 to NB_ENG-1) of unsigned(15 downto 0);
+  type s16_e is array (0 to NB_ENG-1) of signed(15 downto 0);
+  type wd_e  is array (0 to NB_ENG-1) of std_logic_vector(RECUR_LANES*16-1 downto 0);
+  type s40_e is array (0 to NB_ENG-1) of signed(39 downto 0);
+  signal rx_eg, rx_beta : u16_e := (others => (others => '0'));
+  signal rx_cse, rx_cev : s8_arr(0 to NB_ENG-1) := (others => (others => '0'));
+  signal rx_cvj : s16_e := (others => (others => '0'));
+  signal rx_ovalid, rx_olast, rx_resv, rx_errse : std_logic_vector(NB_ENG-1 downto 0);
+  signal rx_odata : wd_e;
+  signal rx_senew, rx_eo : s8_arr(0 to NB_ENG-1);
+  signal rx_acc  : s40_e;
+  signal colx_v  : std_logic_vector(NX-1 downto 0) := (others => '0');
+  signal colx_a  : std_logic_vector(NX*40-1 downto 0) := (others => '0');
+  signal colx_e  : std_logic_vector(NX*8-1 downto 0) := (others => '0');
+  signal colx_r  : std_logic_vector(NX-1 downto 0);
 
   -- ---- gdn_emit_chain ----------------------------------------------------
   signal ec_col_ready : std_logic;
@@ -691,17 +768,66 @@ begin
                o_se_new => rp_senew, o_acc => rp_acc, o_e_o => rp_eo,
                o_res_valid => rp_resv, o_err_se => rp_errse );
 
+  -- engine 0 is u_recur above; the copies, in lockstep with it (lever H)
+  rx_ovalid(0) <= rp_ovalid; rx_olast(0) <= rp_olast; rx_resv(0) <= rp_resv;
+  rx_errse(0) <= rp_errse; rx_odata(0) <= rp_odata; rx_senew(0) <= rp_senew;
+  rx_acc(0) <= rp_acc; rx_eo(0) <= rp_eo;
+  geng : for e in 1 to NB_ENG-1 generate
+    u_recx : entity work.gdn_recur_pipe
+      generic map ( DIM => DIM, LANES => RECUR_LANES, SLOTS => RECUR_SLOTS )
+      port map ( clk => clk, rst => rst,
+                 kq_we => rp_kq_we, kq_wsel => rp_kq_wsel,
+                 eg => rx_eg(e), beta => rx_beta(e), k_n => rp_kn, q_s => rp_qs,
+                 s_valid => rp_svalid, s_first => rp_sfirst,
+                 s_data => stx_rdata(e*RECUR_LANES*16-1 downto (e-1)*RECUR_LANES*16),
+                 c_tk0 => rp_ctk0, c_hsel => rp_chsel, c_se_j => rx_cse(e),
+                 c_e_v => rp_cev, c_v_j => rx_cvj(e),
+                 o_valid => rx_ovalid(e), o_last => rx_olast(e), o_data => rx_odata(e),
+                 o_se_new => rx_senew(e), o_acc => rx_acc(e), o_e_o => rx_eo(e),
+                 o_res_valid => rx_resv(e), o_err_se => rx_errse(e) );
+    -- the issue, write-back and exponent ports of engine e, on the shared counters
+    stx_ren(e-1)   <= st_ren_i;
+    stx_rhead(e-1) <= e*G_ENG + st_rh_i;
+    stx_rcol(e-1)  <= st_rc_i;
+    stx_rgrp(e-1)  <= st_rg_i;
+    sex_rhead(e-1) <= e*G_ENG + st_rh_i;
+    sex_rcol(e-1)  <= st_rc_i;
+    colx_v(e-1) <= rx_resv(e);
+    colx_a(e*40-1 downto (e-1)*40) <= std_logic_vector(rx_acc(e));
+    colx_e(e*8-1 downto (e-1)*8)   <= std_logic_vector(rx_eo(e));
+  end generate;
+  gx1 : if NB_ENG = 1 generate
+    stx_ren <= (others => '0'); stx_rhead <= (others => 0); stx_rcol <= (others => 0);
+    stx_rgrp <= (others => 0); sex_rhead <= (others => 0); sex_rcol <= (others => 0);
+  end generate;
+
+  -- LOCKSTEP, checked: every engine is the same pipeline fed on the same cycles, so its
+  -- valids are engine 0's.  The shared write-back counters rest on this.
+  lockchk : process(clk)
+  begin
+    if rising_edge(clk) and rst = '0' then
+      for e in 1 to NB_ENG-1 loop
+        assert rx_ovalid(e) = rp_ovalid and rx_resv(e) = rp_resv
+          report "gdn_block: engine " & integer'image(e) & " left lockstep with engine 0"
+          severity failure;
+      end loop;
+    end if;
+  end process;
+
   -- INSTANCE 2 OF 2 is inside here: gdn_emit_chain instantiates gdn_silu at
   -- SILU_LANES for the z gate.  This file does not and cannot share it with
   -- u_silu_conv; see the SILU COUNT note in the header.
   u_emit : entity work.gdn_emit_chain
     generic map ( HEADS => VAL_HEADS, DIM => DIM,
                   SILU_LANES => SILU_LANES, RMS_LANES => RMS_LANES,
-                  Q => Q, EPS => EPS, STRICT_PRODUCER => STRICT_PRODUCER )
+                  Q => Q, EPS => EPS, STRICT_PRODUCER => STRICT_PRODUCER,
+                  NB_ENG => NB_ENG, EMIT_PAD => EMIT_PAD )
     port map ( clk => clk, rst => rst,
                w_mant => w_mant, w_exp => w_exp,
                col_valid => rp_resv, col_acc => rp_acc, col_e_o => rp_eo,
                col_ready => ec_col_ready,
+               colx_valid => colx_v, colx_acc => colx_a, colx_e_o => colx_e,
+               colx_ready => colx_r,
                z_mant => z_mant, z_exp => z_exp,
                z_valid => z_valid, z_ready => z_ready,
                y_valid => y_valid, y_mant => y_mant, y_last => y_last,
@@ -770,14 +896,32 @@ begin
   -- obeat = nbeat between segments -- wrote nothing there and writes nothing
   -- here.  Without it a direct index would be an out-of-range access the flat
   -- form could not have.
-  pvbuf : process(clk) begin
-    if rising_edge(clk) then
-      if rst = '0' and co_valid = '1' and ph /= P_IDLE
-         and cv_seg_i > 1 and obeat < NBV then
-        vbuf(obeat) <= co_data;
-      end if;
-    end if;
+  --
+  -- Task 26: one flat memory per bank.  Bank e takes beats e*NBV_E .. (e+1)*NBV_E-1 at
+  -- word obeat - e*NBV_E, which is exactly (obeat / NBV_E, obeat mod NBV_E) of the
+  -- array-of-arrays form, and the union of the bank guards is `obeat < NBV` (NBV =
+  -- NB_ENG*NBV_E), the original guard.
+  vraddr_p : process(st_rh_i, st_rc_i)
+    variable w : integer;
+  begin
+    w := (st_rh_i*DIM + st_rc_i) / CONV_LANES;
+    if w < NBV_E then vraddr <= w; else vraddr <= 0; end if;
   end process;
+
+  gvbank : for e in 0 to NB_ENG-1 generate
+    signal vbuf : vbuf_t := (others => (others => '0'));
+    attribute ram_style of vbuf : signal is "distributed";
+  begin
+    pvbuf : process(clk) begin
+      if rising_edge(clk) then
+        if rst = '0' and co_valid = '1' and ph /= P_IDLE
+           and cv_seg_i > 1 and obeat >= e*NBV_E and obeat < (e+1)*NBV_E then
+          vbuf(obeat - e*NBV_E) <= co_data;
+        end if;
+      end if;
+    end process;
+    vbrd(e) <= vbuf(vraddr);
+  end generate;
 
   -- TRACK DISTRAM lever 2b: one indexed write each.  `kh < KEY_HEADS` is not a
   -- new condition -- the generates fired only for h in 0..KEY_HEADS-1, and kh's
@@ -800,9 +944,32 @@ begin
     end if;
   end process;
 
+  -- ---- the l2_x load (Task 20c) -----------------------------------------
+  -- The sequencer's former P_L2GO write, verbatim, under the registered l2_ld instead
+  -- of the ph decode.  `rst = '0'` is the sequencer's outer if/else, kept.
+  pl2x : process(clk)
+    variable khr : integer;   -- TRACK DISTRAM lever 2c
+  begin
+    if rising_edge(clk) then
+      if rst = '0' and l2_ld = '1' then
+        khr := kh mod KEY_HEADS;
+        -- TRACK DISTRAM lever 2c: the same whole head, gathered from the NBH banks at
+        -- the same address.  A for-loop inside THIS process is safe where a generate
+        -- would not be: l2_x has exactly one driver, this process, so a slice bound
+        -- containing the loop variable cannot collide with a second driver.
+        for j in 0 to NBH-1 loop
+          if l2_qk = '0' then
+            l2_x((j+1)*CONV_LANES*16-1 downto j*CONV_LANES*16) <= qbuf(j)(khr);
+          else
+            l2_x((j+1)*CONV_LANES*16-1 downto j*CONV_LANES*16) <= kbuf(j)(khr);
+          end if;
+        end loop;
+      end if;
+    end if;
+  end process;
+
   -- ---- the sequencer -----------------------------------------------------
   process(clk)
-    variable khr   : integer;   -- TRACK DISTRAM lever 2c
     variable vidx  : integer;   -- TRACK DISTRAM lever 2a
     variable vword : integer;
     variable vlane : integer;
@@ -811,10 +978,11 @@ begin
       if rst = '1' then
         ph <= P_IDLE;
         cv_start <= '0'; cv_sv <= '0'; cv_ren_i <= '0';
-        l2_start <= '0'; sp_start <= '0';
+        l2_start <= '0'; sp_start <= '0'; l2_ld <= '0';
         eseg_frz <= '0'; cv_done_r <= '0'; eseg_taken <= '0';
         rp_kq_we <= '0'; rp_svalid <= '0'; rp_sfirst <= '0';
         st_ren_i <= '0'; st_first_i <= '0'; st_wen <= '0'; se_wen <= '0';
+        stx_wen <= (others => '0'); sex_wen <= (others => '0');
         cv_taken <= '0'; sc_taken <= '0';
         seg <= 0; beat <= 0; obeat <= 0; kh <= 0; vh <= 0;
         col <= 0; grp <= 0; gapc <= 0; l2_qk <= '0';
@@ -822,9 +990,10 @@ begin
         errc_r <= '0'; errg_r <= '0'; errs_r <= '0'; drop_r <= '0';
       else
         -- one-cycle strobes
-        cv_start <= '0'; l2_start <= '0'; sp_start <= '0';
+        cv_start <= '0'; l2_start <= '0'; sp_start <= '0'; l2_ld <= '0';
         rp_kq_we <= '0'; cv_taken <= '0'; sc_taken <= '0';
         st_wen <= '0'; se_wen <= '0';
+        stx_wen <= (others => '0'); sex_wen <= (others => '0');
         cv_ren_i <= '0'; st_ren_i <= '0'; st_first_i <= '0';
         eseg_taken <= '0';
 
@@ -893,11 +1062,17 @@ begin
           st_wcol  <= wc;
           st_wgrp  <= wg;
           st_wdata <= rp_odata;
+          for e in 1 to NB_ENG-1 loop
+            stx_wen(e-1) <= '1';
+            stx_whead(e-1) <= e*G_ENG + wh;
+            stx_wcol(e-1) <= wc; stx_wgrp(e-1) <= wg;
+            stx_wdata(e*RECUR_LANES*16-1 downto (e-1)*RECUR_LANES*16) <= rx_odata(e);
+          end loop;
           if wg = NB_R-1 then
             wg <= 0;
             if wc = DIM-1 then
               wc <= 0;
-              if wh = VAL_HEADS-1 then wh <= 0; else wh <= wh + 1; end if;
+              if wh = G_ENG-1 then wh <= 0; else wh <= wh + 1; end if;
             else
               wc <= wc + 1;
             end if;
@@ -913,13 +1088,21 @@ begin
           se_whead <= rh;
           se_wcol  <= rc;
           se_wdata <= rp_senew;
+          for e in 1 to NB_ENG-1 loop
+            sex_wen(e-1) <= '1'; sex_whead(e-1) <= e*G_ENG + rh;
+            sex_wcol(e-1) <= rc; sex_wdata(e-1) <= rx_senew(e);
+            if rx_errse(e) = '1' then errs_r <= '1'; end if;
+          end loop;
+          for k in 0 to NX-1 loop
+            if colx_v(k) = '1' and colx_r(k) = '0' then drop_r <= '1'; end if;
+          end loop;
           if rc = DIM-1 then
             rc <= 0;
-            if rh = VAL_HEADS-1 then rh <= 0; else rh <= rh + 1; end if;
+            if rh = G_ENG-1 then rh <= 0; else rh <= rh + 1; end if;
           else
             rc <= rc + 1;
           end if;
-          if res_cnt < NCOL then res_cnt <= res_cnt + 1; end if;
+          if res_cnt < NCOL_E then res_cnt <= res_cnt + 1; end if;
           if rp_errse = '1' then errs_r <= '1'; end if;
           -- The synthesizable half of STRICT_PRODUCER.
           if ec_col_ready = '0' then drop_r <= '1'; end if;
@@ -1017,7 +1200,7 @@ begin
           when P_SEGN =>
             if seg = SEGS-1 then
               kh <= 0; l2_qk <= '0';
-              ph <= P_L2GO;
+              ph <= P_L2GO; l2_ld <= '1';
             else
               seg <= seg + 1;
               ec_rd_seg <= seg + 1;
@@ -1028,21 +1211,8 @@ begin
           -- ---- L2 norms.  l2norm_rs latches nothing (B-4), so l2_x is a
           -- register held for the whole invocation rather than a live slice.
           when P_L2GO =>
-            khr := kh mod KEY_HEADS;   -- TRACK DISTRAM lever 2c
-            -- TRACK DISTRAM lever 2c: the same whole head, gathered from the
-            -- NBH banks at the same address.  A for-loop inside THIS process
-            -- is safe where a generate would not be: l2_x has exactly one
-            -- driver, this process, so a slice bound containing the loop
-            -- variable cannot collide with a second driver.
-            for j in 0 to NBH-1 loop
-              if l2_qk = '0' then
-                l2_x((j+1)*CONV_LANES*16-1 downto j*CONV_LANES*16)
-                  <= qbuf(j)(khr);
-              else
-                l2_x((j+1)*CONV_LANES*16-1 downto j*CONV_LANES*16)
-                  <= kbuf(j)(khr);
-              end if;
-            end loop;
+            -- The l2_x load has moved to pl2x (above), under the registered l2_ld
+            -- (Task 20c), which is high in exactly this state's cycle.
             l2_start <= '1';
             ph <= P_L2WAIT;
 
@@ -1056,13 +1226,13 @@ begin
           when P_L2N =>
             if l2_qk = '0' then
               l2_qk <= '1';
-              ph <= P_L2GO;
+              ph <= P_L2GO; l2_ld <= '1';
             elsif kh = KEY_HEADS-1 then
               vh <= 0;
               ph <= P_SCADR;
             else
               kh <= kh + 1; l2_qk <= '0';
-              ph <= P_L2GO;
+              ph <= P_L2GO; l2_ld <= '1';
             end if;
 
           -- ---- scalar path, per value head.  Same B-4 treatment.
@@ -1139,6 +1309,9 @@ begin
             rp_qs      <= qsb(vh mod KEY_HEADS);
             rp_eg      <= eg_b(vh);
             rp_beta    <= beta_b(vh);
+            for e in 1 to NB_ENG-1 loop
+              rx_eg(e) <= eg_b(e*G_ENG + vh); rx_beta(e) <= beta_b(e*G_ENG + vh);
+            end loop;
             rp_kq_wsel <= '1' when (vh mod 2) = 1 else '0';
             rp_kq_we   <= '1';
             col <= 0; grp <= 0; gapc <= 0;
@@ -1173,7 +1346,7 @@ begin
                 end if;
               end if;
             else
-              if vh = VAL_HEADS-1 then
+              if vh = G_ENG-1 then
                 ph <= P_DRAIN;
               else
                 vh <= vh + 1;
@@ -1182,7 +1355,7 @@ begin
             end if;
 
           when P_DRAIN =>
-            if res_cnt = NCOL then ph <= P_WAITY; end if;
+            if res_cnt = NCOL_E then ph <= P_WAITY; end if;
 
           when P_WAITY =>
             if ec_done = '1' then ph <= P_IDLE; end if;
@@ -1207,10 +1380,19 @@ begin
           -- 16-bit lane inside the CONV_LANES-word beat; the lane select is a
           -- 4:1 mux on 16 bits, not a 4,096:1 mux on 16 bits.  Same cycle,
           -- same value.
-          vidx     := st_rh_i*DIM + st_rc_i;
+          vidx     := st_rh_i*DIM + st_rc_i;          -- within the head group
           vword    := vidx / CONV_LANES;
           vlane    := vidx mod CONV_LANES;
-          rp_cvj   <= signed(vbuf(vword)(vlane*16+15 downto vlane*16));
+          -- Task 26: vbrd(e) is bank e's asynchronous read at vraddr, which equals
+          -- vword here (st_rh_i < G_ENG on a read cycle); the assert holds the
+          -- clamp to that claim in every bench (synthesis ignores it).
+          assert vword = vraddr
+            report "gdn_block: vbuf read word outside its bank" severity failure;
+          rp_cvj   <= signed(vbrd(0)(vlane*16+15 downto vlane*16));
+          for e in 1 to NB_ENG-1 loop
+            rx_cvj(e) <= signed(vbrd(e)(vlane*16+15 downto vlane*16));
+            rx_cse(e) <= sex_rdata(e-1);
+          end loop;
         end if;
 
       end if;

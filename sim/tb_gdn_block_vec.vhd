@@ -41,6 +41,7 @@
 -- values under skew as well, which is strictly more than either bench alone.
 library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
 use std.textio.all;
+use work.gdn_eng_pkg.all;
 
 entity tb_gdn_block_vec is
   generic(
@@ -62,6 +63,9 @@ entity tb_gdn_block_vec is
     LAYERS      : positive := 2;
     CONV_LANES  : positive := 4;
     RECUR_LANES : positive := 4;
+    -- lever H (plan 2026-11-23-b-lanes-nwide Task 9): engines and the emit pad
+    NB_ENG      : positive := 1;
+    EMIT_PAD    : natural  := 0;
     RECUR_SLOTS : positive := 16;
     L2_LANES    : positive := 4;
     SILU_LANES  : positive := 8;
@@ -253,6 +257,14 @@ architecture sim of tb_gdn_block_vec is
   signal se_whead : integer range 0 to VAL_HEADS-1;
   signal se_wcol  : integer range 0 to DIM-1;
   signal se_wdata : signed(7 downto 0);
+  -- lever H: engines 1..NB_ENG-1 (slot k = engine k+1, global heads)
+  signal stx_ren, stx_wen, sex_wen : std_logic_vector(eng_nx(NB_ENG)-1 downto 0);
+  signal stx_rhead, stx_rcol, stx_rgrp, stx_whead, stx_wcol, stx_wgrp,
+         sex_rhead, sex_rcol, sex_whead, sex_wcol : nat_arr(0 to eng_nx(NB_ENG)-1);
+  signal stx_rdata, stx_wdata : std_logic_vector(eng_nx(NB_ENG)*RECUR_LANES*16-1 downto 0);
+  signal stx_rq : std_logic_vector(eng_nx(NB_ENG)*RECUR_LANES*16-1 downto 0)
+    := (others => '0');
+  signal sex_rdata, sex_wdata : s8_arr(0 to eng_nx(NB_ENG)-1);
 
   signal w_mant : std_logic_vector(DIM*16-1 downto 0) := (others => '0');
   signal w_exp  : integer := 12;
@@ -331,7 +343,8 @@ begin
                   Q => 12, EPS => 1.0e-6, SP_Q => 18,
                   CV_GAP => CV_GAP,
                   ISSUE_GAP => ISSUE_GAP, HEAD_GAP => HEAD_GAP,
-                  STRICT_PRODUCER => STRICT )
+                  STRICT_PRODUCER => STRICT,
+                  NB_ENG => NB_ENG, EMIT_PAD => EMIT_PAD )
     port map ( clk => clk, rst => rst,
                start => blk_start, layer => DUT_LAYER, tk0 => tk0,
                busy => busy,
@@ -353,6 +366,13 @@ begin
                se_rhead => se_rhead, se_rcol => se_rcol, se_rdata => se_rdata,
                se_wen => se_wen, se_whead => se_whead, se_wcol => se_wcol,
                se_wdata => se_wdata,
+               stx_ren => stx_ren, stx_rhead => stx_rhead, stx_rcol => stx_rcol,
+               stx_rgrp => stx_rgrp, stx_rdata => stx_rdata,
+               stx_wen => stx_wen, stx_whead => stx_whead, stx_wcol => stx_wcol,
+               stx_wgrp => stx_wgrp, stx_wdata => stx_wdata,
+               sex_rhead => sex_rhead, sex_rcol => sex_rcol, sex_rdata => sex_rdata,
+               sex_wen => sex_wen, sex_whead => sex_whead, sex_wcol => sex_wcol,
+               sex_wdata => sex_wdata,
                w_mant => w_mant, w_exp => w_exp, w_taken => w_taken,
                z_mant => z_mant, z_exp => z_exp,
                z_valid => z_valid, z_ready => z_ready,
@@ -458,6 +478,7 @@ begin
   -- nowhere else.
 
   st_rdata <= st_rq;
+  stx_rdata <= stx_rq;
 
   stmem_p : process
     variable a : integer;
@@ -487,10 +508,23 @@ begin
         a := st_rhead*DIM*NB_R + st_rcol*NB_R + st_rgrp;
         st_rq <= stmem(a);
       end if;
+      for e in 1 to NB_ENG-1 loop
+        if stx_wen(e-1) = '1' then
+          a := stx_whead(e-1)*DIM*NB_R + stx_wcol(e-1)*NB_R + stx_wgrp(e-1);
+          stmem(a) <= stx_wdata(e*RECUR_LANES*16-1 downto (e-1)*RECUR_LANES*16);
+        end if;
+        if stx_ren(e-1) = '1' then
+          a := stx_rhead(e-1)*DIM*NB_R + stx_rcol(e-1)*NB_R + stx_rgrp(e-1);
+          stx_rq(e*RECUR_LANES*16-1 downto (e-1)*RECUR_LANES*16) <= stmem(a);
+        end if;
+      end loop;
     end loop;
   end process;
 
   se_rdata <= semem(se_rhead*DIM + se_rcol);
+  gsex : for e in 1 to NB_ENG-1 generate
+    sex_rdata(e-1) <= semem(sex_rhead(e-1)*DIM + sex_rcol(e-1));
+  end generate;
 
   semem_p : process
   begin
@@ -503,6 +537,11 @@ begin
       if se_wen = '1' then
         semem(se_whead*DIM + se_wcol) <= se_wdata;
       end if;
+      for e in 1 to NB_ENG-1 loop
+        if sex_wen(e-1) = '1' then
+          semem(sex_whead(e-1)*DIM + sex_wcol(e-1)) <= sex_wdata(e-1);
+        end if;
+      end loop;
     end loop;
   end process;
 
@@ -616,7 +655,8 @@ begin
       end loop;
       for j in 0 to DIM-1 loop
         z_mant((j+1)*16-1 downto j*16) <=
-          std_logic_vector(to_signed(v_z(h*DIM + j), 16));
+          std_logic_vector(to_signed(v_z(((h / VAL_HEADS)*VAL_HEADS
+            + head_of(h mod VAL_HEADS, NB_ENG, VAL_HEADS))*DIM + j), 16));
       end loop;
       z_exp   <= to_signed(v_ze, 8);
       z_valid <= '1';
@@ -747,6 +787,7 @@ begin
         exit when cap_ready = '1';
       end loop;
     end procedure;
+    variable t_go : time := 0 ns;
   begin
     wait until loaded;
     rst <= '1';
@@ -792,12 +833,19 @@ begin
 
       blk_start <= '1';
       wait until rising_edge(clk);
+      t_go := now;
       blk_start <= '0';
       wait until rising_edge(clk);
       loop
         wait until rising_edge(clk);
         exit when busy = '0';
       end loop;
+      -- plan 2026-11-23-b-lanes-nwide: the block's own run, from the edge that samples
+      -- start to the first edge with busy low, in clock periods (1 ns).  A measurement for
+      -- sim/bphase27.sh, not a check.
+      report "BPHASE_BLOCK lanes=" & integer'image(RECUR_LANES)
+           & " engines=" & integer'image(NB_ENG) & " token="
+           & integer'image(t) & " cycles=" & integer'image((now - t_go) / 1 ns);
     end loop;
 
     for i in 1 to 16 loop wait until rising_edge(clk); end loop;

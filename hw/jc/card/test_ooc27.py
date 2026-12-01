@@ -17,8 +17,7 @@ REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 RUN_OOC27 = os.path.join(HERE, "run_ooc27.sh")
 OOC_TCL = os.path.join(HERE, "ooc_card_200.tcl")
 BUILD_CARD_TCL = os.path.join(HERE, "build_card.tcl")
-PATCH = os.path.join(REPO, "hw", "fk33", "results", "card_build20_2026-09-24",
-                      "build12_levers_off.patch")
+PATCH = os.path.join(REPO, "hw", "jc", "card", "levers_off.patch")
 
 
 def _dry_run(root, extra=(), flags=()):
@@ -149,7 +148,7 @@ def test_sh_pre_vivado_lever_grep_is_fatal():
     MAXOUT 8 present, BEFORE Vivado runs -- independent of whether Vivado's
     own elaboration trace ever reaches this script's log."""
     text = _sh_text()
-    for pat in ["FAST_POP : boolean := false", "NWIDE        => false,",
+    for pat in ["FAST_POP : boolean := false", "B_NWIDE       : boolean  := false;",
                 "SWEEP_PIPE => false, SCORE_EARLY => false)",
                 "PIPE         => true,", "WIDE         => true)",
                 "MAXOUT       => 8,"]:

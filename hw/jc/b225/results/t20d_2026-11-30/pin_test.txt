@@ -1,0 +1,5 @@
+PINT synth_1 status synth_design Complete! needs_refresh 0
+PINT s00 1 2'b01
+PINT s01 1 2'b10
+PINT s02 1 2'b11
+PINT_DONE

@@ -281,6 +281,7 @@ add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_head_emit.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_silu.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_y_emit.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_eng_pkg.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_emit_chain.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_capture.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_recur_pipe.vhd
@@ -291,6 +292,8 @@ add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_job_seq.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_tap_mem.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_w_mem.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_mem.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/mv_tsync.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_bxfer.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_axi.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_mem.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_store.vhd
@@ -307,6 +310,9 @@ add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/seq_opdec.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/seq_region_lock.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_issue.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_res.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/act_mem_dp.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/b_nfx.vhd
+add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_bsplit.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/rtl/fk33_llama_top.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/hw/fk33/rtl/fk33_bc_grant.vhd
 add_files -norecurse /home/orencollaco/GitHub/llama.vhdl/hw/fk33/rtl/fk33_card.vhd
@@ -335,6 +341,7 @@ set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vh
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_silu.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_y_emit.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_eng_pkg.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_emit_chain.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_capture.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_recur_pipe.vhd}]
@@ -345,6 +352,8 @@ set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vh
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_tap_mem.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_w_mem.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_mem.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/mv_tsync.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_bxfer.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_axi.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_mem.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_store.vhd}]
@@ -361,17 +370,20 @@ set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vh
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/seq_region_lock.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_issue.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_res.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/act_mem_dp.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/b_nfx.vhd}]
+set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/gdn_bsplit.vhd}]
 set_property FILE_TYPE {VHDL 2008} [get_files {/home/orencollaco/GitHub/llama.vhdl/rtl/fk33_llama_top.vhd}]
 # READ BACK.  A path that did not match leaves the file at VHDL-93 and
 # the failure is 400 lines later in a generated bd.v, naming neither
 # the file nor the standard.
-foreach f {/home/orencollaco/GitHub/llama.vhdl/rtl/bc_port_grant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_desc_adapter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_job_counter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_io.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_luts_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_gate.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_quant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_mac_array.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/divider_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_recip.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_rope.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_score_q12.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_softmax.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/imrope_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_twiddle.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_head_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_silu.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_y_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_emit_chain.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_capture.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_recur_pipe.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_scalar.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/l2norm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_job_seq.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_tap_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_w_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_store.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/model_cfg_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/llama_map_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/region_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/vec_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/swiglu_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/sampler_stream.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_desc_fetch.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_opdec.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_region_lock.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_issue.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_res.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fk33_llama_top.vhd} {
+foreach f {/home/orencollaco/GitHub/llama.vhdl/rtl/bc_port_grant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_desc_adapter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_job_counter.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/a_io.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_luts_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_gate.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_quant.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_mac_array.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/divider_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_recip.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_rope.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_score_q12.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_softmax.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/imrope_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_twiddle.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fixed_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/attn_kv_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_head_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_silu.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_y_emit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_eng_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_emit_chain.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_capture.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_recur_pipe.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_scalar.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/l2norm_rs.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_block.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_job_seq.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_tap_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_conv_w_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_exp_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/mv_tsync.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_bxfer.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_axi.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_state_store.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/model_cfg_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/llama_map_pkg.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/region_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/vec_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_rs_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/rmsnorm_bf_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/swiglu_mem.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/sampler_stream.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_desc_fetch.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_opdec.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_region_lock.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_issue.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/seq_vec_res.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/act_mem_dp.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/b_nfx.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/gdn_bsplit.vhd /home/orencollaco/GitHub/llama.vhdl/rtl/fk33_llama_top.vhd} {
     set t [get_property FILE_TYPE [get_files -quiet $f]]
     if {$t ne "VHDL 2008"} {
         error "FK33_CARD FAIL: $f is FILE_TYPE \"$t\", not VHDL 2008."
     }
 }
-puts "FK33_CARD 52 sources set to VHDL 2008 (the two wrapper tops stay VHDL-93)"
+puts "FK33_CARD 58 sources set to VHDL 2008 (the two wrapper tops stay VHDL-93)"
 update_compile_order -fileset sources_1
 
 #create_project $ProjectName ./$ProjectName -part xcvu33p-fsvh2104-2-e-es1

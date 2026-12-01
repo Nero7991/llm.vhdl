@@ -38,6 +38,7 @@ use std.textio.all;
 use work.util_pkg.all;
 use work.model_cfg_pkg.all;
 use work.llama_map_pkg.all;
+use work.gdn_eng_pkg.all;
 
 entity ooc_gdnadapt is
   generic(
@@ -77,6 +78,17 @@ entity ooc_gdnadapt is
     B_L2_LANES    : positive := 4;
     B_SILU_LANES  : positive := 8;
     B_RMS_LANES   : positive := 4;
+    -- llama_top's B_NWIDE (plan 2026-11-23-b-lanes-nwide), read inside gb_real's
+    -- gen_st_tier; default true as in llama_top.
+    B_NWIDE       : boolean  := true;
+    -- llama_top's B_NB_ENG (plan 2026-11-23-b-lanes-nwide Task 10), read inside gb_real
+    -- (gdn_block, gdn_state_store, the z order); default 1 as in llama_top.
+    B_NB_ENG      : positive := 1;
+    -- llama_top's B_CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 15): `gb_real`'s own
+    -- generate line now reads it (`if not B_BEHAV and not B_CLK_SPLIT`), and that line is
+    -- the first line of the body below.  Default false as in llama_top, so the body
+    -- elaborates exactly as before; the split B is rtl/gdn_bsplit.vhd, not this block.
+    B_CLK_SPLIT   : boolean  := false;
     -- Flattened-port widths.  Defaults cover the 9B region file
     -- (`region_max` is 12288 today, 17408 at 27B) and NREGION.
     AW          : positive := 16;
@@ -215,6 +227,10 @@ architecture rtl of ooc_gdnadapt is
   -- block text below needs no edit.  Line numbers are where each lives in
   -- llama_top.vhd at the time of extraction.
   constant NPORT     : natural  := NUNIT + NVOP;               -- :1092
+  -- B_CLK_SPLIT true would elaborate NO B here: the body is `gb_real`, whose generate is
+  -- `not B_CLK_SPLIT`, and the split B is rtl/gdn_bsplit.vhd (its own entity).  Refused
+  -- loudly rather than synthesised empty (plan 2026-11-23-b-lanes-nwide Task 15, review M4).
+  constant bad_ooc_gdnadapt_is_the_unsplit_b : natural := 0 - boolean'pos(B_CLK_SPLIT);
   -- A conditional expression is not legal in a constant declaration, so the
   -- override goes through a function.
   function pick_maxrows return positive is
@@ -275,7 +291,7 @@ begin
   qkv_exp(1) <= qkv_exp_1;
   qkv_exp(2) <= qkv_exp_2;
 
-  gb_real : if not B_BEHAV generate
+  gb_real : if not B_BEHAV and not B_CLK_SPLIT generate
     constant KH  : positive := SHAPE.key_heads;
     constant VH  : positive := SHAPE.val_heads;
     constant DM  : positive := SHAPE.head_dim;
@@ -374,6 +390,13 @@ begin
     signal se_rcol, se_wcol : integer range 0 to DM-1;
     signal se_rdata, se_wdata : signed(7 downto 0);
     signal se_wen : std_logic;
+    -- lever H: engines 1..B_NB_ENG-1 (slot k = engine k+1, global heads), between
+    -- gdn_block and gdn_state_store (plan 2026-11-23-b-lanes-nwide Task 10)
+    signal stx_ren, stx_wen, sex_wen : std_logic_vector(eng_nx(B_NB_ENG)-1 downto 0);
+    signal stx_rhead, stx_rcol, stx_rgrp, stx_whead, stx_wcol, stx_wgrp,
+           sex_rhead, sex_rcol, sex_whead, sex_wcol : nat_arr(0 to eng_nx(B_NB_ENG)-1);
+    signal stx_rdata, stx_wdata : std_logic_vector(eng_nx(B_NB_ENG)*B_RECUR_LANES*16-1 downto 0);
+    signal sex_rdata, sex_wdata : s8_arr(0 to eng_nx(B_NB_ENG)-1);
     -- Per layer for the same reason as stmem; se_* carries (head, col) only.
     constant SELY : positive := VH*DM;       -- state exponents per layer
     type semem_t is array (0 to NLY*SELY-1) of signed(7 downto 0);
@@ -414,6 +437,10 @@ begin
     -- elaboration, the out-of-range-natural idiom (Vivado ignores asserts).
     constant bad_const_hbm_without_state_axi : natural
            := 0 - boolean'pos(B_CONST_HBM and not B_STATE_AXI);
+    -- B_NB_ENG > 1 without the tier: the banks are gdn_state_store's, and the
+    -- behavioural stmem/semem arm serves engine 0 only.  Refused the same way.
+    constant bad_nb_eng_without_state_axi : natural
+           := 0 - boolean'pos(B_NB_ENG > 1 and not B_STATE_AXI);
 
     -- THE STORE'S CONSTANT FACES, B_CONST_HBM only.  Defaulted to zero so
     -- nothing changes unless `gen_st_tier` drives them.
@@ -540,7 +567,8 @@ begin
         LAYERS => NLY, CONV_LANES => B_CONV_LANES,
         RECUR_LANES => B_RECUR_LANES, RECUR_SLOTS => B_RECUR_SLOTS,
         L2_LANES => B_L2_LANES, SILU_LANES => B_SILU_LANES,
-        RMS_LANES => B_RMS_LANES, STRICT_PRODUCER => STRICT)
+        RMS_LANES => B_RMS_LANES, STRICT_PRODUCER => STRICT,
+        NB_ENG => B_NB_ENG)
       port map(
         clk => clk, rst => rst,
         start => gb_start, layer => b_layer, tk0 => b_tk0, busy => b_busy,
@@ -568,7 +596,14 @@ begin
         y_valid => y_valid, y_mant => y_mant, y_last => y_last,
         y_exp => b_yexp, done => b_done,
         err_conv => open, err_g => open, err_se => open, y_sat => open,
-        dbg_col_ready => open, dbg_col_drop => open);
+        dbg_col_ready => open, dbg_col_drop => open,
+        stx_ren => stx_ren, stx_rhead => stx_rhead, stx_rcol => stx_rcol,
+        stx_rgrp => stx_rgrp, stx_rdata => stx_rdata,
+        stx_wen => stx_wen, stx_whead => stx_whead, stx_wcol => stx_wcol,
+        stx_wgrp => stx_wgrp, stx_wdata => stx_wdata,
+        sex_rhead => sex_rhead, sex_rcol => sex_rcol, sex_rdata => sex_rdata,
+        sex_wen => sex_wen, sex_whead => sex_whead, sex_wcol => sex_wcol,
+        sex_wdata => sex_wdata);
 
     -- ---- memories 1 and 2, in one of two forms --------------------------
     -- FALSE: every GDN layer's state on chip.  MEASURED at 5,472 RAMB36
@@ -690,7 +725,8 @@ begin
                     -- give back more logic than the banked memories take, so
                     -- CLB pressure falls on a card that places at 99.81% CLB.
                     -- 8-10226 and 8-7186 are zero in every arm.
-                    NWIDE        => true,
+                    NWIDE        => B_NWIDE,
+                    NB_ENG       => B_NB_ENG,
                     MAXOUT       => 8,
                     PIPE         => true,
                     WIDE         => true)
@@ -744,7 +780,14 @@ begin
           w_wdata => bst_wdata_i, w_wstrb => bst_wstrb_i,
           w_wlast => bst_wlast_i,
           w_bvalid => bst_bvalid, w_bready => bst_bready_i,
-          w_bresp => bst_bresp);
+          w_bresp => bst_bresp,
+          stx_ren => stx_ren, stx_rhead => stx_rhead, stx_rcol => stx_rcol,
+          stx_rgrp => stx_rgrp, stx_rdata => stx_rdata,
+          stx_wen => stx_wen, stx_whead => stx_whead, stx_wcol => stx_wcol,
+          stx_wgrp => stx_wgrp, stx_wdata => stx_wdata,
+          sex_rhead => sex_rhead, sex_rcol => sex_rcol, sex_rdata => sex_rdata,
+          sex_wen => sex_wen, sex_whead => sex_whead, sex_wcol => sex_wcol,
+          sex_wdata => sex_wdata);
 
       u_jobseq : entity work.gdn_job_seq
         generic map(VAL_HEADS => VH, DIM => DM, KEY_HEADS => KH,
@@ -1316,7 +1359,7 @@ begin
             if z_valid = '0' and h < VH then
               -- Was a DM-way parallel read `zb(h*DM + j)` for all j.  Word
               -- `h` holds exactly those DM elements in the same bit order.
-              z_mant <= zbw(h);
+              z_mant <= zbw(head_of(h, B_NB_ENG, VH));   -- the chain's order (R20)
               z_valid <= '1';
             elsif z_valid = '1' and z_ready = '1' then
               z_valid <= '0';

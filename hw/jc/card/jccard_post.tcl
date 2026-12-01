@@ -152,3 +152,158 @@ proc jccard_a450_cdc_split {rows rules {refuse_ids {CDC-10}}} {
   }
   return [list $hits $refused $unknown]
 }
+
+# ---- plan 2026-11-23-b-lanes-nwide Task 21: the B levers card's report_cdc scan ----------
+# The allowed list is the B gate's own (hw/jc/b225/b225_cdc.tcl b225_cdc_rules, sourced, not
+# copied), called with the card's cells.  The card and the gate share B's cell shape
+# (<bd>/card/inst/u/gb_split.u_bsplit and <bd>/card/inst/u/gnmx.u_nfx; the gate's bd is
+# b225_i, the card's u_bd/jcc_i), so the gdn_bsplit cell is the prefix parameter.  The one
+# source that differs is the static base registers' (static_state_base,
+# static_state_base_lb): the gate's stand-in sequencer bstub drives bst_state_base, while
+# on the card the host writes it, and bst_const_base, into the seam's r_bst_base and
+# r_bcb_base (rtl/fk33_seam.vhd A_BST_*, A_BCB_*).  NOT MEASURED on a card report yet (no
+# levers card has been built): the first card build re-reads these rows by name.
+#
+# jccard_b_base_src <bd>: that source register's regexp, for b225_cdc_rules' <base_src>.
+proc jccard_b_base_src {bd} {
+  return "[a450_re_quote $bd]/fk33_seam_0/inst/r_(bst|bcb)_base_reg"
+}
+
+# jccard_b_touch_re <bd>: the pins a B row starts or ends on: the split B, gnmx (llama_top's
+# read mux and b_nfx), the grant and C's three converters (the levers card's new crossings,
+# gen_jc_card.py Task 16).  Anchored.
+proc jccard_b_touch_re {bd} {
+  set b [a450_re_quote $bd]
+  return "^$b/(card/inst/u/(gb_split\\.u_bsplit|gnmx\\.)|bcgrant/|bc_(cc0|cc1|ccw)/)"
+}
+
+# jccard_b_cdc_eval <txt> <rules> <touch_re> <need>: report_cdc -details text read by the
+# gate's scan (a450_cdc_scan: every Critical and Warning row against <rules>).  Of the rows
+# no rule names, the ones whose source or destination matches <touch_re> are B's
+# unexpected rows (rows elsewhere on the card are build_card.tcl's other scans' business).
+# <need> is b225_cdc_need's labels: each must be hit, or the scan is vacuous (the gate's
+# rule).  Returns {unexpected missing hits}: the unexpected B rows, the needed labels not
+# hit, the dict label -> count, and the summary-count failure (Task 21 follow-up): the gate's
+# own a450_cdc_verdict judges the Critical+Warning count the report's summary tables state
+# against the rows parsed; only that line of its verdict is taken (its other lines are A's
+# needs, judged by the split's own scan), so a report the parse misread is refused.
+proc jccard_b_cdc_eval {txt rules touch_re need} {
+  lassign [a450_cdc_scan $txt $rules] nsum nrows bad hits
+  set cnt [lsearch -all -inline -glob [a450_cdc_verdict $nsum $nrows {} [dict create fifo_wp_gray 1 fifo_rp_gray 1]] \
+           "report_cdc: summary counts *"]
+  set unexp {}
+  foreach l $bad {
+    if {![regexp {^(\S+) (\S+) (\S+) -> (\S+)$} $l -> id sev src dst]} { lappend unexp $l; continue }
+    if {[regexp -- $touch_re $src] || [regexp -- $touch_re $dst]} { lappend unexp $l }
+  }
+  set miss {}
+  foreach n $need { if {![dict exists $hits $n]} { lappend miss $n } }
+  return [list $unexp $miss $hits $cnt]
+}
+
+# ---- Task 21 follow-up: the B allowed list's NAMES, checked after synthesis ----------------
+# The B rules are regexps on report_cdc PIN names, measured on the gate (b225_i).  A rule
+# whose register is named differently on the card would only show after route, as an
+# unlisted row.  So after synthesis, before placement, every rule's source and destination
+# must name at least one CELL of the synthesised netlist, and each of the two seam base
+# registers (r_bst_base, r_bcb_base) must exist; refused early as JCCARD_B_CDC_NAMES.
+#
+# jccard_b_base_regs <bd>: {label regexp} for each seam base register (cell names, anchored).
+proc jccard_b_base_regs {bd} {
+  set s "^[a450_re_quote $bd]/fk33_seam_0/inst"
+  set IX {\[\d+(?::\d+)?\]}
+  return [list r_bst_base "$s/r_bst_base_reg$IX\$" r_bcb_base "$s/r_bcb_base_reg$IX\$"]
+}
+
+# jccard_b_cell_re <pin_re>: a rule's pin regexp turned into the regexp of the cell that owns
+# the pin, by removing the trailing pin.  The forms the B rules use, each MEASURED on the
+# gate's report: a register pin /C or /D; a DSP48E2's internal output or input pin
+# (/DSP_OUTPUT_INST/ALU_OUT[i], /DSP_A_B_DATA_INST/A|B[i]), where the cell may be the
+# macro or its internal cell; the fabric-or-DSP alternation of static_state_base_lb; a
+# LUTRAM's /DP/CLK, macro or internal cell.  Anything else is an error (a new rule shape
+# must be added here by name, not guessed).
+proc jccard_b_cell_re {re} {
+  set IX {\[\d+(?::\d+)?\]}
+  set forms [list \
+    "($IX/D|/DSP_OUTPUT_INST/ALU_OUT$IX)\$" "($IX|(/DSP_OUTPUT_INST)?)\$" \
+    "/DSP_OUTPUT_INST/ALU_OUT$IX\$"         "(/DSP_OUTPUT_INST)?\$" \
+    "/DSP_A_B_DATA_INST/(A|B)$IX\$"         "(/DSP_A_B_DATA_INST)?\$" \
+    "/DP/CLK\$"                             "(/DP)?\$" \
+    "/C\$"                                  "\$" \
+    "/D\$"                                  "\$"]
+  foreach {suf rep} $forms {
+    set n [string length $suf]
+    if {[string range $re end-[expr {$n - 1}] end] eq $suf} {
+      return "[string range $re 0 end-$n]$rep"
+    }
+  }
+  error "jccard_b_cell_re: no known pin form at the end of '$re'"
+}
+
+# The rules the name check does NOT require (Task 21 review minor 1): static_state_base has
+# matched 0 rows since Task 20c moved the static crossings to lbase_* (MEASURED, full_400:
+# cdc_rescan_full_400.txt `CRS_with RULE static_state_base 0`), so requiring its cells could
+# stop a build over a rule that guards nothing.  It stays on the allowed list itself.
+set JCCARD_B_NAMES_SKIP {static_state_base}
+
+# jccard_b_cdc_names <rules> <bd> <roots>: the cells under each of <roots> (hierarchical cell
+# names: B, gnmx's b_nfx, the seam, the clock converters), gathered with get_cells (stubbed
+# in the tests), against every rule's source and destination and the two base registers.
+# Returns {fails lines}: one line per rule ("rule <lab> src <n> dst <n>") and per base
+# register ("base <lab> <n>"), and the failures by name.
+proc jccard_b_cdc_names {rules bd roots} {
+  set names {}
+  foreach r $roots {
+    foreach c [get_cells -quiet $r] { lappend names $c }
+    foreach c [get_cells -quiet -hierarchical -filter "NAME =~ \"$r/*\""] { lappend names $c }
+  }
+  set fails {}; set lines [list "cells [llength $names] roots [llength $roots]"]
+  foreach rule $rules {
+    lassign $rule lab sp dp csx cdx
+    if {[lsearch -exact $::JCCARD_B_NAMES_SKIP $lab] >= 0} {
+      lappend lines "rule $lab skipped (0 rows since Task 20c; still on the allowed list)"
+      continue
+    }
+    set ns 0; set nd 0
+    # a rule may carry its own cell regexps (4th and 5th elements: lbase_base_q, whose pin
+    # forms include phys_opt push-outs that do not exist after synthesis)
+    set cs [expr {$csx ne "" ? $csx : [jccard_b_cell_re $sp]}]
+    set cd [expr {$cdx ne "" ? $cdx : [jccard_b_cell_re $dp]}]
+    foreach n $names {
+      if {$ns == 0 && [regexp -- $cs $n]} { incr ns }
+      if {$nd == 0 && [regexp -- $cd $n]} { incr nd }
+      if {$ns && $nd} break
+    }
+    lappend lines "rule $lab src $ns dst $nd"
+    if {!$ns} { lappend fails "rule $lab: no cell matches the source $cs" }
+    if {!$nd} { lappend fails "rule $lab: no cell matches the destination $cd" }
+  }
+  foreach {lab re} [jccard_b_base_regs $bd] {
+    set k 0
+    foreach n $names { if {[regexp -- $re $n]} { incr k } }
+    lappend lines "base $lab $k"
+    if {!$k} { lappend fails "base $lab: no cell matches $re" }
+  }
+  return [list $fails $lines]
+}
+
+# jccard_b_base_drivers <bs>: the cells actually driving B's static base inputs
+# (bst_state_base*, bst_const_base*), compressed (bit indexes folded), so a refusal shows the
+# real names.  Returns {port {cells...}} pairs.
+proc jccard_b_base_drivers {bs} {
+  set out {}
+  foreach port {bst_state_base bst_const_base} {
+    set pins [get_pins -quiet -of_objects $bs -filter "NAME =~ \"*/$port*\""]
+    set drv {}
+    if {[llength $pins] > 0} {
+      set nets [get_nets -quiet -of_objects $pins]
+      if {[llength $nets] > 0} {
+        foreach p [get_pins -quiet -leaf -of_objects $nets -filter {DIRECTION == OUT}] {
+          lappend drv [regsub -all {\[\d+\]} [regsub {/[^/]+$} $p {}] {[*]}]
+        }
+      }
+    }
+    lappend out $port [lsort -unique $drv]
+  }
+  return $out
+}

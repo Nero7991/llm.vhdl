@@ -1,0 +1,45 @@
+{
+ "tb": "tb_bmover_phases",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/mv_tsync.vhd",
+  "rtl/async_fifo.vhd",
+  "rtl/gdn_bxfer.vhd",
+  "rtl/gdn_eng_pkg.vhd",
+  "rtl/gdn_conv_tap_mem.vhd",
+  "rtl/gdn_conv_w_mem.vhd",
+  "rtl/gdn_exp_mem.vhd",
+  "rtl/gdn_job_seq.vhd",
+  "rtl/gdn_state_axi.vhd",
+  "rtl/gdn_state_mem.vhd",
+  "rtl/gdn_state_store.vhd",
+  "sim/tb_bmover_phases.vhd"
+ ],
+ "stop_time": "10sec",
+ "timeout_s": 1800,
+ "pass_re": "\\(report note\\): tb_bmover_phases: PASS, checks=",
+ "generics": [
+  "-gNB_ENG=2",
+  "-gRD_LAT=40",
+  "-gCLK_SPLIT=true",
+  "-gACLK_PS=2222",
+  "-gBCLK_PS=4444",
+  "-gBOFF_PS=0",
+  "-gRST_MID=0",
+  "-gRST_SV=0"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "R2",
+   "file": "rtl/gdn_state_store.vhd",
+   "why": "R2 with no mid-save reset (RST_SV 0): the save FIFO's writer is never reset but only the start-up reset happens, before any save, so its pointer is 0 and the omission is unobservable; the kill is attributable to the mid-save reset. R1 is NOT in this table (Step 5 ruling): its oracle, gdn_bxfer's rck, fires at any reset including the start-up one, so no RST_MID/RST_SV setting can serve as its attribution control; its control is Z0, the unmutated store passing with rck active.",
+   "old": "               save_wrst => brst_w,\n",
+   "new": "               save_wrst => '0',\n",
+   "expect": "PASS"
+  }
+ ]
+}

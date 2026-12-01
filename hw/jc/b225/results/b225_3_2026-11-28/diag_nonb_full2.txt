@@ -1,0 +1,7 @@
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 29
+JCCARD_B_CELLS hoisted candidates 30 accepted 30 refused 0
+DN_NONB_SLR0_PRIMS 33 removed_by_opt 0
+DN_NONB b225_i/card/inst/u/bstub/bp.k LUT6 prims 31 regions {X2Y3} nbr_in_B 2449 nbr_other 4260
+DN_NONB b225_i/card/inst/u/bstub/bp.st LUT6 prims 2 regions {X2Y3} nbr_in_B 15 nbr_other 23
+DN_DONE

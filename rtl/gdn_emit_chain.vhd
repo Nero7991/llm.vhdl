@@ -64,7 +64,27 @@
 -- needed.  If gdn_recur_pipe ever gets faster than ~270 cycles per head this
 -- becomes a real race and head_emit needs a double-buffered output register
 -- too.  It is checked at run time below rather than left as a comment.
+--
+-- AT NB_ENG > 1 THAT RACE IS REAL, and RESULT_LATCH is the remedy (lever H, plan
+-- 2026-11-23-b-lanes-nwide Task 8b).  Three lockstep engines at 1,024 cycles per head
+-- finish their heads together, so the last-served engine's result waits through two
+-- whole services and then its own gate and norm before the old rn_done ack; its column
+-- store's other bank fills first and the next head's columns are refused (MEASURED,
+-- sim/tb_gdn_emit_chain_nb3.vhd: engine 2 refused at cycle 2049, the third head period).
+-- With RESULT_LATCH the chain copies the served engine's (o_mant, o_e_head) into ONE
+-- register of its own at pickup and acks there, so the deadline becomes pickup, not
+-- rn_done.  One DIM*16 register in the chain, not one per engine inside gdn_head_emit:
+-- only one head is ever being normed, so one copy is enough, and it also takes the
+-- NB_ENG-way result mux off rmsnorm_bf's combinational x_mant read.  NB_ENG = 1 does not
+-- elaborate it and is cycle-identical to the chain before it.
+-- The ACK at pickup is what clears the deadline; the LATCH is what keeps the norm's input
+-- stable once the ack has released head_emit, and it is REQUIRED, not defensive.  MEASURED
+-- (Task 8b): with the ack at pickup and no latch, a late-z elastic run overwrote the served
+-- head_emit's o_mant at pickup+141..168, inside the norm.  At RMS_LANES 4 the values still
+-- matched, because rmsnorm_bf's last x_mant read lands first; at RMS_LANES 1 they do not
+-- (Task 8b review: 1850 of 3072 y wrong).  sim/tb_gdn_emit_chain_nb3_latch.vhd gates it.
 library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+use work.gdn_eng_pkg.all;
 
 entity gdn_emit_chain is
   generic(
@@ -147,7 +167,19 @@ entity gdn_emit_chain is
     -- col_ready never falls, so this is free at LANES = 32; at LANES = 64 it
     -- fires, which is the point.  Simulation only -- an assertion synthesizes
     -- to nothing -- so it costs no area and is worth leaving on.
-    STRICT_PRODUCER : boolean := false
+    STRICT_PRODUCER : boolean := false;
+    -- LEVER H (plan 2026-11-23-b-lanes-nwide Task 8, spec 2.3): NB_ENG recurrence engines,
+    -- each with its own gdn_head_emit, share ONE norm/gate/serialise chain, which serves
+    -- their folded heads in the fixed order head_of(n) (rtl/gdn_eng_pkg.vhd) and writes
+    -- y by head.  z must be offered in the same order.  1: today's chain.
+    NB_ENG   : positive := 1;
+    -- Idle cycles added to every head's service after its serialisation (Task 11's
+    -- deadline bisection, ruling R35).  0 is the shipping configuration.
+    EMIT_PAD : natural  := 0;
+    -- Task 8b: at NB_ENG > 1, latch the served head's result at pickup and ack
+    -- gdn_head_emit there (see the header's timing argument).  Ignored at NB_ENG = 1,
+    -- which keeps the rn_done ack.  false at NB_ENG > 1 is the teeth control only.
+    RESULT_LATCH : boolean := true
   );
   port(
     clk : in std_logic;
@@ -163,6 +195,11 @@ entity gdn_emit_chain is
     col_acc   : in  signed(39 downto 0);
     col_e_o   : in  signed(7 downto 0);
     col_ready : out std_logic;
+    -- engines 1..NB_ENG-1 (slot k is engine k+1), same contract as col_*
+    colx_valid : in  std_logic_vector(eng_nx(NB_ENG)-1 downto 0) := (others => '0');
+    colx_acc   : in  std_logic_vector(eng_nx(NB_ENG)*40-1 downto 0) := (others => '0');
+    colx_e_o   : in  std_logic_vector(eng_nx(NB_ENG)*8-1 downto 0) := (others => '0');
+    colx_ready : out std_logic_vector(eng_nx(NB_ENG)-1 downto 0);
 
     -- ---- z gate input, one head at a time --------------------------------
     -- Presented as a parallel bus with its exponent; latched when the head
@@ -194,12 +231,32 @@ end entity;
 architecture rtl of gdn_emit_chain is
 
   -- ---- head_emit ---------------------------------------------------------
-  signal he_ready  : std_logic;
+  type mant_arr is array (0 to NB_ENG-1) of std_logic_vector(DIM*16-1 downto 0);
+  signal he_ready_v, he_done_v, he_sat_v : std_logic_vector(NB_ENG-1 downto 0);
+  signal he_ack_v  : std_logic_vector(NB_ENG-1 downto 0) := (others => '0');
+  signal he_mant_v : mant_arr;
+  signal he_e_v    : s8_arr(0 to NB_ENG-1);
+  -- the engine whose head is being served, held from pickup to the end of S_SER
+  signal eng_q     : integer range 0 to NB_ENG-1 := 0;
   signal he_done   : std_logic;
   signal he_mant   : std_logic_vector(DIM*16-1 downto 0);
   signal he_e_head : signed(7 downto 0);
   signal he_sat    : std_logic;
   signal he_ack    : std_logic := '0';
+  signal ye_head   : integer range 0 to HEADS-1 := 0;
+  signal padc      : integer range 0 to EMIT_PAD := 0;
+  constant bad_nb_eng_not_divisor : natural := 0 - (HEADS mod NB_ENG);
+  -- Task 8b: the result latch is in force (NB_ENG > 1 only)
+  constant LATCH_RES : boolean := RESULT_LATCH and NB_ENG > 1;
+  signal res_mant  : std_logic_vector(DIM*16-1 downto 0) := (others => '0');
+  signal res_e     : signed(7 downto 0) := (others => '0');
+  -- the served head's saturation, latched with it (review m1): set at pickup, cleared
+  -- where the unlatched chain acked, so y_sat covers the head through its norm as at
+  -- NB_ENG 1 rather than for the 2 cycles head_emit's sat_r survives an ack at pickup
+  signal res_sat   : std_logic := '0';
+  -- what rmsnorm_bf reads: the latch, or (NB_ENG = 1) head_emit's held register
+  signal rn_x_mant : std_logic_vector(DIM*16-1 downto 0);
+  signal rn_x_e    : signed(7 downto 0);
 
   -- ---- per-block weight latch --------------------------------------------
   -- WHY THIS REGISTER EXISTS.  rmsnorm_bf reads w combinationally, and it is
@@ -249,7 +306,7 @@ architecture rtl of gdn_emit_chain is
   signal si_wr  : integer range 0 to SI_BEATS := 0;   -- feed counter
   signal si_rd  : integer range 0 to SI_BEATS := 0;   -- collect counter
 
-  type state_t is (S_IDLE, S_GATE, S_RMS, S_SER, S_WAITBLK);
+  type state_t is (S_IDLE, S_GATE, S_RMS, S_SER, S_PAD, S_WAITBLK);
   signal state : state_t := S_IDLE;
 
   signal head  : integer range 0 to HEADS := 0;
@@ -266,7 +323,21 @@ architecture rtl of gdn_emit_chain is
 
 begin
 
-  col_ready <= he_ready;
+  -- the served engine's result, the only one rmsnorm and the gate read
+  he_done   <= he_done_v(eng_q) when NB_ENG > 1 else he_done_v(0);
+  he_mant   <= he_mant_v(eng_q);
+  he_e_head <= he_e_v(eng_q);
+  he_sat    <= res_sat when LATCH_RES else
+               '0' when he_sat_v = (he_sat_v'range => '0') else '1';
+  rn_x_mant <= res_mant when LATCH_RES else he_mant;
+  rn_x_e    <= res_e    when LATCH_RES else he_e_head;
+  col_ready <= he_ready_v(0);
+  gxr : for k in 0 to NB_ENG-2 generate
+    colx_ready(k) <= he_ready_v(k+1);
+  end generate;
+  gxz : if NB_ENG = 1 generate
+    colx_ready <= (others => '1');
+  end generate;
 
   -- The column back-pressure guard.  Holding valid while ready is low is
   -- perfectly legal for an elastic producer, which is why this is a generic
@@ -286,20 +357,45 @@ begin
   z_ready   <= '1' when z_have = '0' else '0';
   y_sat     <= he_sat or ye_sat;
 
-  u_head : entity work.gdn_head_emit
-    generic map ( DIM => DIM )
-    port map ( clk => clk, rst => rst,
-               in_valid => col_valid, in_acc => col_acc, in_e_o => col_e_o,
-               in_ready => he_ready, o_ack => he_ack,
-               done => he_done, o_mant => he_mant, o_e_head => he_e_head,
-               o_sat => he_sat );
+  -- one head emitter per engine (lever H); engine 0 on col_*, engine k+1 on slot k of colx_*
+  geh : for e in 0 to NB_ENG-1 generate
+    signal iv : std_logic;
+    signal ia : signed(39 downto 0);
+    signal ie : signed(7 downto 0);
+  begin
+    g0 : if e = 0 generate
+      iv <= col_valid; ia <= col_acc; ie <= col_e_o;
+    end generate;
+    gx : if e > 0 generate
+      iv <= colx_valid(e-1);
+      ia <= signed(colx_acc(e*40-1 downto (e-1)*40));
+      ie <= signed(colx_e_o(e*8-1 downto (e-1)*8));
+    end generate;
+    he_ack_v(e) <= he_ack when eng_q = e else '0';
+    u_head : entity work.gdn_head_emit
+      generic map ( DIM => DIM )
+      port map ( clk => clk, rst => rst,
+                 in_valid => iv, in_acc => ia, in_e_o => ie,
+                 in_ready => he_ready_v(e), o_ack => he_ack_v(e),
+                 done => he_done_v(e), o_mant => he_mant_v(e), o_e_head => he_e_v(e),
+                 o_sat => he_sat_v(e) );
+    strict_x : process(clk)
+    begin
+      if rising_edge(clk) and rst = '0' and STRICT_PRODUCER then
+        assert not (iv = '1' and he_ready_v(e) = '0')
+          report "gdn_emit_chain: engine " & integer'image(e) & " offered a column that was "
+               & "refused while STRICT_PRODUCER is set: it is LOST (lever H deadline)"
+          severity failure;
+      end if;
+    end process;
+  end generate;
 
   u_rms : entity work.rmsnorm_bf
     generic map ( N => DIM, LANES => RMS_LANES, Q => Q, EPS => EPS )
     port map ( clk => clk, rst => rst, start => rn_start,
                -- Seam 1: the only conversion the chain needs.  The integer
                -- ban excepts exponents, so this is legal, not a workaround.
-               x_mant => he_mant, x_exp => to_integer(he_e_head),
+               x_mant => rn_x_mant, x_exp => to_integer(rn_x_e),
                w_mant => w_held,  w_exp => we_held,
                done => rn_done, o_mant => rn_mant, o_exp => rn_exp );
 
@@ -310,11 +406,11 @@ begin
                o_valid => so_valid, o_data => so_data );
 
   u_y : entity work.gdn_y_emit
-    generic map ( HEADS => HEADS, DIM => DIM )
+    generic map ( HEADS => HEADS, DIM => DIM, HEAD_ADDR => true )
     port map ( clk => clk, rst => rst,
                in_valid => ye_valid, in_ready => ye_ready,
                in_hfirst => ye_hfirst,
-               in_o => ye_o, in_z => ye_z, in_e => ye_e,
+               in_o => ye_o, in_z => ye_z, in_e => ye_e, in_head => ye_head,
                o_valid => y_valid, o_mant => y_mant, o_last => y_last,
                y_exp => y_exp, done => done, o_sat => ye_sat );
 
@@ -326,6 +422,8 @@ begin
         rn_start <= '0'; si_valid <= '0'; ye_valid <= '0'; ye_hfirst <= '0';
         z_have <= '0'; si_wr <= 0; si_rd <= 0; w_taken <= '0';
         he_ack <= '0';
+        eng_q <= 0;
+        res_sat <= '0';
         consuming <= '0'; consume_cyc <= 0;
       else
         rn_start <= '0';
@@ -392,6 +490,18 @@ begin
             -- would have discarded the head instead of delaying it.  The two
             -- fixes compose; neither is correct alone.
             if he_done = '1' and z_have = '1' then
+              -- the head this pickup serves: the fixed round robin (R20); eng_q already
+              -- names its engine (set when the previous head finished)
+              ye_head <= head_of(head, NB_ENG, HEADS);
+              -- Task 8b: copy the result and release head_emit NOW.  rmsnorm_bf starts
+              -- after S_GATE, so the copy is settled long before it is read; eng_q holds
+              -- until S_SER ends, so the registered ack reaches this engine.
+              if LATCH_RES then
+                res_mant <= he_mant;
+                res_e    <= he_e_head;
+                res_sat  <= he_sat_v(eng_q);
+                he_ack   <= '1';
+              end if;
               consuming <= '1'; consume_cyc <= 0;
               si_wr <= 0; si_rd <= 0;
               -- Head 0 opens the block, so this is the one instant at which w
@@ -427,7 +537,11 @@ begin
               -- Release head_emit's result register HERE and not at pickup:
               -- rmsnorm_bf re-reads x_mant across all three of its passes, so
               -- he_mant has to stand until the norm is finished with it.
-              he_ack <= '1';
+              if not LATCH_RES then
+                he_ack <= '1';
+              else
+                res_sat <= '0';
+              end if;
               ser_j <= 0;
               -- Seam 4: in_e is o_exp + z_exp.  z_exp is the gate's own e_seg,
               -- because silu preserves the exponent.
@@ -478,14 +592,35 @@ begin
                 ye_valid  <= '0';
                 ye_hfirst <= '0';
                 consuming <= '0';
+                padc      <= EMIT_PAD;
                 z_have    <= '0';         -- release z for the next head
                 if head = HEADS-1 then
                   head  <= 0;
-                  state <= S_WAITBLK;
+                  eng_q <= 0;
                 else
                   head  <= head + 1;
+                  eng_q <= (head + 1) mod NB_ENG;
+                end if;
+                if EMIT_PAD > 0 then
+                  state <= S_PAD;
+                elsif head = HEADS-1 then
+                  state <= S_WAITBLK;
+                else
                   state <= S_IDLE;
                 end if;
+              end if;
+            end if;
+
+          -- EMIT_PAD idle cycles after each head (Task 11's deadline knob).  The two
+          -- `end if;` that closed S_SER's branches now close these two ifs.
+          when S_PAD =>
+            if padc > 1 then
+              padc <= padc - 1;
+            else
+              if head = 0 then
+                state <= S_WAITBLK;
+              else
+                state <= S_IDLE;
               end if;
             end if;
 

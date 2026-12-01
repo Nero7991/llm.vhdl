@@ -423,6 +423,36 @@ entity tb_fk33_cardtop_ident is
     -- REAL `matvec_int4_desc_axi` and not a behavioural model of it.
     A_DESC : boolean := false;
     A_N_JOBS : positive := 311;
+    -- LEVER H (plan 2026-11-23-b-lanes-nwide Task 10): llama_top's B_NB_ENG, gdn_block's
+    -- head engines and gdn_state_store's banks.  Needs B_STATE_AXI.  1 is today's B.
+    B_NB_ENG    : positive := 1;
+    -- LEVER W (plan 2026-11-23-b-lanes-nwide Task 15): llama_top's B_CLK_SPLIT, B on three
+    -- clocks (rtl/gdn_bsplit.vhd).  `clk` stays clk_core (CLK_HALF, a constant); `b_aclk`
+    -- and `b_bclk` are generated from ACLK_HALF and BCLK_HALF by their own statements, both
+    -- rising at time 0 (bclk BCLK_OFF later), and only when B_CLK_SPLIT is true.  Under the
+    -- split the state-store slave `bst_slave` runs on `b_aclk`, so its latencies count aclk
+    -- cycles (R30).
+    B_CLK_SPLIT : boolean := false;
+    ACLK_HALF   : time    := 0.5 ns;
+    BCLK_HALF   : time    := 0.5 ns;
+    BCLK_OFF    : time    := 0 ns;
+    -- llama_top's B_RECUR_LANES and B_NWIDE, passed through (defaults are llama_top's, so a
+    -- row that does not set them is the row it was).
+    B_RECUR_LANES : positive := 4;
+    B_NWIDE       : boolean  := true;
+    -- RST_PULSE_AT (P13, Review Focus 5).  0: every run is preceded by the 10-cycle `rst`.
+    -- n > 0: runs 1 .. NRUNS-1 are preceded instead by a ONE-cycle `rst` (and `tb_reset`),
+    -- sampled by the DUT on the (n+1)th `clk` edge after the edge that took the previous
+    -- run's last `tok_ack` (B idle).  Run 0 keeps the 10 cycles.  A one-cycle clk_core reset
+    -- is shorter than gdn_bsplit's bclk/aclk synchronisers' delay, which is the case its
+    -- stretched resets exist for.
+    RST_PULSE_AT : natural := 0;
+    -- NEWSEQ (plan 2026-11-23-b-lanes-nwide Task 15 ruling round): runs 1 .. NRUNS-1 start a
+    -- NEW SEQUENCE without a reset: one cycle of the DUT's `seq_rst` (and the bench's own
+    -- `tb_reset`), no `rst`.  So nothing but `seq_rst` returns the DUT to position 0, and the
+    -- per-sequence state it alone clears (b_seq_rst into gdn_exp_capture) is exercised.
+    -- Takes precedence over RST_PULSE_AT.  Run 0 keeps the 10-cycle reset.
+    NEWSEQ : boolean := false;
     -- ==================================================================
     -- THE MODEL'S GDN CONSTANTS FROM HBM, 2026-09-18.  See `B_CONST_HBM` in
     -- rtl/llama_top.vhd and docs/2026-09-18_b-constants-path.md.  With it
@@ -793,6 +823,8 @@ architecture tb of tb_fk33_cardtop_ident is
 
   signal clk : std_logic := '0';
   signal rst : std_logic := '1';
+  signal b_aclk, b_bclk : std_logic := '0';
+  signal tb_seq_rst : std_logic := '0';
   signal running : boolean := true;
   signal cyc : natural := 0;
 
@@ -1525,6 +1557,30 @@ begin
   -- inside the half period.  An unnamed literal here and an unnamed literal
   -- there is how those two come to disagree.
   clk <= not clk after CLK_HALF when running else '0';
+  -- B_CLK_SPLIT's two clocks (plan 2026-11-23-b-lanes-nwide Task 15).  Each from its own
+  -- generator at its own period, both rising at time 0 (bclk BCLK_OFF later), so aclk_a and
+  -- bclk are phase-aligned at a 2:1 ratio as on the card; nothing when not split.
+  gbclk : if B_CLK_SPLIT generate
+    aclkgen : process is
+    begin
+      while running loop
+        b_aclk <= '1'; wait for ACLK_HALF;
+        b_aclk <= '0'; wait for ACLK_HALF;
+      end loop;
+      b_aclk <= '0';
+      wait;
+    end process;
+    bclkgen : process is
+    begin
+      if BCLK_OFF > 0 ns then wait for BCLK_OFF; end if;
+      while running loop
+        b_bclk <= '1'; wait for BCLK_HALF;
+        b_bclk <= '0'; wait for BCLK_HALF;
+      end loop;
+      b_bclk <= '0';
+      wait;
+    end process;
+  end generate;
 
   cycles : process(clk) is
   begin
@@ -1552,7 +1608,8 @@ begin
       SWG_REAL => SWG_REAL,
       SWG_LANES => SWG_LANES, SWG_WIDE => SWG_WIDE,
       C_REAL => C_REAL, B_STATE_AXI => B_STATE_AXI,
-      A_DESC => A_DESC, A_N_JOBS => A_N_JOBS,
+      A_DESC => A_DESC, A_N_JOBS => A_N_JOBS, B_NB_ENG => B_NB_ENG,
+      B_CLK_SPLIT => B_CLK_SPLIT, B_RECUR_LANES => B_RECUR_LANES, B_NWIDE => B_NWIDE,
       B_CONST_HBM => B_CONST_HBM, C_QKN_IMAGE => C_QKN_IMAGE,
       C_KV_BLOCK => KV_BLOCK, C_N_ROT => N_ROT, C_MAXPOS => MAXPOS,
       C_KV_AXI => KV_AXI, C_CTXLEN => NTOK,
@@ -1563,7 +1620,7 @@ begin
       SMP_EN => SMP_EN, SMP_FIFO => SMP_FIFO,
       SHOUT => true)
     port map(
-      clk => clk, rst => rst,
+      clk => clk, rst => rst, b_aclk => b_aclk, b_bclk => b_bclk, seq_rst => tb_seq_rst,
       go => go, abort => abort, tbl_len => tbl_len,
       host_x_exp => host_x_exp, rel_mask => rel_mask,
       busy => busy, tok_done => tok_done, tok_ack => tok_ack,
@@ -1633,6 +1690,7 @@ begin
   -- Zero-initialised, because zero IS the correct initial recurrent state and
   -- that is what makes the flat arm this arm's oracle.
   -- ======================================================================
+  gbsl0 : if not B_CLK_SPLIT generate
   bst_slave : process(clk) is
     variable mem  : bst_mem_t := bst_mem_init;
     variable rbeat, rleft, ridx : natural := 0;
@@ -1737,6 +1795,115 @@ begin
       end if;
     end if;
   end process;
+  end generate;
+  -- B_CLK_SPLIT: the same slave on b_aclk, where the store's master is (R30).  Text
+  -- otherwise identical to the process above.
+  gbsl1 : if B_CLK_SPLIT generate
+  bst_slave : process(b_aclk) is
+    variable mem  : bst_mem_t := bst_mem_init;
+    variable rbeat, rleft, ridx : natural := 0;
+    variable wbeat, widx : natural := 0;
+    variable rbusy, wbusy : boolean := false;
+    variable a, l : natural;
+  begin
+    if rising_edge(b_aclk) then
+      if rst = '1' then
+        rbusy := false; wbusy := false;
+        bst_arready <= '1'; bst_rvalid <= '0'; bst_rlast <= '0';
+        bst_awready <= '1'; bst_wready <= '0'; bst_bvalid <= '0';
+      else
+        -- ---- READ ------------------------------------------------------
+        if not rbusy then
+          bst_rvalid <= '0'; bst_rlast <= '0';
+          if bst_arvalid = '1' and bst_arready = '1' then
+            a := to_integer(unsigned(bst_araddr));
+            l := to_integer(unsigned(bst_arlen)) + 1;
+            -- The FK33's HBM slave is AXI3: ARLEN is 4 bits, so a 17-beat
+            -- burst does not fail, it silently becomes a 1-beat burst.
+            if l > 16 then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst read burst of " & integer'image(l)
+                   & " beats exceeds the AXI3 cap of 16" severity error;
+            end if;
+            if a mod BST_BEAT_B /= 0 then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst read address " & integer'image(a)
+                   & " is not beat aligned" severity error;
+            end if;
+            if (a mod 4096) + l*BST_BEAT_B > 4096 then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst read burst at " & integer'image(a)
+                   & " crosses a 4 KB boundary" severity error;
+            end if;
+            if a/BST_BEAT_B + l > BST_BEATS then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst read at " & integer'image(a)
+                   & " runs past the modelled state memory" severity error;
+            else
+              ridx := a / BST_BEAT_B; rleft := l; rbeat := 0;
+              rbusy := true; bst_arready <= '0';
+            end if;
+          end if;
+        else
+          if bst_rvalid = '0' or bst_rready = '1' then
+            if rbeat < rleft then
+              bst_rdata  <= mem(ridx + rbeat);
+              bst_rvalid <= '1';
+              if rbeat = rleft - 1 then bst_rlast <= '1';
+              else                      bst_rlast <= '0'; end if;
+              rbeat := rbeat + 1;
+            else
+              bst_rvalid <= '0'; bst_rlast <= '0';
+              rbusy := false; bst_arready <= '1';
+            end if;
+          end if;
+        end if;
+
+        -- ---- WRITE -----------------------------------------------------
+        if bst_bvalid = '1' and bst_bready = '1' then bst_bvalid <= '0'; end if;
+        if not wbusy then
+          if bst_awvalid = '1' and bst_awready = '1' then
+            a := to_integer(unsigned(bst_awaddr));
+            l := to_integer(unsigned(bst_awlen)) + 1;
+            if l > 16 then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst write burst of " & integer'image(l)
+                   & " beats exceeds the AXI3 cap of 16" severity error;
+            end if;
+            if a mod BST_BEAT_B /= 0 then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst write address " & integer'image(a)
+                   & " is not beat aligned" severity error;
+            end if;
+            if a/BST_BEAT_B + l > BST_BEATS then
+              bst_bad <= bst_bad + 1;
+              report "tb_llama_top: bst write at " & integer'image(a)
+                   & " runs past the modelled state memory" severity error;
+            else
+              widx := a / BST_BEAT_B; wbeat := l;
+              wbusy := true; bst_awready <= '0'; bst_wready <= '1';
+            end if;
+          end if;
+        else
+          if bst_wvalid = '1' and bst_wready = '1' then
+            for b in 0 to 31 loop
+              if bst_wstrb(b) = '1' then
+                mem(widx)((b+1)*8-1 downto b*8) :=
+                    bst_wdata((b+1)*8-1 downto b*8);
+              end if;
+            end loop;
+            widx  := widx + 1;
+            wbeat := wbeat - 1;
+            if bst_wlast = '1' or wbeat = 0 then
+              wbusy := false; bst_wready <= '0'; bst_awready <= '1';
+              bst_bvalid <= '1'; bst_bresp <= "00";
+            end if;
+          end if;
+        end if;
+      end if;
+    end if;
+  end process;
+  end generate;
 
   -- ======================================================================
   -- THE THREE KV AXI SLAVES.
@@ -2633,6 +2800,28 @@ begin
       end case;
       cur_run  <= run;
 
+      if NEWSEQ and run > 0 then
+        tb_seq_rst <= '1';
+        tb_reset   <= '1';
+        go         <= '0';
+        tok_ack    <= '0';
+        wait until rising_edge(clk);
+        tb_seq_rst <= '0';
+        tb_reset   <= '0';
+        wait until rising_edge(clk);
+      elsif RST_PULSE_AT > 0 and run > 0 then
+        -- ONE clk cycle of reset, issued RST_PULSE_AT edges after the post-ack edge
+        -- (the token loop below ends one edge after the edge that took tok_ack).
+        for i in 2 to RST_PULSE_AT loop wait until rising_edge(clk); end loop;
+        rst      <= '1';
+        tb_reset <= '1';
+        go       <= '0';
+        tok_ack  <= '0';
+        wait until rising_edge(clk);
+        rst      <= '0';
+        tb_reset <= '0';
+        wait until rising_edge(clk);
+      else
       rst      <= '1';
       tb_reset <= '1';
       go       <= '0';
@@ -2641,6 +2830,7 @@ begin
       rst      <= '0';
       tb_reset <= '0';
       wait until rising_edge(clk);
+      end if;
 
       -- ================= THE TOKEN LOOP ==============================
       -- A run is a RESET followed by NTOK tokens.  The DUT's own `tok_pos`
@@ -2885,6 +3075,12 @@ begin
           exit;
         end if;
       end loop;
+      -- NOT under NEWSEQ: `obs_wsum` is llama_top's RUNNING write hash and only `rst`
+      -- clears it, so after a seq_rst-only boundary run 1's trace starts from run 0's final
+      -- hash and cannot equal run 0's for any design (MEASURED: completion 0 diverged on
+      -- the unmutated split row, with R_X and the exponent trace identical).  The R_X
+      -- comparison (P2) and the exponent trace above still run.
+      if not NEWSEQ then
       for i in 0 to NSTEP-1 loop
         if tr_sum(run)(i) /= tr_sum(0)(i) then
           report "tb_llama_top: FIRST WRITE-HASH DIVERGENCE at completion "
@@ -2896,6 +3092,7 @@ begin
           exit;
         end if;
       end loop;
+      end if;
     end loop;
 
     -- ---- P2: bit-identical under skew, PER TOKEN ------------------------

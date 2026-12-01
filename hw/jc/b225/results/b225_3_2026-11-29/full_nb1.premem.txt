@@ -1,0 +1,24 @@
+Mon Nov 30 03:15:26 AM MST 2026
+pre-launch memory census for full_nb1
+MemAvailable:   21125324 kB
+SwapFree:       48849660 kB
+               total        used        free      shared  buff/cache   available
+Mem:              31          10          17           0           3          20
+Swap:             63          17          46
+largest RSS+swap processes:
+PID chrome rss=1.32GB swap=0.06GB
+2706936 MainThread rss=0.82GB swap=0.91GB
+PID claude rss=0.53GB swap=0.07GB
+PID claude rss=0.36GB swap=0.07GB
+PID claude rss=0.36GB swap=0.07GB
+PID claude rss=0.34GB swap=0.07GB
+PID claude rss=0.33GB swap=0.05GB
+3860989 MainThread rss=0.27GB swap=0.05GB
+PID claude rss=0.27GB swap=0.04GB
+PID claude rss=0.27GB swap=0.04GB
+3178167 MainThread rss=0.26GB swap=0.11GB
+136665 MainThread rss=0.26GB swap=0.06GB
+PID claude rss=0.25GB swap=0.04GB
+PID claude rss=0.23GB swap=0.16GB
+PID claude rss=0.21GB swap=0.15GB
+no llama-server process present; Vivado RSS 0.00

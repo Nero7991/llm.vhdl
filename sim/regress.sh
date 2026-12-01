@@ -259,6 +259,12 @@
 #                               sim/llama_top_qkn_b4.hex) in place of the
 #                               ramp; TRACK F, 2026-09-18.  Same cost as
 #                               _bconst.
+#   tb_llama_top_bsplit*        tb_llama_top_bconst_normhbm's generics with B on
+#                               three clocks (B_CLK_SPLIT, rtl/gdn_bsplit.vhd) at
+#                               three clock ratios, and _rst across a one-cycle
+#                               reset (two runs), _seq across a new sequence
+#                               with no reset.  Plan 2026-11-23-b-lanes-nwide
+#                               Task 15.
 #   tb_seq_desc_fetch           491-descriptor walk
 #   tb_seq_opdec                491-step walk through three units
 #   tb_seq_region_lock          491-step plan
@@ -1489,7 +1495,12 @@ SLOW_TBS="sim:tb_gdn_block sim:tb_gdn_block_vec sim:tb_gdn_emit_chain
           tb:tb_llama_engine_axi tb:tb_layer tb:tb_layer_fsm tb:tb_matmul
           tb:tb_weights_pkg
           sim:tb_mv4i_tiled sim:tb_mv4i_tiled_hbmnr sim:tb_matvec_fk33_desc_tiled
-          sim:tb_mv4i_tiled_hbmrst sim:tb_matvec_fk33_desc_tiled_xg"
+          sim:tb_mv4i_tiled_hbmrst sim:tb_matvec_fk33_desc_tiled_xg
+          sim:tb_gdn_block_vec_d128 sim:tb_gdn_block_vec_l16
+          sim:tb_gdn_block_vec_h3 sim:tb_gdn_block_vec_h3c
+          sim:tb_llama_top_bsplit sim:tb_llama_top_bsplit_r200
+          sim:tb_llama_top_bsplit_c100 sim:tb_llama_top_bsplit_rst
+          sim:tb_llama_top_bsplit_seq"
 # NORMALISED to single-space separated, and this is load bearing.  SLOW_TBS is
 # written across several lines for readability, so the separator between the
 # last entry on one line and the first on the next is a NEWLINE.  A membership
@@ -2381,8 +2392,20 @@ tb_timeout() {   # <suite:name> -> seconds for its `ghdl -r`; never below --time
     sim:tb_mv4i_tiled_hbmrst)        [ "$t" -lt 1800 ] && t=1800 ;;
     sim:tb_matvec_fk33_desc_tiled)   [ "$t" -lt 7200 ] && t=7200 ;;
     sim:tb_matvec_fk33_desc_tiled_xg) [ "$t" -lt 7200 ] && t=7200 ;;
+    # B on three clocks across a one-cycle reset, two runs (plan 2026-11-23-b-lanes-nwide
+    # Task 15): MEASURED 590 s through this runner beside four other GHDL runs.
+    sim:tb_llama_top_bsplit_rst|sim:tb_llama_top_bsplit_seq) [ "$t" -lt 1800 ] && t=1800 ;;
   esac
   echo "$t"
+}
+
+# Rows whose `ghdl -r` needs an unlimited stack (plan 2026-11-23-b-lanes-nwide Task 3).
+# MEASURED 2026-11-23: tb_bmover_phases at the 27B shape (VAL_HEADS 48) segfaults at the
+# default 8 MB stack and passes with `ulimit -s unlimited`.  Only these rows get it.
+tb_big_stack() {
+  case "$1" in
+    sim:tb_bmover_phases_27b|sim:tb_bmover_phases_27b_ctl|sim:tb_bmover_phases_27b_h3|sim:tb_bmover_phases_27b_waw|sim:tb_bmover_phases_27b_x|sim:tb_bmover_phases_27b_xr2|sim:tb_bmover_phases_27b_xdrift) echo 1 ;;
+  esac
 }
 
 tb_args() {   # extra `ghdl -r` arguments for $1
@@ -2416,6 +2439,14 @@ tb_args() {   # extra `ghdl -r` arguments for $1
     # being gated; the refusal-is-a-failure property lives at STRICT=true and
     # is a separate manual run either way.
     sim:tb_gdn_emit_chain)   echo "-gOVERLAP=true -gCOL_GAP=4 -gSTRICT=false -gSILU_LANES=16 -gRMS_LANES=4 -gZ_DELAY=640 --stop-time=300ms" ;;
+    # plan 2026-11-23-b-lanes-nwide Task 8b (lever H): NB_ENG 3 at the 16-lane head rate
+    # (COL_GAP 8), gdn_block's SILU_LANES 8 / RMS_LANES 4, NBLK 4, non-stallable lockstep
+    # producers; fails on any refused column.  The bench's own defaults ARE the row; the
+    # stop-time is a backstop only (the run is ~0.1 ms of simulated time).
+    sim:tb_gdn_emit_chain_nb3) echo "--stop-time=5ms" ;;
+    # Task 8b review I2: the same bench in its latch mode (elastic producers, z 1,500 cycles
+    # late, RMS_LANES 1), pinned by the wrapper; fails with the result latch removed.
+    sim:tb_gdn_emit_chain_nb3_latch) echo "--stop-time=5ms" ;;
     # sim/run_gdn_block.sh reference point: every producer maximally ahead.
     sim:tb_gdn_block)        echo "-gOUTFILE=gdn_block_out.txt --stop-time=200ms" ;;
     # THE BLOCK-LEVEL VALUE ORACLE.  This row ran quarantined at
@@ -2442,6 +2473,10 @@ tb_args() {   # extra `ghdl -r` arguments for $1
     # that ignores the layer index entirely is indistinguishable from one that
     # honours it.  docs/debugging/2026-08-29_b-layer-dimension.md.
     sim:tb_gdn_block_vec)    echo "--stop-time=200ms" ;;
+    # plan 2026-11-23-b-lanes-nwide Task 2 (MEASURED in planning: about 2 min each, 39 us
+    # and 14 us of simulated time); the backstop is the parent row's
+    sim:tb_gdn_block_vec_d128|sim:tb_gdn_block_vec_l16) echo "--stop-time=200ms" ;;
+    sim:tb_gdn_block_vec_h3|sim:tb_gdn_block_vec_h3c) echo "--stop-time=200ms" ;;
     # sim/run_matvec.sh stage 5/6/7 baselines.  --stop-delta is raised because
     # the trace loader spends one delta per line, which trips ghdl's 5000
     # default and looks exactly like a zero-delay loop.  It is not one.
@@ -2667,6 +2702,11 @@ tb_vector_args() {   # <vector-file-name> -> generator argv after the filename
     # 2026-08-29, rtl/gdn_block.vhd's as well.  It moved together with the
     # tb_args row above; see there.
     gdn_block_vec.txt)      echo "2 4 32 2 2 mod" ;;
+    # plan 2026-11-23-b-lanes-nwide Task 2: the same oracle at DIM 128, read by
+    # sim:tb_gdn_block_vec_d128 (4 lanes) and sim:tb_gdn_block_vec_l16 (16 lanes).
+    gdn_block_vec_d128.txt) echo "2 4 128 2 2 mod" ;;
+    # plan 2026-11-23-b-lanes-nwide Task 9: KH 2, VH 6, DIM 128 (three engines of G = 2)
+    gdn_block_vec_h6.txt)   echo "2 6 128 2 2 mod" ;;
     # ref/l2norm_rs_vec.c, subsystem B 2.1.3's fixed-point reference.  Args are
     # N and the LCG seed; the vector file carries an N header that
     # sim/tb_l2norm_rs.vhd asserts against its own generic, so a mismatch is
@@ -3221,7 +3261,8 @@ run_one() {   # run_one <suite:name> <top-entity> <vectors-csv> <files...>
 
     # --- run.  mcode: -e emits nothing, so -r is called directly. -------
     # shellcheck disable=SC2046,SC2086
-    ( cd "$run" && timeout -k 5 "$(tb_timeout "$key")" \
+    ( cd "$run" && if [ -n "$(tb_big_stack "$key")" ]; then ulimit -s unlimited \
+        || echo "STACK_ULIMIT_REFUSED"; fi && timeout -k 5 "$(tb_timeout "$key")" \
         "$GHDL" -r $STD $RELAX --workdir="$work" "$top" \
         $(tb_args "$key") --max-stack-alloc=0 2>&1 )
     echo "GHDL_EXIT=$?"

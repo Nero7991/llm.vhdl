@@ -1,0 +1,50 @@
+# Task 19 OOC run, 2026-11-26, worktree blanes at 232c990f. Sentinel lines verbatim
+# (hw/jc/card/ooc_b225.tcl, one Vivado run, three serial OOC synth+implement+route flows).
+# Build root: /mnt/storage/fk33_builds/ooc_b225_2026-11-26/ (not committed; timing summaries
+# gzipped into this directory instead).
+
+## ooc_b225.tcl
+OOCB_NONCE oocb225_1795697497_2464741
+OOCB_ROUTE blk1 routing_errors 0
+OOCB_WNS blk1 on1 225mhz 0.015
+OOCB_ROUTE blkN routing_errors 0
+OOCB_WNS blkN on3 225mhz 0.036
+OOCB_ROUTE mov routing_errors 0
+OOCB_WNS mov mover 450mhz 0.438
+OOCB_DONE
+
+## Bound generics, from Vivado's own synthesis log ("Parameter ... bound to"), one block per run
+# blk1 (gdn_block, census arm on1)
+Parameter RECUR_LANES bound to: 16 - type: integer
+Parameter NB_ENG bound to: 1 - type: integer
+# blkN (gdn_block, census arm on3 -- RULING, not Task 18's card decision NB_ENG=1)
+Parameter RECUR_LANES bound to: 16 - type: integer
+Parameter NB_ENG bound to: 3 - type: integer
+# mov (gdn_state_axi, the mantissa mover)
+Parameter RECUR_LANES bound to: 16 - type: integer
+Parameter WORD_BITS bound to: 256 - type: integer
+Parameter N_GRP bound to: 8 - type: integer
+Parameter MAXB bound to: 16 - type: integer
+Parameter MAXOUT bound to: 8 - type: integer
+Parameter PIPE bound to: 1 - type: bool
+Parameter WIDE bound to: 1 - type: bool
+
+## Routed utilisation (whole xcvu35p-fsvh2104-2L-e part; this run has no floorplan/pblock, so
+# these are device-wide percentages, not the X7/SLR0 census share)
+# blk1: CLB LUT 90959 (10.43%) FF 142304 (8.16%) BRAM36eq 31 (2.31%) URAM 2 (0.31%) DSP 189 (3.18%)
+# blkN: CLB LUT 129857 (14.90%) FF 176187 (10.11%) BRAM36eq 58 (4.32%) URAM 2 (0.31%) DSP 319 (5.36%)
+# mov:  CLB LUT 370 (0.04%) FF 399 (0.02%) BRAM36eq 0 (0.00%) URAM 0 (0.00%) DSP 1 (0.02%)
+
+## Budget (run_capped.sh samples, oocb225_1795697497_2464741.samples.log)
+requested_cap=20G swap_kill=32212254720 (30 GiB); readback memory.high=21474836480
+sampled_peak_current=21468913664 (19.99 GB)   # right at the 20 GiB cap, as expected for a
+                                               # 12-18 GB ESTIMATE run that briefly reclaims
+sampled_peak_swap=871460864 (0.81 GB)         # far below the 30 GiB kill threshold; no guard trip
+sys_min_MemAvailable=2920419328 (2.72 GiB)
+sys_min_SwapFree=52123156480 (48.56 GiB)
+RC=0
+
+## Elapsed (log mtimes; blk1 synth started ~05:51, DONE ~07:53)
+blk1: synth done ~05:57, routed ~06:18 (about 27 min)
+blkN: synth done ~06:24, routed ~07:51 (about 1h27m; congestion level 5, no floorplan)
+mov:  synth+routed ~07:51-07:53 (about 2 min; a small design)

@@ -15,6 +15,12 @@ A row whose anchor does not match once, or whose patched file does not analyze, 
 Row Z0 (no patch) must PASS. Prints `MUTROW <tag> <expect> <got> <why>` per row and ends
 `MUTANTS_OK <n>` when every row got what it expected, `MUTANTS_FAIL <n bad>` otherwise.
 Scratch: a new directory per run under /mnt/storage/fk33_builds/scratch; nothing is deleted.
+
+Two optional keys (plan 2026-11-23-b-lanes-nwide Task 4): `pass_re`, a regex for a bench
+whose success line is not `PASS: <tb> checks=` (searched in the run's output, exit 0 still
+required); and `vectorgen`, a list of {"c": "ref/<x>.c", "out": <file>, "args": [..]}:
+each C reference is compiled once per run (cc -O2 -w -I ref, -lm), run in the run's root
+as `<gen> <out> <args>`, and its output linked into every row's run directory.
 """
 import json, os, re, subprocess, sys, time
 
@@ -30,6 +36,8 @@ def run_row(cfg, row, base):
     os.makedirs(run)
     for v in cfg.get("vectors", []):
         os.symlink(os.path.join(REPO, v), os.path.join(run, os.path.basename(v)))
+    for g in cfg.get("vectorgen", []):
+        os.symlink(os.path.join(base, g["out"]), os.path.join(run, g["out"]))
     files = []
     if row.get("file") and row["file"] not in cfg["deps"]:
         return "BADMUT(file not in deps)"
@@ -59,7 +67,8 @@ def run_row(cfg, row, base):
         except subprocess.TimeoutExpired:
             out, rc = "TIMEOUT\n", -1
         log.write(out)
-    ok = rc == 0 and re.search(r"\(report note\): PASS: %s checks=" % re.escape(cfg["tb"]), out)
+    pat = cfg.get("pass_re") or (r"\(report note\): PASS: %s checks=" % re.escape(cfg["tb"]))
+    ok = rc == 0 and re.search(pat, out)
     if ok:
         return "PASS"
     # a row may name the oracle that must do the killing: a kill by anything else (a range
@@ -74,6 +83,16 @@ def main(argv):
     base = os.path.join(ROOT, "mutate_%s_%s_%d" % (cfg["tb"], time.strftime("%Y%m%d_%H%M%S"), os.getpid()))
     os.makedirs(base)
     print("MUTATE_ROOT %s" % base)
+    for i, g in enumerate(cfg.get("vectorgen", [])):
+        exe = os.path.join(base, "vecgen%d" % i)
+        r = subprocess.run(["cc", "-O2", "-w", "-I", os.path.join(REPO, "ref"), "-o", exe,
+                            os.path.join(REPO, g["c"]), "-lm"])
+        r2 = r.returncode == 0 and subprocess.run([exe, g["out"]] + list(g.get("args", [])), cwd=base,
+                                                  stdout=subprocess.DEVNULL).returncode == 0
+        if not r2 or not os.path.isfile(os.path.join(base, g["out"])):
+            print("MUTATE_VECTORGEN_FAIL %s -> %s" % (g["c"], g["out"]))
+            return 1
+        print("MUTATE_VECTORGEN %s -> %s %s" % (g["c"], g["out"], " ".join(g.get("args", []))))
     bad, z0 = 0, False
     for row in cfg["rows"]:
         got = run_row(cfg, row, base)

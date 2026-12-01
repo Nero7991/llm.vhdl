@@ -1,0 +1,15 @@
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 29
+JCCARD_B_CELLS hoisted candidates 30 accepted 30 refused 0
+PROBE_old ERROR ERROR: [Common 17-161] Invalid option value '' specified for 'object'.
+JCCARD_B_CELLS shape split cells {b225_i/card/inst/u/gb_split.u_bsplit}
+JCCARD_B_CELLS gnmx hier 1 leaves 29
+JCCARD_B_CELLS hoisted candidates 30 accepted 30 refused 0
+JCCARD_B_LEAVES planned 60 present 59 removed_by_opt 1
+JCCARD_B_PLACED primitives 400318 unplaced 0 sites 35873 in_pblock 35859 share 1.000 region CLOCKREGION_X0Y0:CLOCKREGION_X7Y3 BAD
+JCCARD_CARD_SLR_NONB sites_slr0 17 sites_slr1 234 share_slr0 0.0677
+PROBE_SKIP write_checkpoint
+JCCARD_B_PLACED_DCP /mnt/storage/fk33_builds/b225_3_2026-11-28/probe/placed_refused.dcp
+PROBE_JCC_FAIL B placement: share 1.000 (min 0.80), unplaced 0, non-B card in SLR0 0.0677 (max 0.01)
+PROBE_new OK
+PROBE_NONB_SLR0_PRIMS 33

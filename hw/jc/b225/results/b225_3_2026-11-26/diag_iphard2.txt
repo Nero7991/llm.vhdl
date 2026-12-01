@@ -1,0 +1,100 @@
+DIAG_NONB primitives 3240
+DIAG_NONB_SITES slr0 32 slr1 347 primitives_with_site 3215
+DIAG_GROUP  primitives 3 sites_slr0 0 sites_slr1 0
+DIAG_GROUP GND primitives 1 sites_slr0 0 sites_slr1 0
+DIAG_GROUP VCC primitives 1 sites_slr0 0 sites_slr1 0
+DIAG_GROUP l primitives 6 sites_slr0 0 sites_slr1 6
+DIAG_GROUP led_reg primitives 1 sites_slr0 0 sites_slr1 1
+DIAG_GROUP tg_kv primitives 116 sites_slr0 0 sites_slr1 12
+DIAG_GROUP tg_kv0 primitives 627 sites_slr0 0 sites_slr1 54
+DIAG_GROUP tg_kv1 primitives 628 sites_slr0 0 sites_slr1 51
+DIAG_GROUP u primitives 31 sites_slr0 2 sites_slr1 4
+DIAG_GROUP u/bstub primitives 907 sites_slr0 1 sites_slr1 150
+DIAG_GROUP u/gnmx.u_nfx primitives 895 sites_slr0 27 sites_slr1 104
+DIAG_GROUP u_conv primitives 8 sites_slr0 2 sites_slr1 6
+DIAG_GROUP v primitives 16 sites_slr0 0 sites_slr1 16
+DIAG_SLR0_CELL X5Y3 CARRY8 b225_i/card/u_silu_conv/o_data_reg[21]_i_1
+DIAG_SLR0_CELL X5Y3 CARRY8 b225_i/card/u_silu_conv/o_data_reg[29]_i_1
+DIAG_SLR0_CELL X5Y3 FDRE b225_i/card/inst/u/gnmx.sout_reg[0]
+DIAG_SLR0_CELL X5Y3 FDRE b225_i/card/inst/u/gnmx.sout_reg[6]
+DIAG_SLR0_CELL X5Y3 FDRE b225_i/card/inst/u/gnmx.sout_reg[7]
+DIAG_SLR0_CELL X5Y3 LUT6 b225_i/card/inst/u/bstub/bp.k[28]_i_1
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[0]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[10]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[11]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[12]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[13]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[14]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[15]_INST_0
+DIAG_SLR0_CELL X7Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[16]_INST_0
+DIAG_SLR0_CELL X7Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[17]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[18]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[19]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[1]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[20]_INST_0
+DIAG_SLR0_CELL X7Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[21]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[22]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[23]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[24]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[25]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[26]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[27]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[28]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[29]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[2]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[30]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[31]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[32]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[3]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[4]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[5]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[6]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[7]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[8]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_araddr[9]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT2 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_arlen[0]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT2 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_arlen[1]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT2 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_arlen[2]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT2 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_arlen[3]_INST_0
+DIAG_SLR0_CELL X6Y3 LUT4 b225_i/card/inst/u/gnmx.u_nfx/u_ar/bst_arvalid_INST_0
+DIAG_SLR0_CELL X6Y3 LUT3 b225_i/card/inst/u/gnmx.u_nfx/u_r/bst_rready_INST_0
+DIAG_B primitives 402530
+DIAG_DONE
+DIAG_OUTSIDE_INST GND - b225_i/card/GND
+DIAG_OUTSIDE_INST GND - b225_i/card/GND_1
+DIAG_OUTSIDE_INST VCC - b225_i/card/VCC
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_10
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_11
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_12
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_2
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_4
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_5
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_6
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_7
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_0_i_9
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_2
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_3
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_4
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_5
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_7
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_8
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_conv/acc_mem_reg_uram_1_i_9
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_scal/arg_reg[15]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_scal/arg_reg[23]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_scal/arg_reg[31]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_scal/arg_reg[39]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_scal/arg_reg[47]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y4 b225_i/card/u_scal/arg_reg[7]_i_1
+DIAG_OUTSIDE_INST CARRY8 X3Y4 b225_i/card/u_silu_conv/o_data_reg[13]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y3 b225_i/card/u_silu_conv/o_data_reg[21]_i_1
+DIAG_OUTSIDE_INST CARRY8 X5Y3 b225_i/card/u_silu_conv/o_data_reg[29]_i_1
+DIAG_OUTSIDE_INST CARRY8 X3Y4 b225_i/card/u_silu_conv/o_data_reg[37]_i_1
+DIAG_OUTSIDE_INST CARRY8 X3Y4 b225_i/card/u_silu_conv/o_data_reg[45]_i_1
+DIAG_OUTSIDE_INST CARRY8 X3Y4 b225_i/card/u_silu_conv/o_data_reg[53]_i_1
+DIAG_OUTSIDE_INST CARRY8 X3Y4 b225_i/card/u_silu_conv/o_data_reg[5]_i_1
+DIAG_OUTSIDE_INST CARRY8 X3Y4 b225_i/card/u_silu_conv/o_data_reg[61]_i_1
+DIAG_GNMX primitives 925 cells_slr0 42 cells_slr1 874
+DIAG_GNMX_SEQ aclk 126 other 359
+DIAG2_DONE
+RC=0
+RC=0

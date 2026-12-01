@@ -24,7 +24,9 @@
 # built for a different clock than this script constrains.
 #
 # Anchored sentinels: JCCARD_BD_DONE, JCCARD_SYNTH_DONE, JCCARD_LEVERS_OK,
-# JCCARD_BSCAN_SUMMARY, JCCARD_WNS, JCCARD_WHS, JCCARD_BIT, JCCARD_DONE; any failure
+# JCCARD_BSCAN_SUMMARY, JCCARD_WNS, JCCARD_WNS_CLK <clock> <ns>, JCCARD_WHS, JCCARD_BIT,
+# JCCARD_DONE; under JC_B_LEVERS=1 also JCCARD_CLOCKS_OK, JCCARD_B_CDC_BOUNDS,
+# JCCARD_B_BCDC, JCCARD_B_CDC_UNEXPECTED <n> (plan 2026-11-23-b-lanes-nwide Task 21); any failure
 # prints JCCARD_FAIL <reason> and exits 1.  A waiter gates on these lines in THIS
 # script's own stdout/log, never on Vivado's exit code alone (CLAUDE.md: "a
 # completion signal that also fires on failure is not one").
@@ -50,14 +52,35 @@ set impl      [expr {$impl_idx >= 0 ? [lindex $argv [expr {$impl_idx + 1}]] : "d
 # report, the JCCARD_WNS gate and the bitstream are timed at the real period.
 set oc_idx    [lsearch -exact $argv -overconstrain]
 set ocns      [expr {$oc_idx >= 0 ? [lindex $argv [expr {$oc_idx + 1}]] : "none"}]
+# B's placement from run_card.sh --b-place (plan 2026-11-23-b-lanes-nwide Task 6): slr1,
+# with the card in pb_card_slr1 (as every build before it), or slr0, B in its own pblock
+# pb_b_slr0 beside its HBM port (hw/jc/card/jccard_bplace.tcl).  Split builds only.
+set bp_idx    [lsearch -exact $argv -bplace]
+set bplace    [expr {$bp_idx >= 0 ? [lindex $argv [expr {$bp_idx + 1}]] : "slr1"}]
+# RESUME (Task 24c): -resume_routed <dcp> -bdstamp <jc_card_bd.tcl>: skip everything up to
+# and including the routed checkpoint, open <dcp>, re-establish the clocks and cells the
+# post-route checks read, apply the constraints the checkpoint does not carry, and run the
+# post-route section below unchanged (the same code, so the same checks, refusals and
+# sentinels, ending in JCCARD_DONE).  <bdstamp> is the ORIGINAL build's generated
+# jc_card_bd.tcl, whose GENSTAMP says what was built (JC_B_LEVERS).
+set rs_idx    [lsearch -exact $argv -resume_routed]
+set resume    [expr {$rs_idx >= 0 ? [lindex $argv [expr {$rs_idx + 1}]] : ""}]
+set st_idx    [lsearch -exact $argv -bdstamp]
+set bdstamp   [expr {$st_idx >= 0 ? [lindex $argv [expr {$st_idx + 1}]] : ""}]
 set TCK_P 37.037
 set DNA_DIV 10
 set CORE_LOADER "*u_jc_core/"
 # anchored: "*ctl/inst/" also prefixes u_bd/jcc_i/engctl/inst/ (a smartconnect)
 set CORE_CTL    "*/jcc_i/ctl/inst/"
+# the token loop's hierarchy; set here, before the full flow and the resume branch, because the
+# shared post-route section reads it (Task 24c: the resume of jccard_blanes2 died on it when
+# it was set inside the full flow only)
+set CORE_TOK    "*/jcc_i/tok/inst/"
 proc jcc_fail {msg} { puts "JCCARD_FAIL $msg"; exit 1 }
 # pure census / bus-skew / report_cdc evaluators (tested stand-alone: test_jccard_post.py)
 source $here/jccard_post.tcl
+# subsystem B's SLR0 pblock and its post-placement check (plan 2026-11-23-b-lanes-nwide)
+source $here/jccard_bplace.tcl
 # Task 9 fix round 1, IMPORTANT I3: the VERY FIRST thing this script prints (ahead
 # of JCCARD_PART, ahead of create_project) is this run's own nonce, so run_card.sh
 # can gate JCCARD_DONE on a log that actually carries THIS run's identity, not a
@@ -76,6 +99,39 @@ if {$ocns ne "none" && (![string is double -strict $ocns] || $ocns <= 0)} {
   jcc_fail "-overconstrain '$ocns' is not none or a positive period in ns"
 }
 puts "JCCARD_OVERCONSTRAIN_ARG $ocns"
+if {$bplace ni {slr1 slr0}} { jcc_fail "-bplace $bplace is not slr1 or slr0" }
+puts "JCCARD_B_PLACE_ARG $bplace"
+if {$resume ne "" && $bdstamp eq ""} { jcc_fail "-resume_routed needs -bdstamp <the original build's jc_card_bd.tcl>" }
+puts "JCCARD_RESUME_ARG [expr {$resume eq "" ? "none" : "$resume stamp $bdstamp"}]"
+
+# the split's aclk_a period, read back (Task 21; 20d review M10): 2.500 ns under
+# JC_B_LEVERS=1 (400 MHz, spec rev 4 section 2.8), else 450 MHz.  Shared by the full flow and
+# the resume.
+proc jcc_aclk_a_check {ca} {
+  set ::jcc_aclk_a_mhz [expr {$::jcc_b_levers ? 400 : 450}]
+  set pa_got [get_property PERIOD $ca]
+  puts "JCCARD_CLOCK aclk_a [get_property NAME $ca] period $pa_got want [format %.3f [expr {1000.0 / $::jcc_aclk_a_mhz}]]"
+  if {abs($pa_got - 1000.0 / $::jcc_aclk_a_mhz) > 0.001} {
+    error "aclk_a period $pa_got ns is not [format %.3f [expr {1000.0 / $::jcc_aclk_a_mhz}]] ($::jcc_aclk_a_mhz MHz)"
+  }
+  return $pa_got
+}
+
+# the clocks JCCARD_WNS_CLK reports after route (Task 21, R32): clk_core always, aclk_a
+# under the split, bclk under JC_B_LEVERS=1.  Each is read from its own path group by
+# name, so a missing group is refused before placement (or, on a resume, before any check),
+# not after route.  Shared by the full flow and the resume.
+proc jcc_wclk_setup {aclk_clk} {
+  set ::jcc_wclk [list clk_core $aclk_clk]
+  if {$::a450_split} { lappend ::jcc_wclk aclk_a $::a450_ca }
+  if {[info exists ::jcc_cb]} { lappend ::jcc_wclk bclk $::jcc_cb }
+  foreach {tag ck} $::jcc_wclk {
+    if {[llength [get_path_groups -quiet [get_property NAME $ck]]] != 1} {
+      error "no timing path group named [get_property NAME $ck] ($tag; JCCARD_WNS_CLK reads it after route)"
+    }
+  }
+  puts "JCCARD_WNS_CLK_GROUPS [expr {[llength $::jcc_wclk] / 2}] [join $::jcc_wclk { }]"
+}
 
 # BSCAN census, as a proc so it can be run twice (Task 9 fix round 1, CRITICAL C2):
 # once right after opt_design (cheap: the design is not yet placed or routed) and
@@ -127,6 +183,10 @@ proc jccard_bscan_check {stage} {
   puts "JCCARD_BSCAN_OK $stage"
 }
 
+# ==== THE FULL FLOW: project, block design, synthesis, implementation, routed checkpoint ====
+# (a braced body at the top level: its variables and procs are global, exactly as before;
+# skipped under -resume_routed, whose own setup is the else-branch below)
+if {$resume eq ""} {
 create_project -force jc_card $bd -part $part
 set_param general.maxThreads 8
 set_param synth.maxThreads 8
@@ -202,14 +262,15 @@ set CARD_2008 {
   rtl/attn_softmax.vhd rtl/imrope_pkg.vhd rtl/attn_twiddle.vhd rtl/fixed_pkg.vhd
   rtl/rmsnorm_rs.vhd rtl/attn_block.vhd rtl/attn_kv_axi.vhd rtl/gdn_conv.vhd
   rtl/gdn_head_emit.vhd rtl/gdn_silu.vhd rtl/gdn_y_emit.vhd rtl/rmsnorm_bf.vhd
-  rtl/gdn_emit_chain.vhd rtl/gdn_exp_capture.vhd rtl/gdn_recur_pipe.vhd
+  rtl/gdn_eng_pkg.vhd rtl/gdn_emit_chain.vhd rtl/gdn_exp_capture.vhd rtl/gdn_recur_pipe.vhd
   rtl/gdn_scalar.vhd rtl/l2norm_rs.vhd rtl/gdn_block.vhd rtl/gdn_job_seq.vhd
   rtl/gdn_conv_tap_mem.vhd rtl/gdn_conv_w_mem.vhd rtl/gdn_exp_mem.vhd
-  rtl/gdn_state_axi.vhd rtl/gdn_state_mem.vhd rtl/gdn_state_store.vhd
+  rtl/gdn_bxfer.vhd rtl/gdn_state_axi.vhd rtl/gdn_state_mem.vhd rtl/gdn_state_store.vhd
   rtl/llama_map_pkg.vhd rtl/region_mem.vhd rtl/vec_mem.vhd rtl/rmsnorm_rs_mem.vhd
   rtl/rmsnorm_bf_mem.vhd rtl/swiglu_mem.vhd rtl/sampler_stream.vhd
   rtl/seq_desc_fetch.vhd rtl/seq_opdec.vhd rtl/seq_region_lock.vhd
   rtl/seq_vec_issue.vhd rtl/seq_vec_res.vhd
+  rtl/b_nfx.vhd rtl/gdn_bsplit.vhd
 }
 foreach f $CARD_2008 { add_files -norecurse $repo/$f }
 add_files -norecurse $repo/rtl/fk33_llama_top.vhd
@@ -398,27 +459,74 @@ if {[llength $synthlogs] == 0} { jcc_fail "levers: no synthesis .vds trace in an
 puts "JCCARD_LEVER_LOGS [llength $synthlogs]"
 set logtxt ""
 foreach f $synthlogs { set fh [open $f]; append logtxt [read $fh] "\n"; close $fh }
-set LEVERS_OFF {NWIDE SWEEP_PIPE SCORE_EARLY}
+# plan 2026-11-23-b-lanes-nwide Task 6: JC_B_LEVERS, READ FROM jc_card_bd.tcl's GENSTAMP
+# (gen_jc_card.py stamps it; run_card.sh's environment does not reach this process through
+# systemd-run), decides what B's two generics must be bound to: NWIDE 1 and RECUR_LANES 16
+# under JC_B_LEVERS=1 (the wrapper's B_NWIDE/B_RECUR_LANES), else NWIDE 0 (levers_off.patch)
+# and RECUR_LANES 4.  The card top's own B_* generics have no bind line in the trace
+# (MEASURED, jccard_ajob1d jcc_card_0.vds: no B_RECUR_LANES line, seven RECUR_LANES lines,
+# all inside B, one NWIDE line), so the inner names are read, every occurrence.
+set _bdt [open $here/jc_card_bd.tcl]; set _bdlev [read $_bdt]; close $_bdt
+if {![regexp -line {^#\s+env\s+JC_B_LEVERS\s*=\s*(\S+)} $_bdlev -> _blv]} {
+  jcc_fail "jc_card_bd.tcl carries no JC_B_LEVERS GENSTAMP line"
+}
+set ::jcc_b_levers [expr {$_blv eq "1"}]
+puts "JCCARD_B_LEVERS_STAMP $_blv"
+# B in SLR0 on the levers card (spec rev 4 section 2.8; Task 21 review minor 3): refused here
+# from the BD's own stamp too, so run_card.sh is not the only guard
+if {$::jcc_b_levers && $bplace ne "slr0"} {
+  jcc_fail "-bplace $bplace on a JC_B_LEVERS=1 BD: the levers card places B in SLR0 (spec rev 4 section 2.8)"
+}
+puts "JCCARD_B_PLACE_LEVERS_OK $bplace"
+set nw_want [expr {$::jcc_b_levers ? "on" : "off"}]
+set rl_want [expr {$::jcc_b_levers ? 16 : 4}]
 set lever_bad {}
-foreach lv $LEVERS_OFF {
+foreach {lv want} [list NWIDE $nw_want SWEEP_PIPE off SCORE_EARLY off] {
   set res [jccard_lever_status $lv $logtxt]
   set status [lindex $res 0]
   set detail [lindex $res 1]
   switch -- $status {
-    off     { puts "JCCARD_LEVER $lv off ($detail)" }
-    on      { lappend lever_bad "$lv: bound ON ($detail), expected off" }
-    missing { lappend lever_bad "$lv: $detail (build12_levers_off.patch not applied, or the log moved)" }
+    off - on {
+      if {$status eq $want} {
+        puts "JCCARD_LEVER $lv $status ($detail)"
+      } else {
+        lappend lever_bad "$lv: bound [string toupper $status] ($detail), expected $want"
+      }
+    }
+    missing { lappend lever_bad "$lv: $detail (levers_off.patch not applied, or the log moved)" }
     mixed   { lappend lever_bad "$lv: $detail" }
   }
 }
+set res [jccard_param_check RECUR_LANES $rl_want $logtxt]
+if {[lindex $res 0] eq "ok"} {
+  puts "JCCARD_LEVER RECUR_LANES $rl_want ([lindex $res 1])"
+} else {
+  lappend lever_bad "RECUR_LANES: [lindex $res 1]"
+}
+# plan 2026-11-23-b-lanes-nwide Task 21: NB_ENG and CLK_SPLIT, by their inner names (R3's
+# method, jccard_b_lever_checks): NB_ENG every occurrence the stamped JC_B_NB_ENG (unset ->
+# 1; spec rev 4 section 2.8 retires 3 on this card), CLK_SPLIT on under JC_B_LEVERS=1; with
+# the levers off, absent or NB_ENG 1 / CLK_SPLIT off.
+if {![regexp -line {^#\s+env\s+JC_B_NB_ENG\s*=\s*(\S+)} $_bdlev -> _bnb]} {
+  jcc_fail "jc_card_bd.tcl carries no JC_B_NB_ENG GENSTAMP line"
+}
+if {[catch {jccard_b_nb_eng_want $::jcc_b_levers $_bnb} nb_want]} { jcc_fail "levers: $nb_want" }
+set cs_want [expr {$::jcc_b_levers ? "on" : "off"}]
+foreach chk [jccard_b_lever_checks $::jcc_b_levers $nb_want $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+  } else {
+    lappend lever_bad "$g: $v ($det), expected [expr {$g eq "NB_ENG" ? $nb_want : $cs_want}]"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
-puts "JCCARD_LEVERS_OK NWIDE=off SWEEP_PIPE=off SCORE_EARLY=off"
+puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 
 # ---- clocks and CDC -----------------------------------------------------------------
 source $repo/hw/jc/loader/jc_loader_timing.tcl
 source $repo/hw/jc/ctl/jc_ctl_timing.tcl
 source $repo/hw/jc/link/jc_link_timing.tcl
-set CORE_TOK "*/jcc_i/tok/inst/"
 if {[catch {
   # sysclk, and clk_core (clk_wiz_0/clk_out3) through its own IP constraints: find
   # aclk from a register this build's own RTL clocks, and require 1000/clk_mhz ns:
@@ -489,16 +597,55 @@ if {[catch {
     set ::a450_bd [regsub {/eng/inst/eng/g_tiled\.dut/g_split\.u$} $::a450_tc {}]
     if {$::a450_bd eq $::a450_tc} { error "a450: block design instance not found above $::a450_tc" }
     puts "JCCARD_A450_SPLIT on"
+    # the split's clock periods, read back after synthesis (jcc_aclk_a_check); under the
+    # levers bclk 5.000 ns (200 MHz), found by b225_cdc from gdn_bsplit's own br1 register.
+    set pa_got [jcc_aclk_a_check $::a450_ca]
+    if {$::jcc_b_levers} {
+      # B's clk_core <-> bclk bounds and its job-value / start-toggle bounds: the B gate's
+      # own proc (hw/jc/b225/b225_cdc.tcl b225_cdc), on the card's gdn_bsplit cell
+      source $repo/hw/jc/b225/b225_cdc.tcl
+      set ::b225_bclk_mhz 200
+      set ::jcc_bs [get_cells -quiet "$::a450_bd/card/inst/u/gb_split.u_bsplit"]
+      if {[llength $::jcc_bs] != 1} { error "B levers: [llength $::jcc_bs] cells named $::a450_bd/card/inst/u/gb_split.u_bsplit" }
+      set ::jcc_cb [b225_cdc $::jcc_bs $::a450_cc $::a450_ca]
+      set pb_got [get_property PERIOD $::jcc_cb]
+      puts "JCCARD_CLOCK bclk [get_property NAME $::jcc_cb] period $pb_got want 5.000"
+      if {abs($pb_got - 5.000) > 0.001} { error "bclk period $pb_got ns is not 5.000 (200 MHz)" }
+      puts "JCCARD_CLOCKS_OK aclk_a $pa_got bclk $pb_got"
+      puts "JCCARD_B_CDC_BOUNDS bsplit $::jcc_bs core [get_property NAME $::a450_cc] bclk [get_property NAME $::jcc_cb]"
+      # Task 21 follow-up: the allowed list's names against the SYNTHESISED netlist, before
+      # placement (jccard_post.tcl jccard_b_cdc_names): every b225_cdc_rules source and
+      # destination, and each seam base register, must name at least one cell; the cells
+      # actually driving B's static base inputs are printed either way, so a refusal shows
+      # the real names.  Refused here, not as unlisted rows after route.
+      foreach {port drv} [jccard_b_base_drivers $::jcc_bs] { puts "JCCARD_B_CDC_NAMES driver $port {$drv}" }
+      set bn_roots [list $::jcc_bs "$::a450_bd/card/inst/u/gnmx.u_nfx" "$::a450_bd/fk33_seam_0"]
+      foreach c {ld_cdc d_cdc bc_cc0 bc_cc1 bc_ccw} { lappend bn_roots "$::a450_bd/$c" }
+      lassign [jccard_b_cdc_names [b225_cdc_rules $::jcc_bs $::a450_bd [jccard_b_base_src $::a450_bd]] \
+               $::a450_bd $bn_roots] bn_fail bn_lines
+      foreach l $bn_lines { puts "JCCARD_B_CDC_NAMES $l" }
+      foreach f $bn_fail { puts "JCCARD_B_CDC_NAMES FAIL $f" }
+      if {[llength $bn_fail] > 0} { error "JCCARD_B_CDC_NAMES: [llength $bn_fail] allowed-list name(s) match no synthesised cell (JCCARD_B_CDC_NAMES FAIL lines)" }
+      puts "JCCARD_B_CDC_NAMES OK"
+    }
     # a450 Task 9b (docs/debugging/2026-11-15_a450-card-split-timing.md, fixes 1 and 7):
     # A's 24 tiles in their HBM ports' columns (the gate's own call), and the aclk_a-side
     # IP (converters, register slices, hbm_sc) beside its ports; checked as PLACED below.
     source $repo/hw/jc/a450/a450_pblocks.tcl
     set npb [a450_pblocks {.*/g_split\.u/fast} "$::a450_bd/hbm/*" \
              {1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 17 18 19 20 21 22 23 24 25}]
-    set nip [a450_ip_pblocks [a450_ip_chains [a450_re_quote $::a450_bd]]]
+    # the aclk_a-side IP: 10 cells, or under JC_B_LEVERS=1 the levers shape's 12 (the grant
+    # and C's three converters on SAXI 30, no bc_cdc*; a450_ip_chains_bsplit, the B gate's list)
+    if {$::jcc_b_levers} {
+      set ::jcc_nip_want 12
+      set nip [a450_ip_pblocks [a450_ip_chains_bsplit [a450_re_quote $::a450_bd]]]
+    } else {
+      set ::jcc_nip_want 10
+      set nip [a450_ip_pblocks [a450_ip_chains [a450_re_quote $::a450_bd]]]
+    }
     puts "JCCARD_A450_PBLOCKS requested column_pblocks $npb tiles [llength $::a450_pb_expect] ip $nip"
-    if {$npb < 2 || [llength $::a450_pb_expect] != 24 || $nip != 10} {
-      error "a450 floorplan: $npb column pblocks, [llength $::a450_pb_expect] tiles, $nip IP cells (want >= 2, 24, 10)"
+    if {$npb < 2 || [llength $::a450_pb_expect] != 24 || $nip != $::jcc_nip_want} {
+      error "a450 floorplan: $npb column pblocks, [llength $::a450_pb_expect] tiles, $nip IP cells (want >= 2, 24, $::jcc_nip_want)"
     }
     # the card (B, C, norms, a_io, the sequencer) in SLR1 (docs/debugging/
     # 2026-11-20_jccard-ajob-card-into-slr0.md): left free, the placer put 26k of its sites
@@ -510,9 +657,18 @@ if {[catch {
     add_cells_to_pblock $pbc $cc
     resize_pblock $pbc -add "CLOCKREGION_X0Y4:CLOCKREGION_X7Y7"
     puts "JCCARD_CARD_PBLOCK pb_card_slr1 cell $cc range [get_property GRID_RANGES $pbc]"
+    # plan 2026-11-23-b-lanes-nwide Task 6b: B out of pb_card_slr1 into pb_b_slr0, all of
+    # SLR0, A's pblocks nested as children (spec section 2.6 rev 3; jccard_bplace.tcl).
+    if {$bplace eq "slr0"} { jcc_b_pblock }
+    # Task 24b: under the JC_B_LEVERS=1 stamp, the X6 and X7 A pblocks made HARD after
+    # jcc_b_pblock nests them, the gate's -ip-hard x6,x7 (jcc_ip_hard, shared with
+    # build_b225.tcl): jccard_blanes1 spilled bcgrant and bc_rs1 from X7 into X6 without it
+    if {$::jcc_b_levers} { jcc_ip_hard {x6 x7} JCCARD_IP_HARD }
   } else {
     puts "JCCARD_A450_SPLIT off"
     if {$ocns ne "none"} { error "-overconstrain $ocns needs the a450 split (aclk_a); this BD has none" }
+    if {$bplace ne "slr1"} { error "-bplace $bplace needs the a450 split (its columns come from the A tile pblocks); this BD has none" }
+    if {$::jcc_b_levers} { error "JC_B_LEVERS=1 needs the a450 split (bclk is clk_wiz_a's second output); this BD has none" }
   }
 
   # the GTG MMCM's site and dedicated route (jc_card.xdc; finding 3): read back, because a
@@ -553,6 +709,9 @@ if {[catch {
   puts "JCCARD_CATTRIP_PATHS through=[llength $hp] false_path=$h_fp other=[llength $h_other]"
   if {$h_fp == 0 || [llength $h_other] > 0} { error "halt_or false path did not land: false_path=$h_fp other={$h_other}" }
   puts "JCCARD_CATTRIP_FALSE_PATH $halt_src"
+
+  # the clocks and path groups JCCARD_WNS_CLK reads after route (jcc_wclk_setup)
+  jcc_wclk_setup $aclk_clk
 } err]} { jcc_fail "constraints: $err" }
 
 # ---- CDC audit: every endpoint reached across the two clocks that is not one of the
@@ -651,7 +810,9 @@ proc jcc_gt_loc_check {} {
 # the a450 floorplan as PLACED (fix 1): every HBM site assumption, every pblock non-empty,
 # every tile and IP cell placed, with >= A450PB_MIN_IN of its sites in its column (the
 # pblocks are soft: hw/jc/a450/a450_pblocks.tcl a450_pblocks_placed has the measurement);
-# refused before routing is paid for
+# a border-port tile's column is its two-column pblock's pair, counted by the same proc
+# (A450PB_BORDER, docs/debugging/2026-11-28_a450-border-port-tiles.md), so the card and the
+# gates share one rule; refused before routing is paid for
 proc jcc_a450_placed {} {
   if {![info exists ::a450_split] || !$::a450_split} { return }
   set vb [a450_pblocks_verify]
@@ -659,23 +820,25 @@ proc jcc_a450_placed {} {
   set bad [concat $vb $bad]
   puts "JCCARD_A450_PBLOCKS placed pblocks $npb tiles_inside $nt ip_inside $ni min_in_column [format %.3f $smin] failures [llength $bad]"
   foreach b $bad { puts "JCCARD_A450_PBLOCKS_BAD $b" }
+  foreach w $::a450_pb_warn { puts "JCCARD_A450_PBLOCKS_WARN $w" }
   set cl [get_cells -quiet -hierarchical -filter "IS_PRIMITIVE && NAME =~ $::a450_bd/card/* && LOC != \"\""]
   set s0 0; set s1 0
   foreach r [get_property CLOCK_REGION [get_sites -quiet -of_objects $cl]] {
     if {[regexp {^X\d+Y(\d+)$} $r -> y] && $y <= 3} { incr s0 } else { incr s1 }
   }
   puts "JCCARD_CARD_SLR sites_slr0 $s0 sites_slr1 $s1"
-  if {[llength $bad] > 0 || $nt != 24 || $ni != 10} {
+  if {[llength $bad] > 0 || $nt != 24 || $ni != $::jcc_nip_want} {
     # keep the refused placement for diagnosis (jccard_ajob1b, 2026-11-20: the refusal left
     # nothing to inspect and a rerun cost 1.5 h)
     write_checkpoint -force $::bd/placed_refused.dcp
     puts "JCCARD_A450_PLACED_DCP $::bd/placed_refused.dcp"
-    jcc_fail "a450 floorplan after placement: [llength $bad] failure(s), $nt/24 tiles, $ni/10 IP cells inside"
+    jcc_fail "a450 floorplan after placement: [llength $bad] failure(s), $nt/24 tiles, $ni/$::jcc_nip_want IP cells inside"
   }
 }
 if {$impl eq "explore"} {
   place_design -directive ExtraTimingOpt
   jcc_a450_placed
+  jcc_b_placed
   jcc_gt_loc_check
   jcc_cbdata_repl
   phys_opt_design -directive AggressiveExplore
@@ -733,6 +896,79 @@ if {[info exists ::jcc_oc_clk]} {
   }
 }
 write_checkpoint -force $bd/jc_card_routed.dcp
+} else {
+# ==== RESUME FROM THE ROUTED CHECKPOINT (Task 24c) ============================================
+# jccard_blanes2 routed with 0 routing errors and was refused at the B CDC read-back (done_tsd
+# pruned on the card) with bclk -> aclk_a at -0.139 on the quasi-static base paths, which
+# Task 24c bounds (b225_cdc_lbase).  Timing exceptions change analysis only, so the routed
+# netlist is finished here rather than re-placed (ruling, ledger 2026-11-30).  What the
+# checkpoint carries: the netlist, placement, routing and every constraint the flow applied
+# (the dcp stores them), with the over-constraint already released (checked below).  What it
+# does not carry: the lbase bound, applied here exactly as b225_cdc now applies it.
+if {![file exists $resume]} { jcc_fail "resume: no checkpoint $resume" }
+if {![file exists $bdstamp]} { jcc_fail "resume: no stamp file $bdstamp" }
+set _rsha [lindex [exec sha256sum $resume] 0]
+open_checkpoint $resume
+puts "JCCARD_RESUMED_FROM $resume $_rsha"
+if {[catch {
+  set _fh [open $bdstamp]; set _st [read $_fh]; close $_fh
+  if {![regexp -line {^#\s+env\s+JC_B_LEVERS\s*=\s*(\S+)} $_st -> _blv]} { error "$bdstamp carries no JC_B_LEVERS GENSTAMP line" }
+  set ::jcc_b_levers [expr {$_blv eq "1"}]
+  puts "JCCARD_B_LEVERS_STAMP $_blv (resume: $bdstamp)"
+  source $repo/hw/jc/loader/jc_loader_timing.tcl
+  source $repo/hw/jc/ctl/jc_ctl_timing.tcl
+  source $repo/hw/jc/link/jc_link_timing.tcl
+  set aclk_clk [get_clocks -of_objects [jcl_pins "${CORE_LOADER}sync/pub_reg/C"]]
+  set aclk_p [get_property PERIOD $aclk_clk]
+  puts "JCCARD_ACLK $aclk_clk period $aclk_p"
+  if {abs($aclk_p - 1000.0 / $clk_mhz) > 0.001} { error "aclk period $aclk_p, expected [format %.3f [expr {1000.0 / $clk_mhz}]] (clk_core must be $clk_mhz MHz)" }
+  set ::a450_split 0
+  if {[llength [get_cells -quiet -hierarchical -filter {NAME =~ "*/clk_wiz_a/*" && IS_PRIMITIVE == 1 && REF_NAME =~ "MMCM*"}]] > 0} {
+    source $repo/hw/jc/a450/a450_cdc.tcl
+    # the two clocks a450_cdc finds, from the same two pins, without re-applying its bounds
+    # (the checkpoint has them; a450_start_readback below reads them back by REQUIREMENT)
+    set ::a450_cc [get_clocks -quiet -of_objects [a450_cdc_one "core pin" "*/eng/inst/eng/g_tiled.dut/g_split.u/back/go_r_reg/C"]]
+    set ::a450_ca [get_clocks -quiet -of_objects [a450_cdc_one "aclk pin" "*/eng/inst/eng/g_tiled.dut/g_split.u/fast/dist/s_start_reg/C"]]
+    if {[llength $::a450_cc] != 1 || [llength $::a450_ca] != 1 || $::a450_cc eq $::a450_ca} { error "clocks '$::a450_cc' and '$::a450_ca' are not two distinct clocks" }
+    set ::a450_split 1
+    set ::a450_tc [regsub {/back/go_r_reg/C$} [get_pins -hierarchical -filter {NAME =~ */eng/inst/eng/g_tiled.dut/g_split.u/back/go_r_reg/C}] {}]
+    set ::a450_bd [regsub {/eng/inst/eng/g_tiled\.dut/g_split\.u$} $::a450_tc {}]
+    if {$::a450_bd eq $::a450_tc} { error "a450: block design instance not found above $::a450_tc" }
+    puts "JCCARD_A450_SPLIT on"
+    set pa_got [jcc_aclk_a_check $::a450_ca]
+    # REAL PERIODS: the full flow released the aclk_a over-constraint before writing the
+    # checkpoint.  Releasing again (setup uncertainty 0 on aclk_a -> aclk_a, the release's own
+    # command) must move the worst aclk_a slack by nothing; any move means the checkpoint was
+    # still over-constrained, and is refused.
+    set _w0 [get_property SLACK [get_timing_paths -setup -from $::a450_ca -to $::a450_ca -max_paths 1 -nworst 1]]
+    set_clock_uncertainty -setup 0 -from $::a450_ca -to $::a450_ca
+    set _w1 [get_property SLACK [get_timing_paths -setup -from $::a450_ca -to $::a450_ca -max_paths 1 -nworst 1]]
+    puts "JCCARD_RESUME_REAL_PERIODS aclk_a slack $_w0 as checkpointed, $_w1 with setup uncertainty 0"
+    if {$_w0 eq "" || $_w1 eq "" || abs($_w1 - $_w0) > 0.002} { error "the checkpoint is not at the real aclk_a period (slack $_w0 -> $_w1)" }
+  } else {
+    puts "JCCARD_A450_SPLIT off"
+    if {$::jcc_b_levers} { error "JC_B_LEVERS=1 needs the a450 split (bclk is clk_wiz_a's second output); this checkpoint has none" }
+  }
+  if {$::jcc_b_levers} {
+    source $repo/hw/jc/b225/b225_cdc.tcl
+    set ::b225_bclk_mhz 200
+    set ::jcc_bs [get_cells -quiet "$::a450_bd/card/inst/u/gb_split.u_bsplit"]
+    if {[llength $::jcc_bs] != 1} { error "B levers: [llength $::jcc_bs] cells named $::a450_bd/card/inst/u/gb_split.u_bsplit" }
+    set ::jcc_cb [get_clocks -quiet -of_objects [b225_one "bclk pin" "$::jcc_bs/br1_reg/C"]]
+    if {[llength $::jcc_cb] != 1 || $::jcc_cb eq $::a450_cc} { error "bclk '$::jcc_cb' is not one clock distinct from clk_core" }
+    set pb_got [get_property PERIOD $::jcc_cb]
+    puts "JCCARD_CLOCK bclk [get_property NAME $::jcc_cb] period $pb_got want 5.000"
+    if {abs($pb_got - 5.000) > 0.001} { error "bclk period $pb_got ns is not 5.000 (200 MHz)" }
+    puts "JCCARD_CLOCKS_OK aclk_a $pa_got bclk $pb_got"
+    # the constraint the checkpoint does not carry (Task 24c), on the routed netlist, its
+    # phys_opt replicas included (b225_lbase_srcs matches j_layer_reg*_psdsp_*)
+    b225_cdc_lbase $::jcc_bs $::jcc_cb $::a450_ca
+  }
+  jcc_wclk_setup $aclk_clk
+} err]} { jcc_fail "resume: $err" }
+puts "JCCARD_RESUME_SETUP_DONE"
+}
+# ==== POST-ROUTE: shared by the full flow and the resume, unchanged ==========================
 # the link bounds must still be in force on the routed design (written first, so a refusal
 # leaves the checkpoint to read): every path user_clk/init_clk <-> aclk under a datapath-only
 # max delay, and no "(unsafe)" clock-interaction row between them.
@@ -756,6 +992,17 @@ if {[info exists ::a450_split] && $::a450_split} {
   if {$a4_prst ne ""} { puts "JCCARD_A450_RSTSKEW $a4_skew PERIOD $a4_pa" }
   foreach a4_f $a4_sf { puts "JCCARD_A450_START_FAIL $a4_f" }
   if {[llength $a4_sf] > 0} { jcc_fail "a450 start-crossing read-back: [llength $a4_sf] failure(s) (JCCARD_A450_START_FAIL lines)" }
+}
+# B's crossings (Task 21), read back on the routed design by the gate's own proc
+# (b225_cdc_readback): the start toggle, the two done toggles, the job values and byexp,
+# each at one bclk period by REQUIREMENT and met.  Refused like the a450 start read-back.
+if {[info exists ::jcc_bs]} {
+  # done_tsd may be ABSENT on the card (Task 24c): nothing loads bst_done, so u_tsd is pruned;
+  # ABSENT also needs no load on gdn_bsplit's bst_done_i output (24b/24c review)
+  lassign [b225_cdc_readback $::jcc_bs $::a450_cc $::jcc_cb $::a450_ca {{done_tsd bst_done_i}}] b_bl b_bf
+  foreach l $b_bl { puts "JCCARD_B_BCDC $l" }
+  foreach f $b_bf { puts "JCCARD_B_BCDC_FAIL $f" }
+  if {[llength $b_bf] > 0} { jcc_fail "B cdc read-back: [llength $b_bf] failure(s) (JCCARD_B_BCDC_FAIL lines)" }
 }
 
 set rp $bd/reports
@@ -827,6 +1074,11 @@ if {[info exists ::a450_split] && $::a450_split} {
   foreach r [a450_cdc_rules $::a450_tc "<no stub on the card>"] {
     if {![string match "stub_*" [lindex $r 0]]} { lappend a4r $r }
   }
+  # Task 21: under JC_B_LEVERS=1, B's Critical rows are read against the B gate's list too
+  # (b225_cdc_rules, with the card's seam as the static base source)
+  if {[info exists ::jcc_b_levers] && $::jcc_b_levers} {
+    foreach r [b225_cdc_rules $::jcc_bs $::a450_bd [jccard_b_base_src $::a450_bd]] { lappend a4r $r }
+  }
   lassign [jccard_a450_cdc_split $crit_unknown $a4r] a4hits a4ref crit_unknown
   foreach lab [lsort [dict keys $a4hits]] { puts "JCCARD_CDC_A450_RULE $lab [dict get $a4hits $lab]" }
   foreach l $a4ref { puts "JCCARD_CDC_A450_REFUSED $l" }
@@ -835,6 +1087,24 @@ if {[info exists ::a450_split] && $::a450_split} {
   if {[llength $a4ref] > 0} { jcc_fail "report_cdc: [llength $a4ref] critical crossing(s) of a refused kind (CDC-10) in the split-on design (JCCARD_CDC_A450_REFUSED)" }
 }
 foreach l $crit_unknown { puts "JCCARD_CDC_REPORT_UNKNOWN $l" }
+# the B scan (Task 21): every Critical AND Warning row of report_cdc that starts or ends on B
+# (the split B, gnmx, the grant, C's converters) must be on the B gate's allowed list
+# (b225_cdc_rules, plus the IP FIFO rules), and every label the gate requires
+# (b225_cdc_need) must be hit, or the scan is vacuous.  Beside the link CDC audit's
+# JCCARD_LINK_CDC_UNEXPECTED, as its own count.
+if {[info exists ::jcc_b_levers] && $::jcc_b_levers} {
+  set b_rules [concat [b225_cdc_rules $::jcc_bs $::a450_bd [jccard_b_base_src $::a450_bd]] [a450_cdc_ip_rules $::a450_bd]]
+  lassign [jccard_b_cdc_eval $cdc_txt $b_rules [jccard_b_touch_re $::a450_bd] [b225_cdc_need]] b_unexp b_miss b_hits b_cnt
+  # the gate's summary-count rule (a450_cdc_verdict): Critical+Warning stated == rows parsed
+  foreach l $b_cnt { puts "JCCARD_B_CDC_COUNT $l" }
+  if {[llength $b_cnt] > 0} { jcc_fail "B report_cdc: [join $b_cnt {; }]" }
+  foreach lab [lsort [dict keys $b_hits]] { puts "JCCARD_B_CDC_RULE $lab [dict get $b_hits $lab]" }
+  foreach l $b_unexp { puts "JCCARD_B_CDC_UNLISTED $l" }
+  foreach n $b_miss { puts "JCCARD_B_CDC_MISSING $n" }
+  puts "JCCARD_B_CDC_UNEXPECTED [llength $b_unexp]"
+  if {[llength $b_unexp] > 0} { jcc_fail "B report_cdc: [llength $b_unexp] crossing(s) on B not on the allowed list (JCCARD_B_CDC_UNLISTED)" }
+  if {[llength $b_miss] > 0} { jcc_fail "B report_cdc: no row for [join $b_miss {, }] (vacuous, or the crossing moved)" }
+}
 set crit_bad [llength $crit_unknown]
 set crit_nref 0
 foreach n $crit_named {
@@ -853,6 +1123,24 @@ set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
 puts "JCCARD_WNS $wns"
 puts "JCCARD_WHS $whs"
+# per clock (Task 21, R32): the worst setup slack of each clock's own path group, at the real
+# periods (the over-constraint was released above): clk_core always, aclk_a under the
+# split, bclk under JC_B_LEVERS=1.  A clock with no path, or a negative slack, is refused as
+# JCCARD_WNS is (allow_neg overrides the negative, never the missing path).
+set wclk_neg {}
+foreach {tag ck} $::jcc_wclk {
+  set p [get_timing_paths -quiet -setup -max_paths 1 -nworst 1 -group [get_property NAME $ck]]
+  set w [expr {[llength $p] == 1 ? [get_property SLACK $p] : ""}]
+  puts "JCCARD_WNS_CLK $tag [expr {$w eq "" ? "none" : $w}]"
+  if {$w eq ""} { jcc_fail "timing: no setup path in clock group $tag ([get_property NAME $ck])" }
+  if {$w < 0} { lappend wclk_neg "$tag $w" }
+}
+# refused here, before the card-wide WHS/WNS checks, so a negative clock is refused by
+# JCCARD_WNS_CLK itself and not only through JCCARD_WNS (Task 21 review minor 2)
+if {[llength $wclk_neg] > 0} {
+  if {!$allow_neg} { jcc_fail "timing per clock: [join $wclk_neg {, }] < 0 (pass allow_neg on -tclargs to override)" }
+  puts "JCCARD_WNS_CLK_NEGATIVE_ALLOWED [join $wclk_neg {, }]"
+}
 if {$whs eq "" || $whs < 0} { jcc_fail "timing WHS=$whs (hold violations are never waived by allow_neg)" }
 if {$wns eq ""} { jcc_fail "timing WNS=$wns" }
 if {$wns < 0} {

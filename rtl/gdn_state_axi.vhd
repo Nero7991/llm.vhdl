@@ -173,6 +173,13 @@ entity gdn_state_axi is
     mr_en   : out std_logic;
     mr_beat : out natural range 0 to VAL_HEADS*DIM*N_GRP/(AXI_DW/WORD_BITS)-1;
     mr_data : in  std_logic_vector(AXI_DW-1 downto 0) := (others => '0');
+    -- Flow control from a clock crossing (rtl/gdn_bxfer.vhd, plan
+    -- 2026-11-23-b-lanes-nwide R25).  WIDE only.  `mw_room` low holds RREADY low
+    -- from the next edge (RREADY is registered, so one more beat may land: the
+    -- crossing's margin covers it).  `mr_avail` low holds back the next beat request.
+    -- Both default '1': no crossing, today's behaviour.
+    mw_room  : in  std_logic := '1';
+    mr_avail : in  std_logic := '1';
 
     -- ---- the read master -------------------------------------------------
     r_arvalid : out std_logic;
@@ -377,10 +384,19 @@ begin
   mr_en   <= mwre_q;
   mr_beat <= mwra_q;
 
-  -- WIDE: W is valid whenever the FIFO holds a beat whose AW has been issued.
+  -- W is valid only for a beat whose burst's AW has been ACCEPTED, on every path.
   -- The AW-before-W rule is not AXI's (AXI3 permits W first) but it is the
   -- conservative order and the one every slave model here asserts.
-  wv_q <= wv_r when not WIDE else
+  -- WIDE: whenever the FIFO holds such a beat.  PIPE and the legacy path: whenever
+  -- `wv_r` holds an assembled beat and that beat's AW is in.  Until 2026-11-25 those
+  -- two paths presented `wv_r` ungated, so a save whose first AW was held off
+  -- for longer than one beat's assembly (WPB+3 cycles: 19 for the conv taps, 35
+  -- for the exponents) put W beat 0 out ahead of AW 0
+  -- (docs/debugging/2026-11-25_bmover-w-before-aw.md).  Every acceptance below is
+  -- therefore `wv_q and w_wready`, never `wv_r and w_wready`: WREADY with WVALID
+  -- low is not an acceptance.
+  wv_q <= wv_r when not WIDE and (wbeat / MAXB) < aw_i else
+          '0'  when not WIDE else
           '1' when wf_cnt > 0 and (wbeat / MAXB) < aw_i and st = S_SAVE else
           '0';
 
@@ -449,7 +465,7 @@ begin
 
             if WIDE then
               -- ---- one beat per cycle, straight to the wide port -------
-              rrd_q <= '1';
+              rrd_q <= mw_room;
               if r_rvalid = '1' and rrd_q = '1' then
                 if r_rresp /= "00" then err_q <= '1'; end if;
                 mwwe_q <= '1';
@@ -600,7 +616,7 @@ begin
             if WIDE then
               -- ---- request a beat per cycle while credit allows --------
               cred_v := wcred;
-              if rb_i < BEATS and wcred > 0 then
+              if rb_i < BEATS and wcred > 0 and mr_avail = '1' then
                 mwre_q <= '1';
                 mwra_q <= rb_i;
                 rb_i   <= rb_i + 1;
@@ -635,8 +651,8 @@ begin
             elsif PIPE then
               -- ---- keep the read port busy across beats ----------------
               pend_v := pend;
-              wfree  := wv_r = '0' or w_wready = '1';
-              if wv_r = '1' and w_wready = '1' then
+              wfree  := wv_r = '0' or (wv_q = '1' and w_wready = '1');
+              if wv_q = '1' and w_wready = '1' then
                 pend_v := pend_v - WPB;
               end if;
               if rq_i < WORDS and pend < 2*WPB then
@@ -670,11 +686,11 @@ begin
               -- a held beat moves to W as soon as W is free
               if asm_full = '1' and wfree then
                 wbuf <= asm; wv_r <= '1'; asm_full <= '0';
-              elsif wv_r = '1' and w_wready = '1'
+              elsif wv_q = '1' and w_wready = '1'
                     and not (req_v(1) = '1' and got_i = WPB-1) then
                 wv_r <= '0';
               end if;
-              if wv_r = '1' and w_wready = '1' then
+              if wv_q = '1' and w_wready = '1' then
                 if wbeat + 1 = BEATS then
                   wbeat <= wbeat + 1;
                   st    <= S_SDRAIN;
@@ -705,7 +721,7 @@ begin
                     got_i <= got_i + 1;
                   end if;
                 end if;
-              elsif w_wready = '1' then
+              elsif wv_q = '1' and w_wready = '1' then
                 wv_r  <= '0';
                 req_v <= "00";     -- the next beat starts with an empty pipe
                 if wbeat + 1 = BEATS then

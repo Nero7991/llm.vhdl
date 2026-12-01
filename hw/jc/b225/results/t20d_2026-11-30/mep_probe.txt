@@ -1,0 +1,21 @@
+# mep_probe: two fresh processes, generate + 4 regenerations of b225.bd each, s00 s01 s02
+run1 gen0..bd4: 3 1 2 (all five)
+run2 gen0..bd4: 3 1 2 (all five)
+earlier process (first probe attempt): gen0 1 2 3
+# pin_gen_400 attempts (fresh process each): 1 2 3 / 1 2 3 / 3 1 2 x5 / 1 2 3 (attempt 8 stored)
+attempt 1 PING_MEP 1 2 3
+attempt 2 PING_MEP 1 2 3
+attempt 3 PING_MEP 3 1 2
+attempt 4 PING_MEP 3 1 2
+attempt 5 PING_MEP 3 1 2
+attempt 6 PING_MEP 3 1 2
+attempt 7 PING_MEP 3 1 2
+attempt 8 PING_MEP 1 2 3
+# xci sha256 of attempts 3, 7, 8 (different numbering): identical 01c808a93c7ece6d...
+# C_MEP_IDENTIFIER read from dcps (mep_cell_probe.tcl):
+pin_400 MEPC s00 C_MEP_IDENTIFIER = 2'b01
+pin_400 MEPC s00 C_MEP_IDENTIFIER_WIDTH = 2
+pin_400 MEPC s01 C_MEP_IDENTIFIER = 2'b10
+pin_400 MEPC s01 C_MEP_IDENTIFIER_WIDTH = 2
+pin_400 MEPC s02 C_MEP_IDENTIFIER = 2'b11
+pin_400 MEPC s02 C_MEP_IDENTIFIER_WIDTH = 2

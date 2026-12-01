@@ -232,6 +232,7 @@ use std.textio.all;
 use work.model_cfg_pkg.all;
 use work.llama_map_pkg.all;
 use work.util_pkg.clog2;
+use work.gdn_eng_pkg.all;
 
 entity fk33_llama_top is
   generic(
@@ -907,6 +908,27 @@ entity fk33_llama_top is
     B_L2_LANES    : positive := 4;
     B_SILU_LANES  : positive := 8;
     B_RMS_LANES   : positive := 4;
+    -- B_NWIDE (plan docs/superpowers/plans/2026-11-23-b-lanes-nwide.md): the three
+    -- NARROW movers of gdn_state_store (exponents, conv taps, constants) move one AXI
+    -- beat per cycle (its NWIDE generic, TRACK BNARROW).  A generic of THIS entity so
+    -- the card wrapper can bind it: hw/fk33/gen_fk33_card.py FK33_B_LEVERS=1, set only
+    -- by the Jungle Cat's JC_B_LEVERS=1.  DEFAULT TRUE, the literal the instance below
+    -- carried since TRACK BNARROW, so no bench of this file changes.  Every card build
+    -- applies hw/jc/card/levers_off.patch, which turns this default to false.
+    B_NWIDE       : boolean  := true;
+    -- B_NB_ENG (plan 2026-11-23-b-lanes-nwide Task 10, lever H): gdn_block's head engines
+    -- and gdn_state_store's banks.  1 is today's B.  Legal values divide the value heads
+    -- into groups that are whole multiples of the key heads (ruling R19): 1 or 2 at 9B,
+    -- 1 or 3 on the 27B card.  Needs B_STATE_AXI (the banks are the store's).
+    B_NB_ENG      : positive := 1;
+    -- B_CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 15, lever W): subsystem B on three
+    -- clocks.  The adapter stays on `clk`; gdn_block, gdn_job_seq and the store's memory
+    -- side run on `b_bclk`; the store's movers and the `bst_*` master on `b_aclk`
+    -- (rtl/gdn_bsplit.vhd, instantiated by `gb_split` below; `gb_real` keeps its text for
+    -- the unsplit B).  With NORM_HBM the norm gain fetch reaches `bst_*` through
+    -- rtl/b_nfx.vhd (`gnmx`).  Requires B_STATE_AXI and B_NWIDE (gdn_bsplit refuses
+    -- otherwise).  DEFAULT FALSE: every existing bench and build is unchanged.
+    B_CLK_SPLIT   : boolean  := false;
 
     -- ---- B's recurrent state: on-chip for all layers, or tiered ----------
     -- FALSE keeps `stmem`/`semem`, which hold EVERY GDN layer's state at
@@ -992,6 +1014,9 @@ entity fk33_llama_top is
   port(
     clk : in std_logic;
     rst : in std_logic;
+    -- B_CLK_SPLIT only: aclk_a and bclk (rtl/gdn_bsplit.vhd).  The `bst_*` master is on
+    -- `b_aclk` under the split, on `clk` otherwise.  Unused when B_CLK_SPLIT is false.
+    b_aclk, b_bclk : in std_logic := '0';
 
     -- ---- host ----------------------------------------------------------
     go         : in  std_logic;
@@ -1604,6 +1629,11 @@ architecture rtl of fk33_llama_top is
   signal nf_araddr  : std_logic_vector(32 downto 0) := (others => '0');
   signal nf_arlen   : std_logic_vector(7 downto 0) := (others => '0');
   signal nf_own, nf_arready, nf_rvalid : std_logic := '0';
+  -- The R channel's data as the norm gain fetch sees it: `bst_r*` (`gnfr`), or under
+  -- B_CLK_SPLIT the R crossing's head (rtl/b_nfx.vhd, `gnmx`).
+  signal nf_rdata : std_logic_vector(255 downto 0) := (others => '0');
+  signal nf_rlast : std_logic := '0';
+  signal nf_rresp : std_logic_vector(1 downto 0) := "00";
   signal sst_arready, sst_rvalid : std_logic := '0';
   signal vi_epoch : unsigned(EPOCH_W-1 downto 0);
   signal vi_yexp  : signed(EXP_W-1 downto 0);
@@ -1891,7 +1921,7 @@ begin
   -- and not the program's.  The card's `bc_port_grant` requests on
   -- `bst_arvalid` and counts outstanding bursts itself, so nothing outside
   -- this file changes.
-  gnm : if NORM_HBM generate
+  gnm : if NORM_HBM and not B_CLK_SPLIT generate
     signal own  : std_logic := '0';
     signal sout : natural range 0 to 255 := 0;   -- store reads outstanding
   begin
@@ -1928,6 +1958,89 @@ begin
           if own = '0' and nf_want = '1' and sout = 0 and bst_arvalid_i = '0' then
             own <= '1';
           elsif own = '1' and nf_want = '0' then
+            own <= '0';
+          end if;
+          assert not (own = '1' and sout /= 0)
+            report "llama_top: the norm gain fetch owns bst_* while the state "
+                 & "store still has a read burst outstanding.  Its data beats "
+                 & "would be delivered to the norm."
+            severity failure;
+        end if;
+      end if;
+    end process;
+  end generate;
+
+  -- The R channel's data for the norm gain fetch, B_CLK_SPLIT false: the port itself.
+  gnfr : if not B_CLK_SPLIT generate
+    nf_rdata <= bst_rdata;
+    nf_rlast <= bst_rlast;
+    nf_rresp <= bst_rresp;
+  end generate;
+
+  -- `gnm` UNDER B_CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 15, R18).  The same mux
+  -- and the same owed-burst counter, on `b_aclk`, where the store's read master now is.
+  -- The norm gain fetch stays on `clk` and reaches this mux through rtl/b_nfx.vhd (an AR
+  -- and an R async_fifo, want/own through two flops).  One addition: the norm gives the
+  -- channel back only once ITS bursts are retired here as well (`nout`), because `want`
+  -- reaches this side two flops late and a fetch restarted inside that window could
+  -- otherwise have an AR issued under the old ownership.
+  gnmx : if NORM_HBM and B_CLK_SPLIT generate
+    signal own  : std_logic := '0';
+    signal sout : natural range 0 to 255 := 0;   -- store reads outstanding
+    signal nout : natural range 0 to 255 := 0;   -- norm reads outstanding
+    signal xarst : std_logic;
+    signal x_arvalid, x_arready, x_rvalid, x_rready, x_want : std_logic;
+    signal x_araddr : std_logic_vector(32 downto 0);
+    signal x_arlen  : std_logic_vector(7 downto 0);
+  begin
+    u_nfx : entity work.b_nfx
+      port map(
+        clk => clk, rst => rst,
+        nf_arvalid => nf_arvalid, nf_araddr => nf_araddr, nf_arlen => nf_arlen,
+        nf_arready => nf_arready,
+        nf_rvalid => nf_rvalid, nf_rready => nf_rready, nf_rdata => nf_rdata,
+        nf_rlast => nf_rlast, nf_rresp => nf_rresp,
+        nf_want => nf_want, nf_own => nf_own,
+        aclk => b_aclk, arst => xarst,
+        x_arvalid => x_arvalid, x_araddr => x_araddr, x_arlen => x_arlen,
+        x_arready => x_arready,
+        x_rvalid => x_rvalid, x_rready => x_rready, x_rdata => bst_rdata,
+        x_rlast => bst_rlast, x_rresp => bst_rresp,
+        x_want => x_want, x_own => own);
+
+    bst_arvalid <= x_arvalid when own = '1' else bst_arvalid_i;
+    bst_araddr  <= x_araddr  when own = '1' else bst_araddr_i;
+    bst_arlen   <= x_arlen   when own = '1' else bst_arlen_i;
+    bst_arsize  <= "101"     when own = '1' else bst_arsize_i;  -- 32 B
+    bst_arburst <= "01"      when own = '1' else bst_arburst_i; -- INCR
+    bst_rready  <= x_rready  when own = '1' else bst_rready_i;
+    sst_arready <= bst_arready and not own;
+    sst_rvalid  <= bst_rvalid  and not own;
+    x_arready   <= bst_arready and own;
+    x_rvalid    <= bst_rvalid  and own;
+
+    p_own : process(b_aclk) is
+      variable n, m : integer;
+    begin
+      if rising_edge(b_aclk) then
+        if xarst = '1' then
+          own  <= '0';
+          sout <= 0;
+          nout <= 0;
+        else
+          n := sout;
+          if bst_arvalid_i = '1' and sst_arready = '1' then n := n + 1; end if;
+          if sst_rvalid = '1' and bst_rready_i = '1' and bst_rlast = '1' then
+            n := n - 1;
+          end if;
+          sout <= n;
+          m := nout;
+          if x_arvalid = '1' and x_arready = '1' then m := m + 1; end if;
+          if x_rvalid = '1' and x_rready = '1' and bst_rlast = '1' then m := m - 1; end if;
+          nout <= m;
+          if own = '0' and x_want = '1' and sout = 0 and bst_arvalid_i = '0' then
+            own <= '1';
+          elsif own = '1' and x_want = '0' and nout = 0 then
             own <= '0';
           end if;
           assert not (own = '1' and sout /= 0)
@@ -4194,10 +4307,10 @@ begin
               end if;
               -- R: a new beat overrides the shift above.
               if nf_rvalid = '1' and rrdy = '1' then
-                hb   <= bst_rdata;
+                hb   <= nf_rdata;
                 hcnt <= 16;
-                if bst_rlast = '1' then o := o - 1; end if;
-                if bst_rresp /= "00" then nerr <= '1'; end if;
+                if nf_rlast = '1' then o := o - 1; end if;
+                if nf_rresp /= "00" then nerr <= '1'; end if;
               end if;
               outst <= o;
               if want = '1' and rem_b = 0 and outst = 0 and arv = '0' then
@@ -6087,7 +6200,7 @@ begin
   --   candidate B-TOP-1, closed:
   --   docs/debugging/2026-08-29_btop1-b-recurrence.md.
   -- ======================================================================
-  gb_real : if not B_BEHAV generate
+  gb_real : if not B_BEHAV and not B_CLK_SPLIT generate
     constant KH  : positive := SHAPE.key_heads;
     constant VH  : positive := SHAPE.val_heads;
     constant DM  : positive := SHAPE.head_dim;
@@ -6186,6 +6299,13 @@ begin
     signal se_rcol, se_wcol : integer range 0 to DM-1;
     signal se_rdata, se_wdata : signed(7 downto 0);
     signal se_wen : std_logic;
+    -- lever H: engines 1..B_NB_ENG-1 (slot k = engine k+1, global heads), between
+    -- gdn_block and gdn_state_store (plan 2026-11-23-b-lanes-nwide Task 10)
+    signal stx_ren, stx_wen, sex_wen : std_logic_vector(eng_nx(B_NB_ENG)-1 downto 0);
+    signal stx_rhead, stx_rcol, stx_rgrp, stx_whead, stx_wcol, stx_wgrp,
+           sex_rhead, sex_rcol, sex_whead, sex_wcol : nat_arr(0 to eng_nx(B_NB_ENG)-1);
+    signal stx_rdata, stx_wdata : std_logic_vector(eng_nx(B_NB_ENG)*B_RECUR_LANES*16-1 downto 0);
+    signal sex_rdata, sex_wdata : s8_arr(0 to eng_nx(B_NB_ENG)-1);
     -- Per layer for the same reason as stmem; se_* carries (head, col) only.
     constant SELY : positive := VH*DM;       -- state exponents per layer
     type semem_t is array (0 to NLY*SELY-1) of signed(7 downto 0);
@@ -6226,6 +6346,10 @@ begin
     -- elaboration, the out-of-range-natural idiom (Vivado ignores asserts).
     constant bad_const_hbm_without_state_axi : natural
            := 0 - boolean'pos(B_CONST_HBM and not B_STATE_AXI);
+    -- B_NB_ENG > 1 without the tier: the banks are gdn_state_store's, and the
+    -- behavioural stmem/semem arm serves engine 0 only.  Refused the same way.
+    constant bad_nb_eng_without_state_axi : natural
+           := 0 - boolean'pos(B_NB_ENG > 1 and not B_STATE_AXI);
 
     -- THE STORE'S CONSTANT FACES, B_CONST_HBM only.  Defaulted to zero so
     -- nothing changes unless `gen_st_tier` drives them.
@@ -6352,7 +6476,8 @@ begin
         LAYERS => NLY, CONV_LANES => B_CONV_LANES,
         RECUR_LANES => B_RECUR_LANES, RECUR_SLOTS => B_RECUR_SLOTS,
         L2_LANES => B_L2_LANES, SILU_LANES => B_SILU_LANES,
-        RMS_LANES => B_RMS_LANES, STRICT_PRODUCER => STRICT)
+        RMS_LANES => B_RMS_LANES, STRICT_PRODUCER => STRICT,
+        NB_ENG => B_NB_ENG)
       port map(
         clk => clk, rst => rst,
         start => gb_start, layer => b_layer, tk0 => b_tk0, busy => b_busy,
@@ -6380,7 +6505,14 @@ begin
         y_valid => y_valid, y_mant => y_mant, y_last => y_last,
         y_exp => b_yexp, done => b_done,
         err_conv => open, err_g => open, err_se => open, y_sat => open,
-        dbg_col_ready => open, dbg_col_drop => open);
+        dbg_col_ready => open, dbg_col_drop => open,
+        stx_ren => stx_ren, stx_rhead => stx_rhead, stx_rcol => stx_rcol,
+        stx_rgrp => stx_rgrp, stx_rdata => stx_rdata,
+        stx_wen => stx_wen, stx_whead => stx_whead, stx_wcol => stx_wcol,
+        stx_wgrp => stx_wgrp, stx_wdata => stx_wdata,
+        sex_rhead => sex_rhead, sex_rcol => sex_rcol, sex_rdata => sex_rdata,
+        sex_wen => sex_wen, sex_whead => sex_whead, sex_wcol => sex_wcol,
+        sex_wdata => sex_wdata);
 
     -- ---- memories 1 and 2, in one of two forms --------------------------
     -- FALSE: every GDN layer's state on chip.  MEASURED at 5,472 RAMB36
@@ -6502,7 +6634,8 @@ begin
                     -- give back more logic than the banked memories take, so
                     -- CLB pressure falls on a card that places at 99.81% CLB.
                     -- 8-10226 and 8-7186 are zero in every arm.
-                    NWIDE        => true,
+                    NWIDE        => B_NWIDE,
+                    NB_ENG       => B_NB_ENG,
                     MAXOUT       => 8,
                     PIPE         => true,
                     WIDE         => true)
@@ -6556,7 +6689,14 @@ begin
           w_wdata => bst_wdata_i, w_wstrb => bst_wstrb_i,
           w_wlast => bst_wlast_i,
           w_bvalid => bst_bvalid, w_bready => bst_bready_i,
-          w_bresp => bst_bresp);
+          w_bresp => bst_bresp,
+          stx_ren => stx_ren, stx_rhead => stx_rhead, stx_rcol => stx_rcol,
+          stx_rgrp => stx_rgrp, stx_rdata => stx_rdata,
+          stx_wen => stx_wen, stx_whead => stx_whead, stx_wcol => stx_wcol,
+          stx_wgrp => stx_wgrp, stx_wdata => stx_wdata,
+          sex_rhead => sex_rhead, sex_rcol => sex_rcol, sex_rdata => sex_rdata,
+          sex_wen => sex_wen, sex_whead => sex_whead, sex_wcol => sex_wcol,
+          sex_wdata => sex_wdata);
 
       u_jobseq : entity work.gdn_job_seq
         generic map(VAL_HEADS => VH, DIM => DM, KEY_HEADS => KH,
@@ -7128,7 +7268,7 @@ begin
             if z_valid = '0' and h < VH then
               -- Was a DM-way parallel read `zb(h*DM + j)` for all j.  Word
               -- `h` holds exactly those DM elements in the same bit order.
-              z_mant <= zbw(h);
+              z_mant <= zbw(head_of(h, B_NB_ENG, VH));   -- the chain's order (R20)
               z_valid <= '1';
             elsif z_valid = '1' and z_ready = '1' then
               z_valid <= '0';
@@ -7141,6 +7281,72 @@ begin
       end if;
     end process;
   end generate;
+
+  -- ======================================================================
+  -- UNIT B UNDER B_CLK_SPLIT (plan 2026-11-23-b-lanes-nwide Task 15, R37).  The split B is
+  -- an ENTITY, rtl/gdn_bsplit.vhd, whose generics and ports are `gb_real`'s extracted seam
+  -- (rtl/ooc_gdnadapt_top.vhd's) plus the two clocks; it is not a third arm of `gb_real`,
+  -- which keeps its text for the unsplit B.  The flattened region-file ports are joined to
+  -- this file's `nat_u`/`sig_u` arrays here, exactly as the extraction's prologue joins
+  -- them.  AW, RW and MAXROWS_OVR keep their defaults (16, 8, 0), which cover every shape
+  -- this file builds.
+  -- ======================================================================
+  gb_split : if not B_BEHAV and B_CLK_SPLIT generate
+    signal sp_ur_reg, sp_uw_reg   : std_logic_vector(7 downto 0);
+    signal sp_ur_addr, sp_uw_addr : std_logic_vector(15 downto 0);
+    signal sp_uw_data             : std_logic_vector(MANT_W-1 downto 0);
+  begin
+    ur_reg(U_B)  <= to_integer(unsigned(sp_ur_reg));
+    ur_addr(U_B) <= to_integer(unsigned(sp_ur_addr));
+    uw_reg(U_B)  <= to_integer(unsigned(sp_uw_reg));
+    uw_addr(U_B) <= to_integer(unsigned(sp_uw_addr));
+    uw_data(U_B) <= signed(sp_uw_data);
+
+    u_bsplit : entity work.gdn_bsplit
+      generic map(
+        SHAPE => SHAPE, MANT_W => MANT_W, EXP_W => EXP_W, EPOCH_W => EPOCH_W,
+        NVOP => NVOP, C_MAXPOS => C_MAXPOS, STRICT => STRICT, B_BEHAV => B_BEHAV,
+        B_SRC_REAL => B_SRC_REAL, B_STATE_AXI => B_STATE_AXI, B_CONST_HBM => B_CONST_HBM,
+        B_CONV_LANES => B_CONV_LANES, B_RECUR_LANES => B_RECUR_LANES,
+        B_RECUR_SLOTS => B_RECUR_SLOTS, B_L2_LANES => B_L2_LANES,
+        B_SILU_LANES => B_SILU_LANES, B_RMS_LANES => B_RMS_LANES,
+        B_NWIDE => B_NWIDE, B_NB_ENG => B_NB_ENG)
+      port map(
+        clk => clk, rst => rst,
+        job_issue => job_issue, job_unit => job_unit, job_dst => job_dst,
+        job_n_rows => job_n_rows, job_epoch => job_epoch, job_ordinal => job_ordinal,
+        u_ack_b => u_ack(U_B), u_ready_b => u_ready(U_B), u_done_b => u_done(U_B),
+        u_err_b => u_err(U_B),
+        u_done_epoch_b => u_done_epoch((U_B+1)*EPOCH_W-1 downto U_B*EPOCH_W),
+        u_y_exp_b => u_y_exp((U_B+1)*EXP_W-1 downto U_B*EXP_W),
+        el_rdata => el_rdata,
+        ur_en_b => ur_en(U_B), ur_reg_b => sp_ur_reg, ur_addr_b => sp_ur_addr,
+        uw_en_b => uw_en(U_B), uw_reg_b => sp_uw_reg, uw_addr_b => sp_uw_addr,
+        uw_data_b => sp_uw_data,
+        tok_done_i => tok_done_i, tok_ack => tok_ack,
+        bst_done_i => bst_done_i, bst_err_i => bst_err_i,
+        bst_state_base => bst_state_base, bst_const_base => bst_const_base,
+        bst_arready => bst_arready, bst_rvalid => bst_rvalid,
+        sst_arready => sst_arready, sst_rvalid => sst_rvalid,
+        bst_rdata => bst_rdata, bst_rlast => bst_rlast, bst_rresp => bst_rresp,
+        bst_awready => bst_awready, bst_wready => bst_wready,
+        bst_bvalid => bst_bvalid, bst_bresp => bst_bresp,
+        bst_busy_i => bst_busy_i,
+        bst_arvalid_i => bst_arvalid_i, bst_araddr_i => bst_araddr_i,
+        bst_arlen_i => bst_arlen_i, bst_arsize_i => bst_arsize_i,
+        bst_arburst_i => bst_arburst_i, bst_rready_i => bst_rready_i,
+        bst_awvalid_i => bst_awvalid_i, bst_awaddr_i => bst_awaddr_i,
+        bst_awlen_i => bst_awlen_i, bst_awsize_i => bst_awsize_i,
+        bst_awburst_i => bst_awburst_i, bst_wvalid_i => bst_wvalid_i,
+        bst_wdata_i => bst_wdata_i, bst_wstrb_i => bst_wstrb_i,
+        bst_wlast_i => bst_wlast_i, bst_bready_i => bst_bready_i,
+        b_seq_rst => b_seq_rst, exp_rd_data => exp_rd_data,
+        exp_rd_valid => exp_rd_valid,
+        qkv_exp_0 => qkv_exp(0), qkv_exp_1 => qkv_exp(1), qkv_exp_2 => qkv_exp(2),
+        tok_pos => tok_pos, b_exp_region => b_exp_region, b_exp_seg => b_exp_seg,
+        f_lost_b => f_lost_b,
+        b_aclk => b_aclk, b_bclk => b_bclk);
+  end generate gb_split;
 
   -- ======================================================================
   -- UNIT C.  *** ATTENTION IS A STUB WHEN `C_REAL` IS FALSE, WHICH IS THE

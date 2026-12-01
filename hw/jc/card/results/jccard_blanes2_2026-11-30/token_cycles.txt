@@ -1,0 +1,6 @@
+JCUTIL_CLEARED die A (split: the job-cycle counter; the per-port counters are not built)
+JCUTIL_CLEARED die B (split: the job-cycle counter; the per-port counters are not built)
+K1 p3 last 8678
+K1_ANCHOR_OK p3
+KCYC p3 die A 10549165 faults 0x00000000
+KCYC p3 die B 10191751 faults 0x00000000

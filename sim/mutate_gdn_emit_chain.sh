@@ -116,7 +116,9 @@ mutate() {
     esac
   done
 
-  local UNITS="fixed_luts_pkg fixed_pkg util_pkg gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_emit_chain"
+  # gdn_eng_pkg since plan 2026-11-23-b-lanes-nwide Task 8 (gdn_emit_chain uses it for
+  # head_of/eng_nx); without it every mutant reports DID NOT ANALYZE.
+  local UNITS="fixed_luts_pkg fixed_pkg util_pkg gdn_eng_pkg gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_emit_chain"
   for f in $UNITS; do cp "rtl/$f.vhd" "$dir/$f.vhd"; done
   if [ ${#rtl_args[@]} -gt 0 ]; then
     patch_file "rtl/$unit.vhd" "$dir/$unit.vhd" "${rtl_args[@]}" || {
@@ -359,10 +361,13 @@ mutate B1 "seam 4: the exponent sum is one too large in both" \
 "            ep[h] = r.o_exp + z_e;" \
 "            ep[h] = r.o_exp + z_e + 1;"
 
+# B2's anchor moved with Task 8b: the norm reads rn_x_mant/rn_x_e, which ARE
+# he_mant/he_e_head at NB_ENG = 1 (the result latch elaborates only at NB_ENG > 1),
+# so this is the same seam-1 mutation at the same point.
 mutate B2 "seam 1: the head exponent handed to the norm is one too large" \
   --rtl \
-"               x_mant => he_mant, x_exp => to_integer(he_e_head)," \
-"               x_mant => he_mant, x_exp => to_integer(he_e_head) + 1," \
+"               x_mant => rn_x_mant, x_exp => to_integer(rn_x_e)," \
+"               x_mant => rn_x_mant, x_exp => to_integer(rn_x_e) + 1," \
   --c \
 "            rmsnorm_bf_int(o_head, e_head, wm, we, &r);" \
 "            rmsnorm_bf_int(o_head, e_head + 1, wm, we, &r);"
@@ -427,7 +432,7 @@ zrun() {   # $1 dir  $2 z_delay  -> prints PASS/FAIL
 if [ -d "$SCRATCH/R6" ]; then
   ctl="$SCRATCH/zctl"; rm -rf "$ctl"; mkdir -p "$ctl"
   cp "$SCRATCH/R6/gdn_emit_chain_vec.txt" "$ctl/"
-  for f in fixed_luts_pkg fixed_pkg util_pkg gdn_head_emit rmsnorm_bf gdn_silu \
+  for f in fixed_luts_pkg fixed_pkg util_pkg gdn_eng_pkg gdn_head_emit rmsnorm_bf gdn_silu \
            gdn_y_emit gdn_emit_chain; do
     ghdl -a --std=08 -frelaxed --workdir="$ctl" "rtl/$f.vhd" >/dev/null 2>&1
   done
@@ -435,6 +440,73 @@ if [ -d "$SCRATCH/R6" ]; then
   echo "  CONTROL  unmutated at Z_DELAY=$Z_LATE : $(zrun "$ctl" "$Z_LATE")   (must be PASS)"
   echo "  R6       mutant    at Z_DELAY=$Z_LATE : $(zrun "$SCRATCH/R6" "$Z_LATE")   (must be FAIL)"
 fi
+
+# ---- class NB: lever H at NB_ENG 3 (plan 2026-11-23-b-lanes-nwide Task 8b) -------------
+# The table above runs at NB_ENG 1, where the result latch and the ack at pickup do not
+# elaborate.  These run sim/tb_gdn_emit_chain_nb3.vhd (the deadline row) and
+# sim/tb_gdn_emit_chain_nb3_latch.vhd (the latch row) on mutants of those lines.
+# MEASURED 2026-11-24: NL1 KILLED by the latch row (1850 of 3072 y wrong) and PASSES the
+# deadline row, which is why the latch row exists.  NL2 is KILLED by the latch row (y 0 of
+# 3072: the run never completes): at RMS_LANES 1 the norm outlasts the 268-cycle reduce,
+# so the second ack finds the engine's NEXT head in S_DONE and releases it unserved.  At
+# RMS_LANES 4 the Task 8b scratch run found it surviving (second ack near pickup+170).
+# NG is the generic teeth: RESULT_LATCH false is the pre-fix chain, which the deadline row
+# kills by a refused column; the latch row cannot kill it (that chain acks at rn_done and
+# is value-correct, only late).
+NB_UNITS="fixed_luts_pkg fixed_pkg util_pkg gdn_eng_pkg gdn_head_emit rmsnorm_bf gdn_silu gdn_y_emit gdn_emit_chain"
+nb_mutate() {   # $1 tag  $2 desc  $3 tb  $4 extra ghdl args ("" for none)  then old new pairs
+  local tag="$1" desc="$2" tb="$3" xargs="$4"; shift 4
+  local dir="$SCRATCH/$tag"
+  NTOT=$((NTOT+1))
+  rm -rf "$dir"; mkdir -p "$dir"
+  local f
+  for f in $NB_UNITS; do cp "rtl/$f.vhd" "$dir/$f.vhd"; done
+  if [ $# -gt 0 ]; then
+    patch_file "rtl/gdn_emit_chain.vhd" "$dir/gdn_emit_chain.vhd" "$@" || {
+      echo "$tag  RTL ANCHOR FAILED"; return; }
+  fi
+  cc -O2 -w -I ref -o "$dir/gen" "$REF" -lm 2>"$dir/cc.log" || {
+    echo "$tag  GENERATOR DID NOT COMPILE"; return; }
+  ( cd "$dir" && ./gen gdn_emit_chain_vec.txt 3 24 128 ) >/dev/null 2>"$dir/gen.err"
+  local ok=1
+  for f in $NB_UNITS; do
+    ghdl -a --std=08 -frelaxed --workdir="$dir" "$dir/$f.vhd" >>"$dir/analyze.log" 2>&1 || ok=0
+  done
+  for f in tb_gdn_emit_chain_nb3 tb_gdn_emit_chain_nb3_latch; do
+    ghdl -a --std=08 -frelaxed --workdir="$dir" "sim/$f.vhd" >>"$dir/analyze.log" 2>&1 || ok=0
+  done
+  if [ $ok = 0 ]; then echo "$tag  DID NOT ANALYZE"; return; fi
+  # shellcheck disable=SC2086
+  ( cd "$dir" && timeout 600 ghdl -r --std=08 -frelaxed --workdir="$dir" "$tb" $xargs \
+      --max-stack-alloc=0 --stop-time=5ms ) >"$dir/run.log" 2>&1
+  if grep -qE "^.*tb_gdn_emit_chain_nb3: PASS" "$dir/run.log"; then
+    NSURV=$((NSURV+1))
+    printf '%-4s SURVIVED %-28s -- %s\n' "$tag" "$tb" "$desc"
+  else
+    NKILL=$((NKILL+1))
+    printf '%-4s KILLED   %-28s -- %s\n' "$tag" "$tb" "$desc"
+    grep -m1 -oE "tb_gdn_emit_chain_nb3: FAIL.{0,110}" "$dir/run.log" | sed 's/^/       /'
+  fi
+}
+echo
+echo "---- class NB: lever H at NB_ENG 3 -----------------------------------"
+nb_mutate NL1 "the norm reads head_emit's live result: the latch bypassed, ack still at pickup" \
+  tb_gdn_emit_chain_nb3_latch "" \
+"  rn_x_mant <= res_mant when LATCH_RES else he_mant;
+  rn_x_e    <= res_e    when LATCH_RES else he_e_head;" \
+"  rn_x_mant <= he_mant;
+  rn_x_e    <= he_e_head;"
+nb_mutate NL2 "the S_RMS ack is issued as well as the pickup ack: the next head is released unserved" \
+  tb_gdn_emit_chain_nb3_latch "" \
+"              if not LATCH_RES then
+                he_ack <= '1';
+              else" \
+"              he_ack <= '1';
+              if not LATCH_RES then
+                null;
+              else"
+nb_mutate NG "RESULT_LATCH false at NB_ENG 3: the pre-fix chain, ack at rn_done" \
+  tb_gdn_emit_chain_nb3 "-gRESULT_LATCH=false"
 
 echo
 echo "kill ratio: $NKILL killed, $NSURV survived, of $NTOT"

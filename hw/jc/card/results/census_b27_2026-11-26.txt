@@ -1,0 +1,103 @@
+# Task 18 census, 2026-11-26, worktree blanes at dae463d2 (census) / edb1f173 (bsplit, sites fix). Sentinel lines verbatim.
+## census_b27.tcl (dae463d2: RAMB36 site filter was =~ RAMB36*, matched nothing)
+BCENSUS_NONCE 1795694986
+BCENSUS off gdn_block LUT 83719 FF 133851 RAMB36 15 RAMB18 14 URAM 2 DSP 141
+BCENSUS off gdn_state_store LUT 7187 FF 7080 RAMB36 56 RAMB18 0 URAM 48 DSP 4
+BCENSUS off gdn_job_seq LUT 42 FF 151 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BCENSUS_SUM off LUT 90948 FF 141082 RAMB36 71 RAMB18 14 URAM 50 DSP 145
+BCENSUS on1 gdn_block LUT 91408 FF 141834 RAMB36 24 RAMB18 14 URAM 2 DSP 189
+BCENSUS on1 gdn_state_store LUT 10981 FF 10324 RAMB36 14 RAMB18 114 URAM 48 DSP 4
+BCENSUS on1 gdn_job_seq LUT 42 FF 151 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BCENSUS_SUM on1 LUT 102431 FF 152309 RAMB36 38 RAMB18 128 URAM 50 DSP 193
+BCENSUS on3 gdn_block LUT 130742 FF 175156 RAMB36 50 RAMB18 16 URAM 2 DSP 319
+BCENSUS on3 gdn_state_store LUT 12888 FF 10870 RAMB36 14 RAMB18 114 URAM 48 DSP 4
+BCENSUS on3 gdn_job_seq LUT 42 FF 151 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BCENSUS_SUM on3 LUT 143672 FF 186177 RAMB36 64 RAMB18 130 URAM 50 DSP 323
+BCENSUS_SITES X7Y0 LUT 12960 FF 25920 RAMB36 0 URAM 0 DSP 36
+BCENSUS_SITES X7Y1 LUT 12960 FF 25920 RAMB36 0 URAM 0 DSP 48
+BCENSUS_SITES X7Y2 LUT 12960 FF 25920 RAMB36 0 URAM 0 DSP 48
+BCENSUS_SITES X7Y3 LUT 12000 FF 24000 RAMB36 0 URAM 0 DSP 48
+BCENSUS_SITES X7 LUT 50880 FF 101760 RAMB36 0 URAM 0 DSP 180
+BCENSUS_SITES SLR0 LUT 439680 FF 879360 RAMB36 0 URAM 320 DSP 2880
+BCENSUS_FIT on1 X7 LUT need 102431 have 50880 pct 201.3
+BCENSUS_FIT on1 X7 FF need 152309 have 101760 pct 149.7
+BCENSUS_FIT on1 X7 RAMB36 need 102 have 0 pct 1000000000.0
+BCENSUS_FIT on1 X7 URAM need 50 have 0 pct 1000000000.0
+BCENSUS_FIT on1 X7 DSP need 193 have 180 pct 107.2
+BCENSUS_VERDICT on1 X7 no LUT FF RAMB36 URAM DSP
+BCENSUS_FIT on3 X7 LUT need 143672 have 50880 pct 282.4
+BCENSUS_FIT on3 X7 FF need 186177 have 101760 pct 183.0
+BCENSUS_FIT on3 X7 RAMB36 need 129 have 0 pct 1000000000.0
+BCENSUS_FIT on3 X7 URAM need 50 have 0 pct 1000000000.0
+BCENSUS_FIT on3 X7 DSP need 323 have 180 pct 179.4
+BCENSUS_VERDICT on3 X7 no LUT FF RAMB36 URAM DSP
+PBPROBE ok PARENT pb_probe_parent
+BCENSUS_DONE
+sampled_peak_current=15621619712 sampled_peak_swap=0 last_memory.peak=15622221824 sys_min_MemAvailable=5713178624 sys_min_SwapFree=53996699648
+RC=0
+## sites.tcl (site-type probe on out/off_gdn_job_seq.dcp)
+SITETYPES X7Y0 SLICEM 840 SLICEL 780 DSP48E2 36 RAMB181 24 RAMBFIFO18 24 RAMBFIFO36 24 BUFCE_ROW_FSR 26 BUFCE_LEAF 544 HARD_SYNC 8 BLI_HBM_APB_INTF 2 BLI_HBM_AXI_INTF 2 PCIE4CE4 1 GTYE4_COMMON 1 GTYE4_CHANNEL 4 BUFG_GT 24 BUFG_GT_SYNC 15
+SITETYPES X7Y1 SLICEM 840 SLICEL 780 DSP48E2 48 RAMB181 24 RAMBFIFO18 24 RAMBFIFO36 24 BUFCE_ROW_FSR 26 BUFCE_LEAF 544 HARD_SYNC 8 CONFIG_SITE 1 GTYE4_COMMON 1 GTYE4_CHANNEL 4 BUFG_GT 24 BUFG_GT_SYNC 15
+SITETYPES X7Y2 SLICEM 840 SLICEL 780 DSP48E2 48 RAMB181 24 RAMBFIFO18 24 RAMBFIFO36 24 SYSMONE4 1 BUFCE_ROW_FSR 26 BUFCE_LEAF 544 HARD_SYNC 8 CFGIO_SITE 1 GTYE4_COMMON 1 GTYE4_CHANNEL 4 BUFG_GT 24 BUFG_GT_SYNC 15
+SITETYPES X7Y3 SLICEM 720 SLICEL 780 LAGUNA 480 DSP48E2 48 RAMB181 24 RAMBFIFO18 24 RAMBFIFO36 24 BUFCE_ROW_FSR 26 BUFCE_LEAF 544 HARD_SYNC 8 PCIE4CE4 1 GTYE4_COMMON 1 GTYE4_CHANNEL 4 BUFG_GT 24 BUFG_GT_SYNC 15
+SITETYPES SLR0 DSP48E2 2880 RAMB181 672 RAMBFIFO18 672 RAMBFIFO36 672 URAM288 320
+SITETYPES SLR1 SLICE 54000 DSP48E2 3072 RAMB181 672 RAMBFIFO18 672 RAMBFIFO36 672 URAM288 320
+## census_b27_bsplit.tcl -arms on1
+BSCENSUS_NONCE 1795695940
+BSCENSUS_ARMS on1
+BSCENSUS on1 gdn_bsplit LUT 103399 FF 152924 RAMB36 90 RAMB18 130 URAM 50 DSP 193
+BSCENSUS on1 u_gdn LUT 91369 FF 141942 RAMB36 24 RAMB18 14 URAM 2 DSP 189
+BSCENSUS on1 u_state LUT 11239 FF 10338 RAMB36 14 RAMB18 114 URAM 48 DSP 4
+BSCENSUS on1 u_jobseq LUT 57 FF 85 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BSCENSUS on1 bsplit_own LUT 734 FF 559 RAMB36 52 RAMB18 2 URAM 0 DSP 0
+BSCENSUS_SITES X7 LUT 50880 FF 101760 RAMB36 96 URAM 0 DSP 180
+BSCENSUS_FIT on1 X7 LUT need 103399 have 50880 pct 203.2
+BSCENSUS_FIT on1 X7 FF need 152924 have 101760 pct 150.3
+BSCENSUS_FIT on1 X7 RAMB36 need 155 have 96 pct 161.5
+BSCENSUS_FIT on1 X7 URAM need 50 have 0 pct 1000000000.0
+BSCENSUS_FIT on1 X7 DSP need 193 have 180 pct 107.2
+BSCENSUS_VERDICT on1 X7 no LUT FF RAMB36 URAM DSP
+BSCENSUS_DONE
+sampled_peak_current=15102074880 sampled_peak_swap=0 last_memory.peak=15102763008 sys_min_MemAvailable=6090731520 sys_min_SwapFree=54014001152
+RC=0
+## census_b27_bsplit.tcl -arms on3
+BSCENSUS_NONCE 1795696225
+BSCENSUS_ARMS on3
+BSCENSUS on3 gdn_bsplit LUT 144733 FF 186679 RAMB36 116 RAMB18 132 URAM 50 DSP 323
+BSCENSUS on3 u_gdn LUT 130537 FF 175169 RAMB36 50 RAMB18 16 URAM 2 DSP 319
+BSCENSUS on3 u_state LUT 12831 FF 10866 RAMB36 14 RAMB18 114 URAM 48 DSP 4
+BSCENSUS on3 u_jobseq LUT 54 FF 85 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BSCENSUS on3 bsplit_own LUT 1311 FF 559 RAMB36 52 RAMB18 2 URAM 0 DSP 0
+BSCENSUS_SITES X7 LUT 50880 FF 101760 RAMB36 96 URAM 0 DSP 180
+BSCENSUS_FIT on3 X7 LUT need 144733 have 50880 pct 284.5
+BSCENSUS_FIT on3 X7 FF need 186679 have 101760 pct 183.5
+BSCENSUS_FIT on3 X7 RAMB36 need 182 have 96 pct 189.6
+BSCENSUS_FIT on3 X7 URAM need 50 have 0 pct 1000000000.0
+BSCENSUS_FIT on3 X7 DSP need 323 have 180 pct 179.4
+BSCENSUS_VERDICT on3 X7 no LUT FF RAMB36 URAM DSP
+BSCENSUS_DONE
+sampled_peak_current=14844342272 sampled_peak_swap=0 last_memory.peak=14845140992 sys_min_MemAvailable=6387068928 sys_min_SwapFree=54016884736
+RC=0
+## in-context hierarchy, on1 gdn_bsplit (out/on1_gdn_bsplit_hier.rpt)
+|         Instance         |             Module            | Total LUTs | Logic LUTs | LUTRAMs | SRLs |   FFs  | RAMB36 | RAMB18 | URAM | DSP Blocks |
+|     u_ma                 |    act_mem_dp__parameterized0 |         81 |         81 |       0 |    0 |      0 |      0 |      1 |    0 |          0 |
+|     u_mb                 |  act_mem_dp__parameterized0_0 |         81 |         81 |       0 |    0 |      0 |      0 |      1 |    0 |          0 |
+|     u_mq_cv              |                    act_mem_dp |         33 |         33 |       0 |    0 |      0 |      8 |      0 |    0 |          0 |
+|     u_mq_q               |                  act_mem_dp_1 |          2 |          2 |       0 |    0 |      0 |      8 |      0 |    0 |          0 |
+|     u_my                 |    act_mem_dp__parameterized2 |         13 |         13 |       0 |    0 |      0 |      4 |      0 |    0 |          0 |
+|     u_mz                 |    act_mem_dp__parameterized1 |         84 |         84 |       0 |    0 |      0 |     32 |      0 |    0 |          0 |
+|       gb1.u_mem          |                 gdn_state_mem |        676 |        676 |       0 |    0 |      2 |      0 |      0 |   48 |          0 |
+|       gsplit1.u_bx       |                     gdn_bxfer |       3597 |       3005 |     592 |    0 |   3208 |     14 |      2 |    0 |          0 |
+|         lq               |                    async_fifo |        516 |        220 |     296 |    0 |     54 |      7 |      1 |    0 |          0 |
+|         sq               |                  async_fifo_7 |       2404 |       2108 |     296 |    0 |     54 |      7 |      1 |    0 |          0 |
+## Step 4 bprobe on jccard_ajob1d routed dcp
+BPROBE_BD u_bd/jcc_i
+BPROBE_PBLOCKS pb_a450_ip_x7 pb_a450_x0 pb_a450_x1 pb_a450_x2 pb_a450_x3 pb_a450_x4 pb_a450_x5 pb_a450_x6 pb_card_slr1
+JCCARD_B_PBLOCK pb_b_slr0 saxi 30 port_column X7 tile_columns {0 1 2 3 4 5 6} columns {7} children {pb_a450_ip_x7} range CLOCKREGION_X7Y0:CLOCKREGION_X7Y3
+JCCARD_B_PLACED primitives 141725 unplaced 0 sites 16512 in_pblock 0 share 0.000 columns {7} BAD
+JCCARD_CARD_SLR_NONB sites_slr0 0 sites_slr1 35385 share_slr0 0.0000
+JCCARD_B_PLACED_DCP /mnt/storage/fk33_builds/census_b27_2026-11-26/bprobe/placed_refused.dcp
+BPROBE_JCC_FAIL B placement: share 0.000 (min 0.80), unplaced 0, non-B card in SLR0 0.0000 (max 0.01)
+BPROBE_DONE
+sampled_peak_current=15371542528 sampled_peak_swap=0 last_memory.peak=15371542528 sys_min_MemAvailable=7992238080 sys_min_SwapFree=54017933312
+RC=0

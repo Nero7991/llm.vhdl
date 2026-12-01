@@ -57,12 +57,12 @@ RUNARGS="--stop-time=200ms --max-stack-alloc=0"
 #   rtl/fixed_luts_pkg rtl/fixed_pkg rtl/util_pkg rtl/gdn_conv
 #   rtl/gdn_exp_capture rtl/gdn_head_emit rtl/gdn_recur_pipe rtl/gdn_scalar
 #   rtl/gdn_silu rtl/gdn_y_emit rtl/l2norm_rs rtl/rmsnorm_bf
-#   rtl/gdn_emit_chain rtl/gdn_block
+#   rtl/gdn_eng_pkg rtl/gdn_emit_chain rtl/gdn_block
 DEPS="rtl/fixed_luts_pkg.vhd rtl/fixed_pkg.vhd rtl/util_pkg.vhd
       rtl/gdn_conv.vhd rtl/gdn_exp_capture.vhd rtl/gdn_head_emit.vhd
       rtl/gdn_recur_pipe.vhd rtl/gdn_scalar.vhd rtl/gdn_silu.vhd
       rtl/gdn_y_emit.vhd rtl/l2norm_rs.vhd rtl/rmsnorm_bf.vhd
-      rtl/gdn_emit_chain.vhd"
+      rtl/gdn_eng_pkg.vhd rtl/gdn_emit_chain.vhd"
 
 GHDL="${GHDL:-ghdl}"
 SCRATCH="${SCRATCH:-$(mktemp -d)}"

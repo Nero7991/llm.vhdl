@@ -29,7 +29,7 @@
 --
 -- Instances, and the generics each carries:
 --   a_eng    fk33_engine      871 ports, 868 exported   CB_STYLE="distributed"
---   b_gdn    gdn_block         65 ports,  63 exported   (defaults)
+--   b_gdn    gdn_block         82 ports,  80 exported   (defaults)
 --   c_attn   attn_block        70 ports,  68 exported   HEAD_DIM=256 LAYERS=8 N_KVH=4 N_QH=16
 --   d_fetch  seq_desc_fetch    51 ports,  49 exported   (defaults)
 --   d_opdec  seq_opdec         43 ports,  41 exported   (defaults)
@@ -998,6 +998,23 @@ entity compose4_top is
     b_gdn_y_sat            : out   std_logic;
     b_gdn_dbg_col_ready    : out   std_logic;
     b_gdn_dbg_col_drop     : out   std_logic;
+    b_gdn_stx_ren          : out   std_logic_vector(eng_nx((1))-1 downto 0);
+    b_gdn_stx_rhead        : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_stx_rcol         : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_stx_rgrp         : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_stx_rdata        : in    std_logic_vector(eng_nx((1))*(32)*16-1 downto 0);
+    b_gdn_stx_wen          : out   std_logic_vector(eng_nx((1))-1 downto 0);
+    b_gdn_stx_whead        : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_stx_wcol         : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_stx_wgrp         : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_stx_wdata        : out   std_logic_vector(eng_nx((1))*(32)*16-1 downto 0);
+    b_gdn_sex_rhead        : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_sex_rcol         : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_sex_rdata        : in    s8_arr(0 to eng_nx((1))-1);
+    b_gdn_sex_wen          : out   std_logic_vector(eng_nx((1))-1 downto 0);
+    b_gdn_sex_whead        : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_sex_wcol         : out   nat_arr(0 to eng_nx((1))-1);
+    b_gdn_sex_wdata        : out   s8_arr(0 to eng_nx((1))-1);
 
     c_attn_start           : in    std_logic;
     c_attn_layer           : in    integer range 0 to (8)-1;
@@ -2242,7 +2259,24 @@ begin
       err_se => b_gdn_err_se,
       y_sat => b_gdn_y_sat,
       dbg_col_ready => b_gdn_dbg_col_ready,
-      dbg_col_drop => b_gdn_dbg_col_drop
+      dbg_col_drop => b_gdn_dbg_col_drop,
+      stx_ren => b_gdn_stx_ren,
+      stx_rhead => b_gdn_stx_rhead,
+      stx_rcol => b_gdn_stx_rcol,
+      stx_rgrp => b_gdn_stx_rgrp,
+      stx_rdata => b_gdn_stx_rdata,
+      stx_wen => b_gdn_stx_wen,
+      stx_whead => b_gdn_stx_whead,
+      stx_wcol => b_gdn_stx_wcol,
+      stx_wgrp => b_gdn_stx_wgrp,
+      stx_wdata => b_gdn_stx_wdata,
+      sex_rhead => b_gdn_sex_rhead,
+      sex_rcol => b_gdn_sex_rcol,
+      sex_rdata => b_gdn_sex_rdata,
+      sex_wen => b_gdn_sex_wen,
+      sex_whead => b_gdn_sex_whead,
+      sex_wcol => b_gdn_sex_wcol,
+      sex_wdata => b_gdn_sex_wdata
     );
 
   -- c_attn : attn_block  HEAD_DIM=256 LAYERS=8 N_KVH=4 N_QH=16

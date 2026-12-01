@@ -1,0 +1,41 @@
+# Synth Design complete checksums per run, full2 (2026-11-28) vs 2026-11-29/full; only differing rows
+b225_bc_rs0_0_synth_1 full2=9556e3db this=none
+b225_bc_rs1_0_synth_1 full2=none this=f4c06487
+b225_hbm_sc_0_synth_1 full2=2276b12c this=d79e8b47
+# opt_design first checksum: full2 21b6ce86d, this 216c033db; placer Phase 4: full2 19447c09f, this 24ac96ded
+
+# Side probe 2026-11-29 (file reads only, no Vivado): why hbm_sc's OOC netlist differs
+# - b225_hbm_sc_0.xci: identical md5 (721735d0774a) in full2 and this run.
+# - run script b225_hbm_sc_0.tcl: identical after path normalisation; no strategy/thread difference.
+# - IP cache: neither run hit; each ADDED a new entry (cache-ID 70c2ebe2fae01807 full2, e5acadb4d55a2306 this run).
+# - The generated sub-design differs: b225.gen/.../b225_hbm_sc_0/bd_0/bd_476d.bd, 6 differing lines, all
+#   the SmartConnect's internal slave numbering: MEP_IDENTIFIER of s00/s01/s02_transaction_regulator
+#   and the SSC00x_ROUTE values derived from it.  Same function, permuted slave IDs, different netlist.
+# MEP_IDENTIFIER {s00 s01 s02} across every b225 run on disk, with hbm_sc synth checksum and placer checksum:
+#   b225_3_2026-11-26/full          {3 1 2}  d79e8b47  place 214f59d8b
+#   b225_3_2026-11-26/full_iphard2  {3 1 2}  d79e8b47  place 1438dcb2b
+#   b225_3_2026-11-26/full_iphard3  {3 1 2}  d79e8b47  place 24d1a20c3
+#   b225_1_2026-11-28/full          {3 1 2}  d79e8b47  place 1e2c2b944
+#   b225_3_2026-11-28/full          {1 2 3}  2276b12c  place 19447c09f
+#   b225_3_2026-11-28/full2         {1 2 3}  2276b12c  place 19447c09f
+#   b225_3_2026-11-29/full          {3 1 2}  d79e8b47  place 24ac96ded
+# So: the hbm_sc difference is the SmartConnect's block-design generation choosing a slave numbering
+# that is NOT a function of the .xci; two values seen, 5 runs vs 2.  The two {1 2 3} runs are the only
+# pair with identical sources up to the post-placement checks, and they placed identically; the other
+# runs also differ in floorplan inputs, so they cannot test determinism.
+# Not determined: what selects the numbering (candidates, none measured: project path, BD connection
+# order at generation time, Tcl hash order).  Fix candidate (not applied): pin hbm_sc's generated
+# sub-design, e.g. generate once and reuse the IP output, so the A gate compares like with like.
+
+# 2026-11-30 (Task 20d): the selector, narrowed, and the pin (hw/jc/b225/results/t20d_2026-11-30/)
+# - Regenerating b225.bd 4 times inside ONE Vivado process never changed the numbering
+#   (two processes, 5 generations each, all {3 1 2}); fresh processes differ (pin_gen
+#   attempts: {1 2 3} x3, {3 1 2} x5).  So it is chosen per process.  The .xci is identical
+#   across numberings (sha256 01c808a9... at 400/200), so the .xci cannot pin it.
+# - The numbering is readable on the netlist: C_MEP_IDENTIFIER of
+#   */hbm_sc/inst/s0N_entry_pipeline/s0N_transaction_regulator/inst (full_nb1 01 10 11).
+# - Fix: build_b225.tcl -hbmsc-pin replaces the run's hbm_sc OOC dcp and stubs with a pinned
+#   {1 2 3} synthesis (full_nb1's numbering) before open_run, only when the pin's .xci equals
+#   the run's, and refuses unless the linked netlist reads 2'b01 2'b10 2'b11
+#   (B225HBM_HBMSC_PIN, B225HBM_HBMSC_MEP).  Tested on a copy of full3's project ({3 1 2}
+#   natively): after the swap open_run linked 2'b01 2'b10 2'b11 (pin_test.txt).
