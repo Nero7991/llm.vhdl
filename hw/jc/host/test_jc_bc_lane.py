@@ -8,7 +8,7 @@ script is also run for real here, under bash, against FAKE python3/coe_load/brok
 stand-ins on PATH, to check the gating logic (a failed zero must stop before the broker is
 restarted, and the verdict is the anchored sentinel).
 """
-import os, re, shutil, stat, subprocess, tempfile
+import os, re, shutil, stat, subprocess, sys, tempfile
 
 import pytest
 
@@ -202,3 +202,53 @@ def test_remote_rezero_does_not_retry_other_aborts(scratch):
     q, calls = _exec_remote(scratch, True, load_body='echo "JCLOAD_ABORT the die is not responding"')
     assert re.search(r"^JCLANE_FAIL GDN zero load on die A", q.stdout, re.M), q.stdout
     assert _kinds(calls) == ["tools/jc/coe_load.py load A"], _kinds(calls)
+
+
+# A broker started from another JC_BC_REPO is invisible to broker_pid (it checks the cwd), so
+# `stop` used to say "none running" and the next start or load collided with it (2026-12-02).
+def _stop_with_live_python(tmp_path, cwd_is_repo):
+    repo = tmp_path / "repo"; repo.mkdir()
+    other = tmp_path / "other"; other.mkdir()
+    w = tmp_path / "w"; w.mkdir()
+    # detached through a shell, like the real nohup'd broker, so init reaps it on exit and
+    # /proc/PID goes away (a child of this test would linger as a zombie)
+    ready = tmp_path / "ready"
+    code = ("import signal, sys, time; "
+            "signal.signal(signal.SIGINT, lambda *a: sys.exit(0)); "
+            "open(%r, 'w').close(); time.sleep(60)" % str(ready))
+    pid = int(subprocess.run(["bash", "-c", 'nohup "$0" -c "$1" > /dev/null 2>&1 & echo $!',
+                              sys.executable, code], cwd=str(repo if cwd_is_repo else other),
+                             capture_output=True, text=True, timeout=10).stdout)
+    try:
+        # a SIGINT before the handler is in would hit the background job's inherited SIG_IGN
+        for _ in range(100):
+            if ready.exists():
+                break
+            __import__("time").sleep(0.05)
+        assert ready.exists()
+        (w / "broker.pid").write_text("%d\n" % pid)
+        p = run(["stop", "--dry-run"], JC_BC_REPO=str(repo), JC_BCW=str(w))
+        assert p.returncode == 0, p.stderr
+        q = subprocess.run(["bash", "-s"], input=remote_of(p.stdout), capture_output=True,
+                           text=True, timeout=60)
+        alive = os.path.isdir("/proc/%d" % pid)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+    return q, alive
+
+
+def test_stop_refuses_a_broker_from_another_tree(scratch):
+    q, alive = _stop_with_live_python(scratch, False)
+    assert re.search(r"^JCLANE_FAIL broker pid [0-9]+ .* runs from .*/other, not .*/repo", q.stdout, re.M), q.stdout
+    assert not re.search(r"^JCLANE_DONE", q.stdout, re.M)
+    assert alive
+
+
+def test_stop_still_stops_a_broker_from_this_tree(scratch):
+    q, alive = _stop_with_live_python(scratch, True)
+    assert re.search(r"^broker: pid [0-9]+ stopped", q.stdout, re.M), q.stdout + q.stderr
+    assert re.search(r"^JCLANE_DONE stop", q.stdout, re.M), q.stdout
+    assert not alive

@@ -312,8 +312,10 @@ def jc_loop_script(a, ids, max_new, stop_id):
         "--ids-stream /dev/fd/3%s"
         % (shlex.quote(a.jc_loop_python), shlex.quote(a.jc_loop_sock), shlex.quote(a.jc_die0),
            shlex.quote(a.jc_die1), max_new, stop_id, shlex.quote(a.jc_loop_emb),
-           (" --row-src gather --emb-base %#x" % a.jc_emb_base)
-           if getattr(a, "jc_loop_row_src", "host") == "gather" else ""),
+           ((" --row-src gather --emb-base %#x" % a.jc_emb_base)
+            if getattr(a, "jc_loop_row_src", "host") == "gather" else "")
+           + (" --relay fast" if getattr(a, "jc_loop_relay", "legacy") == "fast" else "")
+           + (" --phase-log \"$DIR/ui_phase.jsonl\"" if getattr(a, "jc_loop_phase_log", False) else "")),
     ]
     return "\n".join(lines) + "\n"
 
@@ -870,6 +872,13 @@ def main():
     ap.add_argument("--jc-emb-manifest",
                     help="loop mode, --jc-loop-row-src gather: the LOCAL path of die A's manifest with "
                          "hbm.emb_gather (its base is passed to jc_loop.py as --emb-base)")
+    ap.add_argument("--jc-loop-relay", choices=("legacy", "fast"), default="legacy",
+                    help="loop mode: jc_loop.py's die-B-to-A relay (default legacy). `fast` polls die B "
+                         "with one block read and relays its id before any other register traffic "
+                         "(spec docs/superpowers/specs/2026-12-02-jc-host-relay-design.md)")
+    ap.add_argument("--jc-loop-phase-log", action="store_true",
+                    help="loop mode: jc_loop.py --phase-log to $DIR/ui_phase.jsonl on the remote host "
+                         "(overwritten by each request; tools/jc/phase_report.py reads it)")
     ap.add_argument("--jc-loop-ssh-cmd", default="ssh -o BatchMode=yes",
                     help=argparse.SUPPRESS)  # tests point this at a local fake ssh
     a = ap.parse_args()

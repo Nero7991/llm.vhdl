@@ -72,7 +72,16 @@ broker_pid() {
   [[ "\$(readlink /proc/\$p/exe)" == *python* && "\$(readlink /proc/\$p/cwd)" == "\$REPO" ]] || return 1
   echo "\$p"
 }
+foreign_broker() {   # a live broker from another tree is invisible to broker_pid: refuse loudly (2026-12-02)
+  local p c; p=\$(cat "\$W/broker.pid" 2>/dev/null) || return 0
+  [[ "\$p" =~ ^[0-9]+\$ && -d /proc/\$p ]] || return 0
+  [[ "\$(readlink /proc/\$p/exe)" == *python* ]] || return 0
+  c=\$(readlink /proc/\$p/cwd)
+  [[ "\$c" == "\$REPO" ]] && return 0
+  echo "JCLANE_FAIL broker pid \$p (\$W/broker.pid) runs from \$c, not \$REPO: stop it with JC_BC_REPO=\$c first"; exit 1
+}
 stop_broker() {
+  foreign_broker
   local p; p=\$(broker_pid) || { echo "broker: none running (pid file \$W/broker.pid)"; return 0; }
   kill -INT "\$p"
   for i in \$(seq 1 30); do [[ -d /proc/\$p ]] || break; sleep 1; done
@@ -80,6 +89,7 @@ stop_broker() {
   echo "broker: pid \$p stopped"
 }
 start_broker() {
+  foreign_broker
   if broker_pid > /dev/null; then echo "JCLANE_FAIL a broker is already running (pid \$(broker_pid))"; exit 1; fi
   nohup python3 tools/jc/jc_broker.py serve --bmc "\$BMC" --chain \$CHAIN --dies "\$DIES" \\
       --sock "\$W/broker.sock" --manifest $DIE0=$(rq "$JC_BC_MAN0") --manifest $DIE1=$(rq "$JC_BC_MAN1") \\

@@ -30,6 +30,8 @@ struct jc_loop {
   frame q[2]; int qn;              /* RXDEPTH 2 */
   frame held; int has_held;
   unsigned long drop_nth, sent_total;
+  unsigned long drop_every, sent_all;   /* jc_loop_drop_every: corrupt every Kth frame, resends included */
+  uint32_t last_arg, link_downs;        /* TL_LAST_ARGMAX (0x070), TL_LINK_DOWNS (0x094) */
   uint32_t tmo_link;               /* TL_TMO_LINK (0x030): stored, read back; the model never times out */
   uint32_t fail_pos, fail_reason;  /* jc_loop_fail_at: stop with fail_reason on reaching fail_pos */
   int fail_on;                     /* reason 0: drop to IDLE there instead (a die reset mid-run) */
@@ -58,15 +60,17 @@ jc_loop *jc_loop_new(fk33_transport *t, unsigned n_embd)
 }
 void jc_loop_pair(jc_loop *a, jc_loop *b) { a->peer = b; }
 void jc_loop_drop(jc_loop *a, unsigned long nth) { a->drop_nth = nth; }
+void jc_loop_drop_every(jc_loop *a, unsigned long k) { a->drop_every = k; }
 void jc_loop_fail_at(jc_loop *L, uint32_t pos, uint32_t reason) { L->fail_pos = pos; L->fail_reason = reason; L->fail_on = 1; }
 int jc_loop_owns_seam(const jc_loop *L) { return L->owns; }
 
 static void deliver(jc_loop *a, const frame *f)
 {
   jc_loop *b = a->peer;
-  a->frames_sent++; a->sent_total++;
+  a->frames_sent++; a->sent_total++; a->sent_all++;
   if (!b) return;
   if (a->drop_nth && a->sent_total == a->drop_nth) { b->crc_fails++; return; }   /* corrupted */
+  if (a->drop_every && a->sent_all % a->drop_every == 0) { b->crc_fails++; return; }
   if (f->pos != b->consumed + (uint32_t)b->qn) { b->seqpos_bad++; return; }     /* stale (rx verdict order) */
   if (b->qn >= 2) { b->overruns++; return; }
   b->q[b->qn].pos = f->pos; b->q[b->qn].exp = f->exp;
@@ -79,7 +83,7 @@ static int start(jc_loop *L)
   uint32_t st, tp, sp;
   L->pos = 0; L->n_gen = 0; L->reason = 0; L->out_ack = 0; L->next_v = 0; L->qn = 0;
   L->has_held = 0; L->consumed = 0; L->frames_sent = L->frames_good = L->crc_fails = L->resends = 0;
-  L->cleared = 0; L->seqpos_bad = 0; L->overruns = 0;
+  L->cleared = 0; L->seqpos_bad = 0; L->overruns = 0; L->last_arg = 0; L->link_downs = 0; L->sent_all = 0;
   L->credit = 0;                   /* tok_loop_regs.vhd:111 clears LINK_CREDIT on a START that takes */
   /* tok_loop_fsm latches the configuration at START; a write mid-run is not used until the
    * next one (tb_tok_loop_faults F12), so a running die ignores a new client's setup */
@@ -154,6 +158,7 @@ void jc_loop_tick(jc_loop *L)
     if (L->pos + 1 < L->plen) { L->pos++; continue; }
     if (L->role == 1) { L->wait = W_TOKEN; return; }
     sr(L, FK33_SEAM_ARGMAX, &L->g);
+    L->last_arg = L->g;            /* tok_loop_fsm F_ARG: last_arg is set before F_PUSH bumps n_gen */
 push:
     if (L->n_gen - L->out_ack >= OUT_DEPTH) { L->wait = W_OUT; return; }
     L->out[L->n_gen % OUT_DEPTH] = L->g; L->n_gen++;
@@ -192,9 +197,14 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   case 0x064: *v = L->out_ack; break;
   case 0x068: *v = L->out_addr; break;
   case 0x06C: *v = L->out[L->out_addr % OUT_DEPTH]; L->out_addr++; break;
+  case 0x070: *v = L->last_arg; break;
   case 0x074: *v = L->credit; break;
   case 0x078: *v = L->consumed; break;
-  case 0x080: *v = 3u | (1u << 2) | (1u << 3); break;
+  case 0x080:                      /* LS_TX_UP, LS_RX_UP, locks; LS_PAUSED (8) and LS_BAD (9) as STATUS 4, 5 */
+    *v = 3u | (1u << 2) | (1u << 3);
+    if (L->crc_fails > L->cleared && L->wait == W_LINK) *v |= (1u << 8) | (1u << 9);
+    break;
+  case 0x094: *v = L->link_downs; break;
   case 0x0A0: *v = (uint32_t)L->emb_base; break;
   case 0x0A4: *v = (uint32_t)(L->emb_base >> 32) & 1u; break;
   case 0x084: *v = L->frames_sent; break;

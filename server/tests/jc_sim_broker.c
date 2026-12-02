@@ -4,7 +4,7 @@
  *   jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B]
  *                 [--fail-rd DIE:OFF:NTH:MODE[:TIMES]]
  *                 [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]]
- *                 [--trace FILE] [--loop [--loop-pair A,B [--loop-drop N]]
+ *                 [--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K]]
  *                  [--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]
  *                  [--loop-gather DIE:MV4I:BASE]]
  *                 [--shape 27b] [--step-model DIE:FILE]
@@ -62,7 +62,10 @@
  * 0xE000..0xEFFF is refused (SLVERR), as jc_seam_mux refuses it.  Every model runs
  * until blocked after each loop access and each wrn.  --loop-pair A,B sends A's
  * frames (its R_X row and exponent per position) to B; --loop-drop N corrupts A's
- * Nth frame (B counts a CRC fail and pauses until A's RESEND).  Not an oracle for the
+ * Nth frame (B counts a CRC fail and pauses until A's RESEND); --loop-drop-every K (K >= 2)
+ * corrupts every Kth frame A sends, resends included (a lane that drops on a share of
+ * positions, as jccard_swgw1's does). rdn over the loop window reads the model item by item
+ * with its read side effects (OUT_DATA advances OUT_ADDR), then runs the models.  Not an oracle for the
  * RTL (the GHDL benches are): it lets tools/jc/jc_loop.py be tested without hardware.
  * --loop-fail DIE:POS:REASON stops DIE's model with REASON (rtl/tok_loop_pkg.vhd's number,
  * e.g. 5 ENGINE_ERR) when it reaches position POS: a die failing mid-run (final fix pass,
@@ -269,7 +272,8 @@ static void handle(int fd, const char *line)
                 jc_loop_wr(g_loop[d], (uint32_t)(o - JC_LOOP_BASE), (uint32_t)vv);
                 snprintf(buf, sizeof buf, "{\"ok\":true}\n");
             }
-            fprintf(g_log, "%s loop %s 0x%llx\n", g_name[d], is_rd ? "rd32" : "wr32", o);
+            if (is_rd) fprintf(g_log, "%s loop rd32 0x%llx\n", g_name[d], o);
+            else fprintf(g_log, "%s loop wr32 0x%llx val=0x%llx\n", g_name[d], o, vv);
             for (k = 0; k < g_ndies; k++) if (g_loop[k]) jc_loop_tick(g_loop[k]);
             for (k = 0; k < g_ndies; k++) if (g_loop[k]) jc_loop_tick(g_loop[k]);
             reply(fd, buf); fflush(g_log); return;
@@ -358,9 +362,17 @@ static void handle(int fd, const char *line)
         h = (char *)malloc((size_t)n * 11 + 64);
         if (!vals || !h) { free(vals); free(h); reply(fd, "{\"ok\":false,\"err\":\"MemoryError\"}\n"); return; }
         for (i = 0; i < run_n; i++) {
-            rc = g_t[d]->reg_read32(g_t[d]->ctx, (uint32_t)(fix ? off : off + 4 * i), &vals[i]);
+            unsigned long long o = fix ? off : off + 4 * i;
+            /* --loop: a bulk read of the loop window reads the model's registers item by item,
+             * in address order, with their read side effects (OUT_DATA advances OUT_ADDR), as
+             * the executor's RD_INC does (2026-12-02, jc_loop.py --relay fast's block poll) */
+            if (g_loop[d] && o >= JC_LOOP_BASE && o < JC_LOOP_BASE + JC_LOOP_SPAN)
+                rc = jc_loop_rd(g_loop[d], (uint32_t)(o - JC_LOOP_BASE), &vals[i]);
+            else
+                rc = g_t[d]->reg_read32(g_t[d]->ctx, (uint32_t)o, &vals[i]);
             if (rc) { done = i / SIM_MAX_ITEMS * SIM_MAX_ITEMS; break; }
         }
+        { int kk; for (kk = 0; kk < g_ndies; kk++) if (g_loop[kk]) jc_loop_tick(g_loop[kk]); }
         if (inject) {
             fprintf(g_log, "%s rdn 0x%llx %llu FAILED %s done=%llu ran=%llu\n", g_name[d], off, n,
                     g_failn_ran ? "ran" : "lost", done, run_n);
@@ -424,7 +436,7 @@ int main(int argc, char **argv)
     const char *loop_pair = NULL;
     char lg_die[16] = "", lg_path[512] = "";
     long long lg_base = 0;
-    unsigned long loop_drop = 0;
+    unsigned long loop_drop = 0, loop_drop_every = 0;
     char lf_die[16] = "";
     unsigned long lf_pos = 0, lf_reason = 0;
     int shape27 = 0, n_sm = 0;
@@ -432,7 +444,7 @@ int main(int argc, char **argv)
     if (argc < 3) {
         fprintf(stderr, "usage: jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B] "
                 "[--fail-rd DIE:OFF:NTH:MODE[:TIMES]] [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]] "
-                "[--trace FILE] [--loop [--loop-pair A,B [--loop-drop N]] "
+                "[--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K]] "
                 "[--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]] "
                 "[--shape 27b] [--step-model DIE:FILE]\n");
         return 2;
@@ -482,6 +494,7 @@ int main(int argc, char **argv)
             }
         }
         else if (!strcmp(argv[i], "--loop-drop")) loop_drop = strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--loop-drop-every")) loop_drop_every = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-fail")) {
             if (sscanf(argv[i + 1], "%15[^:]:%lu:%lu", lf_die, &lf_pos, &lf_reason) != 3
                 || lf_reason > 12) {
@@ -532,6 +545,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "jc_sim_broker: --step-model %s: want DIE:FILE of `D E` lines for a die in --dies\n", sm_spec[i]);
             return 2;
         }
+    if (loop_drop_every == 1) {
+        fprintf(stderr, "jc_sim_broker: --loop-drop-every needs K >= 2 (every resend would drop too)\n"); return 2;
+    }
+    if (loop_drop_every && !loop_pair) {
+        fprintf(stderr, "jc_sim_broker: --loop-drop-every needs --loop-pair\n"); return 2;
+    }
     if ((loop_pair || loop_drop) && !loop_on) {
         fprintf(stderr, "jc_sim_broker: --loop-pair/--loop-drop need --loop\n"); return 2;
     }
@@ -561,6 +580,7 @@ int main(int argc, char **argv)
             }
             jc_loop_pair(g_loop[ia], g_loop[ib]);
             if (loop_drop) jc_loop_drop(g_loop[ia], loop_drop);
+            if (loop_drop_every) jc_loop_drop_every(g_loop[ia], loop_drop_every);
         }
         if (lg_die[0]) {
             int k, hit = 0;

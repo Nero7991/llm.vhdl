@@ -7,6 +7,20 @@ between the dies (spec 1b.5 phase 1, plan D3), resends on a paused link, and dra
                (--mv4i PATH | --synthetic) --ids-out FILE [--ids-stream PATH] [--base 0x20000]
                [--timeout-s 3600] [--dump-xout PATH] [--dump-xout2 PATH] [--fault-polarity-at N]
                [--row-src host|gather (--emb-base ADDR | --emb-manifest M)]
+               [--relay legacy|fast] [--phase-log PATH]
+
+--relay fast (2026-12-02, spec 2026-12-02-jc-host-relay-design.md; pair only, default legacy):
+the decode loop polls die B with ONE bulk read per iteration (OUT_COUNT..RESENDS, 0x060-0x098)
+and acts on it at once: a new id goes to die A's NEXT_TOKEN straight from B's LAST_ARGMAX, a
+risen CRC_FAILS + LINK_DOWNS while B is paused gets A's RESEND, a new LINK_CONSUMED gets A's
+LINK_CREDIT. Everything else (B's drain and OUT_ACK, both dies' STATUS, A's OUT_ACK) runs
+after the relay, off the critical path; the drained id must equal the relayed one or the run
+fails (JCLOOP_FAIL relay mismatch). The block read's one side effect is OUT_DATA advancing
+B's OUT_ADDR, which drain() always re-seeks. Legacy reads 7 registers per iteration and 4-5
+more between seeing an id and relaying it (~40 ms/token on the BMC path, DERIVED in the spec).
+--phase-log PATH (off by default, either relay): one JSON line per broker call (monotonic t,
+duration, die, op, offset, value) and per loop event (tok_seen, next_tok, pause_seen, resend,
+housekeep); tools/jc/phase_report.py turns it into the per-token host breakdown.
 
 --row-src gather (2026-12-02, spec 2026-12-02-jc-embedding-in-hbm-design.md): die A's rows come
 from rtl/embed_gather.vhd reading the table tools/emb_gather_place.py placed in its HBM; the
@@ -64,7 +78,7 @@ REG = dict(ID=0x000, CAPS=0x008, CTRL=0x00C, STATUS=0x010, POS=0x014, N_GEN=0x01
            PROMPT_LEN=0x01C, MAX_NEW=0x020, ROW_SRC=0x024, ROLE=0x028, TMO_LINK=0x030, RESEND_CAP=0x034,
            ROW_TOK=0x044, NEXT_TOKEN=0x048, ROW_EXP=0x04C, ROW_ADDR=0x050, ROW_DATA=0x054,
            PROMPT_ADDR=0x058, PROMPT_DATA=0x05C, OUT_COUNT=0x060, OUT_ACK=0x064, OUT_ADDR=0x068,
-           OUT_DATA=0x06C, LINK_CREDIT=0x074, LINK_CONSUMED=0x078, CRC_FAILS=0x08C,
+           OUT_DATA=0x06C, LAST_ARGMAX=0x070, LINK_CREDIT=0x074, LINK_CONSUMED=0x078, CRC_FAILS=0x08C,
            LINK_DOWNS=0x094, RESENDS=0x098, STOP_ID0=0x0C0,
            LINK_CTRL=0x07C, LINK_STATUS=0x080, FRAMES_SENT=0x084, FRAMES_GOOD=0x088, SEQPOS_BAD=0x090,
            EMB_BASE_LO=0x0A0, EMB_BASE_HI=0x0A4)
@@ -95,21 +109,45 @@ def reason_name(r):
 
 
 class Broker:
-    def __init__(s, path):
+    def __init__(s, path, plog=None):
         s.k = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.k.connect(path)
         s.f = s.k.makefile("rwb")
+        s.plog = plog                     # --phase-log: an open text file, or None
+        s.calls = 0                       # broker requests sent (phase log and tests)
+
+    def event(s, name, **kw):
+        """A loop event in the phase log (no-op without --phase-log)."""
+        if s.plog is not None:
+            kw.update(t=round(time.monotonic(), 6), ev=name, call=s.calls)
+            s.plog.write(json.dumps(kw, separators=(",", ":")) + "\n")
 
     def _send(s, req):
         # compact separators: fk33_transport_jc.c's form, which the fake broker's parser expects
+        t0 = time.monotonic() if s.plog is not None else 0.0
         s.f.write((json.dumps(req, separators=(",", ":")) + "\n").encode()); s.f.flush()
-        return json.loads(s.f.readline())
+        r = json.loads(s.f.readline())
+        s.calls += 1
+        if s.plog is not None:
+            t1 = time.monotonic()
+            e = {"t": round(t0, 6), "dt": round(t1 - t0, 6), "die": req.get("die"), "op": req.get("op"),
+                 "off": req.get("off"), "ok": bool(r.get("ok")), "call": s.calls}
+            if "val" in req:
+                e["wv"] = req["val"]
+            if "val" in r:
+                e["v"] = r["val"]
+            if "vals" in r:
+                e["v"] = r["vals"]
+            s.plog.write(json.dumps(e, separators=(",", ":")) + "\n")
+        return r
 
-    def call(s, req, retries=5, retry_write=False):
-        """A WindowUnknown is retried for rd32 and, when the caller says the write is of an
+    def call(s, req, retries=5, retry_write=False, retry_read=False):
+        """A WindowUnknown is retried for rd32, for an rdn the caller says is safe to repeat
+        (retry_read: --relay fast's block poll) and, when the caller says the write is of an
         absolute value (retry_write), for wr32; anything else gets exactly one attempt and
         raises WindowUnknown (or RuntimeError for any other failure) for the caller to judge."""
-        again = req.get("op") == "rd32" or (retry_write and req.get("op") == "wr32")
+        again = (req.get("op") == "rd32" or (retry_write and req.get("op") == "wr32")
+                 or (retry_read and req.get("op") == "rdn"))
         for i in range(retries):
             r = s._send(req)
             if r.get("ok"):
@@ -119,7 +157,7 @@ class Broker:
                 raise RuntimeError("broker: %s -> %s" % (req, err))
             if not again or i == retries - 1:
                 raise WindowUnknown("broker: %s -> %s" % (req, err))
-            if req.get("op") != "rd32":
+            if req.get("op") == "wr32":
                 print("jc_loop: die %s wr32 %#x WindowUnknown, written again (absolute value)"
                       % (req.get("die"), req.get("off", 0)))
             time.sleep(0.2)
@@ -137,6 +175,12 @@ class Die:
             raise ValueError("CTRL is a pulse register: use Die.ctrl(), which verifies by read-back")
         s.br.call({"die": s.name, "op": "wr32", "off": s.base + REG[reg], "val": val & 0xFFFFFFFF},
                   retry_write=reg in ABSOLUTE)
+
+    def rdblk(s, reg, n):
+        """n consecutive registers from `reg` in one bulk read (RD_INC), retried on WindowUnknown:
+        callers use it only over ranges whose read side effects are harmless (see BLK_*)."""
+        return s.br.call({"die": s.name, "op": "rdn", "off": s.base + REG[reg], "fix": False, "n": n},
+                         retry_read=True)["vals"]
 
     def wrn_fix(s, reg, vals):
         s.br.call({"die": s.name, "op": "wrn", "off": s.base + REG[reg], "fix": True,
@@ -259,12 +303,21 @@ def setup(d, prompt, max_new, stop, role, src, cap):
                 raise
 
 
+def _event(d, name, **kw):
+    """A phase-log event through d's broker, if it has one (unit tests pass bare fakes)."""
+    ev = getattr(getattr(d, "br", None), "event", None)
+    if ev is not None:
+        ev(name, **kw)
+
+
 def drain(d, got, stream=None):
     """The one place `got` grows: streaming here (if `stream` is set) writes each newly
     drained id exactly once, in order, as soon as it is known. A write failure
     (BrokenPipeError/OSError) is not swallowed: it propagates so run()'s finally treats it
     as a stop request and aborts both dies."""
     n = d.rd("OUT_COUNT")
+    if n > len(got):
+        _event(d, "tok_seen", die=getattr(d, "name", None), n=n)
     while len(got) < n:
         d.wr("OUT_ADDR", len(got))
         v = d.rd("OUT_DATA")
@@ -345,7 +398,13 @@ def decode(a, A, B, prompt, stream=None):
     relayed = credit = handled = 0
     fault_done = fault_paused = False
     t0 = time.time()
-    while True:
+    fast = B is not None and getattr(a, "relay", "legacy") == "fast"
+    if fast:
+        r = relay_fast(a, A, B, stream, row_of, n)
+        if isinstance(r, tuple):
+            return r
+        ids = r
+    while not fast:
         sa = A.rd("STATUS")
         sb = B.rd("STATUS") if B else sa
         bad = []
@@ -371,6 +430,7 @@ def decode(a, A, B, prompt, stream=None):
                 credit = c; A.wr("LINK_CREDIT", c)
             while relayed < len(ids):
                 A.wr("NEXT_TOKEN", ids[relayed]); relayed += 1
+                A.br.event("next_tok", n=relayed)
             A.wr("OUT_ACK", A.rd("OUT_COUNT"))       # A's ring holds the relayed ids: keep it drained
             if a.fault_polarity_at and not fault_done and len(ids) >= a.fault_polarity_at:
                 fault_paused, handled = polarity_fault(A, B)
@@ -380,8 +440,10 @@ def decode(a, A, B, prompt, stream=None):
                 fails = B.rd("CRC_FAILS") + B.rd("LINK_DOWNS")
                 if fails > handled:
                     handled = fails
+                    A.br.event("pause_seen", fails=fails)
                     bpos = B.rd("POS")
                     resend(A)
+                    A.br.event("resend", pos=bpos)
                     print("jc_loop: die %s paused at position %d, RESEND on %s" % (B.name, bpos, A.name))
             if (sa & 3) == S_STOPPED and (sb & 3) == S_RUN:
                 abort_and_wait(B)
@@ -391,6 +453,11 @@ def decode(a, A, B, prompt, stream=None):
             raise RuntimeError("timeout after %d s at position %d" % (a.timeout_s, A.rd("POS")))
     drain(out, ids, stream)
     sa = A.rd("STATUS"); sb = B.rd("STATUS") if B else sa
+    if B:   # the run's link counters, for the drop-cause record (spec section 3); no side effects
+        fg, crc, spb, dn = B.rdblk("FRAMES_GOOD", 4)
+        fs = A.rd("FRAMES_SENT"); rs = A.rd("RESENDS")
+        print("jc_loop: link %s frames_sent %d resends %d; %s frames_good %d crc_fails %d seqpos_bad %d "
+              "link_downs %d" % (A.name, fs, rs, B.name, fg, crc, spb, dn))
     ra, rb = state(sa)[1], state(sb)[1]
     with open(a.ids_out, "w") as f:
         f.write("".join("%d\n" % t for t in ids))
@@ -406,6 +473,120 @@ def decode(a, A, B, prompt, stream=None):
     if a.dump_xout2 and B:
         dump_xout(B.br, B.name, n, a.dump_xout2)
     return pre + "JCLOOP_DONE ids=%d reason=%s" % (len(ids), reason_name(rb if B else ra)), True
+
+
+# --relay fast's block poll of die B: OUT_COUNT (0x060) through RESENDS (0x098), one rdn. Its
+# only read side effect is OUT_DATA (0x06C) advancing B's OUT_ADDR; drain() seeks OUT_ADDR before
+# every OUT_DATA read, so nothing depends on it. PROMPT_DATA (0x05C) is outside the range.
+BLK_FIRST, BLK_LAST = "OUT_COUNT", "RESENDS"
+BLK_N = (REG[BLK_LAST] - REG[BLK_FIRST]) // 4 + 1
+assert BLK_N == 15
+BI = {k: (REG[k] - REG[BLK_FIRST]) // 4 for k in ("OUT_COUNT", "LAST_ARGMAX", "LINK_CONSUMED",
+                                                   "LINK_STATUS", "CRC_FAILS", "LINK_DOWNS",
+                                                   "SEQPOS_BAD", "FRAMES_GOOD")}
+LS_PAUSED = 1 << 8                        # rtl/tok_loop_pkg.vhd LS_PAUSED: LINK_STATUS bit 8 = STATUS bit 4
+HK_SECS = 0.25                            # --relay fast: both dies' STATUS at least this often while idle
+
+
+def relay_fast(a, A, B, stream, row_of=None, n_embd=0):
+    """--relay fast's decode loop (spec 2026-12-02-jc-host-relay-design.md). Returns the drained
+    ids on a clean finish (both dies STOPPED MAX_NEW/STOP_ID), or (line, False) on a failure.
+
+    Per iteration: one block read of die B. Then, only if something happened, die A at once:
+    NEXT_TOKEN from B's LAST_ARGMAX (tok_loop_fsm sets last_arg before F_PUSH bumps n_gen, so a
+    block that shows the new OUT_COUNT already holds its id), RESEND if CRC_FAILS + LINK_DOWNS
+    rose while B is paused, LINK_CREDIT if LINK_CONSUMED moved. Then the housekeeping that legacy
+    does every iteration (both dies' STATUS, A's OUT_ACK, B's drain and OUT_ACK), after a relay
+    or every HK_SECS, off the critical path. The drained ids must equal the relayed ones.
+    With host rows (row_of set) die A's STATUS is also read every iteration for NEED_ROW: that
+    costs a die switch per poll, so the fast path proper is --row-src gather."""
+    relayed, sent = 0, []                 # ids written to A's NEXT_TOKEN, in order
+    ids = []                              # ids drained from B's OUT ring (drain() is the only writer)
+    credit = handled = 0
+    prev_c = (0, 0, 0, 0)                 # B's CRC_FAILS, LINK_DOWNS, SEQPOS_BAD, FRAMES_GOOD at the last pause
+    acked_a = 0
+    t0 = time.time()
+    t_hk = 0.0
+    while True:
+        v = B.rdblk(BLK_FIRST, BLK_N)
+        ngen, last = v[BI["OUT_COUNT"]], v[BI["LAST_ARGMAX"]]
+        consumed, lstat = v[BI["LINK_CONSUMED"]], v[BI["LINK_STATUS"]]
+        fails = v[BI["CRC_FAILS"]] + v[BI["LINK_DOWNS"]]
+        hk = False
+        if ngen > relayed:
+            A.br.event("tok_seen", die=B.name, n=ngen)
+            if ngen != relayed + 1:       # each id needs our NEXT_TOKEN first: a step of 2 means
+                return ("JCLOOP_FAIL relay: die %s OUT_COUNT went %d -> %d in one poll; the "
+                        "LAST_ARGMAX ordering argument does not hold" % (B.name, relayed, ngen)), False
+            tok = last
+            A.wr("NEXT_TOKEN", tok); relayed += 1; sent.append(tok)
+            A.br.event("next_tok", n=relayed)
+            hk = True
+        if fails > handled and lstat & LS_PAUSED:
+            handled = fails
+            c = (v[BI["CRC_FAILS"]], v[BI["LINK_DOWNS"]], v[BI["SEQPOS_BAD"]], v[BI["FRAMES_GOOD"]])
+            A.br.event("pause_seen", fails=fails, crc=c[0], downs=c[1], seqpos_bad=c[2], frames_good=c[3])
+            resend_fast(A)
+            A.br.event("resend", pos=consumed)
+            d = [x - y for x, y in zip(c, prev_c)]
+            prev_c = c
+            # the counter deltas since the last pause settle whether drops hit the frame in flight
+            # (spec section 3): SEQPOS_BAD rising after a RESEND means it re-sent a frame B had
+            print("jc_loop: die %s paused at position %d, RESEND on %s (crc_fails +%d link_downs +%d "
+                  "seqpos_bad +%d frames_good +%d)" % (B.name, consumed, A.name, d[0], d[1], d[2], d[3]))
+        if consumed != credit:
+            credit = consumed; A.wr("LINK_CREDIT", consumed)
+        if row_of is not None and A.rd("STATUS") & 4:   # after the relay: off its critical path
+            send_row(A, row_of, n_embd)
+        now = time.time()
+        if not (hk or now - t_hk >= HK_SECS):
+            if now - t0 > a.timeout_s:
+                raise RuntimeError("timeout after %d s at position %d" % (a.timeout_s, A.rd("POS")))
+            continue
+        # ---- housekeeping (legacy's every-iteration work), A first: we are on A after a relay
+        t_hk = now
+        A.br.event("housekeep")
+        sa, _posa, ngen_a = A.rdblk("STATUS", 3)
+        if ngen_a != acked_a:
+            A.wr("OUT_ACK", ngen_a); acked_a = ngen_a   # A's ring holds the relayed ids
+        drain(B, ids, stream)
+        sb = B.rd("STATUS")
+        k = min(len(ids), len(sent))     # B may have pushed an id after the block read: relayed next poll
+        if ids[:k] != sent[:k]:
+            return ("JCLOOP_FAIL relay mismatch: relayed %s, die %s's OUT holds %s"
+                    % (sent[-4:], B.name, ids[-4:])), False
+        bad = []
+        for d, st in ((A, sa), (B, sb)):
+            st_, r = state(st)
+            if st_ == S_IDLE:
+                bad.append("die %s reads IDLE after START" % d.name)
+            elif st_ == S_STOPPED and r not in OK_REASONS:
+                bad.append("die %s stopped %s" % (d.name, reason_name(r)))
+        if bad:
+            return ("JCLOOP_FAIL %s; reason A=%s B=%s ids=%d"
+                    % ("; ".join(bad), reason_name(state(sa)[1]), reason_name(state(sb)[1]), len(ids))), False
+        if (sa & 3) == S_STOPPED and (sb & 3) == S_RUN:
+            abort_and_wait(B)
+        if (sa & 3) == S_STOPPED and (sb & 3) == S_STOPPED:
+            return ids
+        if time.time() - t0 > a.timeout_s:
+            raise RuntimeError("timeout after %d s at position %d" % (a.timeout_s, A.rd("POS")))
+
+
+def resend_fast(A):
+    """One RESEND pulse with no read before it. On WindowUnknown it is pulsed once more instead of
+    proved by read-back (ruling 2026-12-02, spec section 5, departing from the 2026-11-11 rule for
+    this pulse only): a duplicate RESEND re-sends a frame die B already holds, which B refuses as
+    SEQPOS_BAD; that raises its `bad` flag, which gates only the link timeout counter, and the next
+    good frame clears it. It costs one count against RESEND_CAP. A read-back proof would need a
+    RESENDS baseline read before every pulse (~5.4 ms on the critical path) and is still wrong
+    when A drops a pulse with no frame held. A second WindowUnknown fails the run."""
+    try:
+        A.br.call({"die": A.name, "op": "wr32", "off": A.base + REG["CTRL"], "val": CTRL_BITS["RESEND"]})
+    except WindowUnknown:
+        print("jc_loop: die %s CTRL RESEND answered WindowUnknown; pulsed once more (a duplicate is "
+              "refused by die B as SEQPOS_BAD)" % A.name)
+        A.br.call({"die": A.name, "op": "wr32", "off": A.base + REG["CTRL"], "val": CTRL_BITS["RESEND"]})
 
 
 def _say(msg):
@@ -479,7 +660,15 @@ def main(argv=None):
     ap.add_argument("--dump-xout")
     ap.add_argument("--dump-xout2")
     ap.add_argument("--fault-polarity-at", type=int, default=0)
+    # 2026-12-02 (spec 2026-12-02-jc-host-relay-design.md): `fast` polls die B with one block read
+    # and relays B's id to A before any other register traffic. Off by default until silicon.
+    ap.add_argument("--relay", choices=("legacy", "fast"), default="legacy")
+    ap.add_argument("--phase-log", help="per-call and per-event timestamps, JSON lines (off by default)")
     a = ap.parse_args(argv)
+    if a.relay == "fast" and not a.die2:
+        ap.error("--relay fast needs --die2 (it is the B-to-A relay)")
+    if a.relay == "fast" and a.fault_polarity_at:
+        ap.error("--fault-polarity-at runs on --relay legacy only")
     if a.fault_polarity_at and not a.die2:
         ap.error("--fault-polarity-at needs --die2 (a pair)")
     if a.row_src == "host" and not (a.mv4i or a.synthetic):
@@ -492,10 +681,19 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, _raise_on_signal)
     signal.signal(signal.SIGHUP, _raise_on_signal)
 
+    plog = None
     try:
-        line = run(a, Broker(a.sock))
+        if a.phase_log:
+            plog = open(a.phase_log, "w")
+        line = run(a, Broker(a.sock, plog))
     except (RuntimeError, OSError, ValueError, KeyError, ImportError) as e:
         line = "JCLOOP_FAIL %s" % e
+    finally:
+        if plog is not None:
+            try:
+                plog.close()
+            except OSError:
+                pass
     print(line)
     return 0 if "JCLOOP_DONE" in line else 1   # finding 15: a FAULT_PAUSED= prefix moves this off startswith
 

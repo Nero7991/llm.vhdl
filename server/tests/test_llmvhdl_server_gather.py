@@ -33,3 +33,15 @@ def test_a_namespace_without_the_option_is_the_default():
 def test_gather_script_passes_the_manifest_base():
     s = S.jc_loop_script(ns(jc_loop_row_src="gather", jc_emb_base=0x10FCA8000), [1, 2], 5, 7)
     assert "--ids-stream /dev/fd/3 --row-src gather --emb-base 0x10fca8000\n" in s, s
+
+
+def test_default_script_has_no_fast_relay_or_phase_log():
+    s = S.jc_loop_script(ns(), [1], 1, -1)
+    assert "--relay" not in s and "--phase-log" not in s
+
+
+def test_fast_relay_and_phase_log_are_passed_when_asked():
+    s = S.jc_loop_script(ns(jc_loop_row_src="gather", jc_emb_base=0x10FCA8000, jc_loop_relay="fast",
+                            jc_loop_phase_log=True), [1, 2], 5, 7)
+    assert ('--ids-stream /dev/fd/3 --row-src gather --emb-base 0x10fca8000 --relay fast '
+            '--phase-log "$DIR/ui_phase.jsonl"\n') in s, s
