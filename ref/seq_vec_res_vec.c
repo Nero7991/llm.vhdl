@@ -108,7 +108,9 @@
 #define ACC_W  32
 #define SHMAX  (ACC_W - MANT_W - 1)      /* 15 */
 #define KEEP   (MANT_W - 2)              /* 14 */
+#ifndef NMAX
 #define NMAX   4096
+#endif
 
 /* ---- local arithmetic.  Deliberately NOT ref/mv4i_arith.h: that header has a
  * generated VHDL twin (rtl/mv4i_arith_pkg.vhd), and a reference that shares its
