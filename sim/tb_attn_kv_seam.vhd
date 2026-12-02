@@ -230,7 +230,27 @@ entity tb_attn_kv_seam is
     -- must be bit-identical at every value of it, and that is the
     -- check.
     SCORE_HDR_TREE : natural := 0;
-    HEARTBEAT_US : integer := 0
+    HEARTBEAT_US : integer := 0;
+    -- ---- THE RANDOMISED SLAVE, ADDED 2026-12-02 (TRACK C32HANG) ----------
+    -- Every default below reproduces the bench as it was, so the gate row is
+    -- unchanged.  `SLV_RAND` replaces the serialising read slave (one burst
+    -- at a time, RD_LAT re-armed after each) with a PIPELINED one: each
+    -- accepted AR is stamped ready at `LAT_MIN + rand(0..LAT_RND)` cycles,
+    -- bursts are served in order per stream, a beat is withheld with
+    -- probability RGAP/256 and ARREADY is dropped with probability
+    -- ARGAP/256.  `SEED` seeds that generator, so a run is reproducible.
+    -- `V_BASE_G` / `NB_G` let a long sequence (MAXCTX > 8) fit the modelled
+    -- memory without the K and V regions overlapping.
+    K_BASE_G : integer  := 16;
+    V_BASE_G : integer  := 4064;
+    NB_G     : integer  := 8192;
+    SLV_RAND : boolean  := false;
+    SEED     : positive := 1;
+    LAT_MIN  : natural  := 20;
+    LAT_RND  : natural  := 200;
+    RGAP     : natural  := 0;
+    ARGAP    : natural  := 0;
+    JOBLOG   : boolean  := false
   );
 end entity;
 
@@ -246,9 +266,9 @@ architecture sim of tb_attn_kv_seam is
   constant CH_B   : integer := 16;                  -- the record granule
   constant REC_B  : integer := CH_B + HEAD_DIM;     -- 80 at this geometry
   constant BEAT_B : integer := AXI_DW/8;            -- 32
-  constant K_BASE : integer := 16;                  -- 16 B aligned, NOT 4 KB
-  constant V_BASE : integer := 4064;                -- straddles 4096
-  constant NB     : integer := 8192;                -- bytes of modelled HBM
+  constant K_BASE : integer := K_BASE_G;                  -- 16 B aligned, NOT 4 KB
+  constant V_BASE : integer := V_BASE_G;            -- 4064 straddles 4096
+  constant NB     : integer := NB_G;                -- bytes of modelled HBM
 
   -- ======================= the oracle's vector file =====================
   -- One flat integer stream in the order ref/attn_block_seq_vec.c writes it.
@@ -508,6 +528,10 @@ architecture sim of tb_attn_kv_seam is
   -- MUT_DROP_RDY's counter
   signal mut_beat : integer := 0;
 
+  -- the sweep phase, published by attn_block for exactly this kind of look
+  signal dbg_ph  : std_logic_vector(4 downto 0);
+  signal dbg_aux : std_logic_vector(3 downto 0);
+
 begin
 
   clk <= not clk after 5 ns when running else '0';
@@ -558,7 +582,8 @@ begin
                done => blk_done, done_ack => done_ack,
                err => blk_err, rope_sat => rope_sat, kv_sat => kv_sat,
                y_sat => y_sat, z_sat => z_sat,
-               rescale_max => rescale_max, dbg_ep_lost => dbg_ep_lost );
+               rescale_max => rescale_max, dbg_ep_lost => dbg_ep_lost,
+               dbg_sw_ph => dbg_ph, dbg_sw_aux => dbg_aux );
 
   u_kv : entity work.attn_kv_axi
     generic map ( HEAD_DIM => HEAD_DIM, KV_BLOCK => KV_BLOCK, N_KVH => N_KVH,
@@ -643,6 +668,24 @@ begin
       else
         wd_cnt <= wd_cnt + 1;
         if wd_cnt > wd_max then wd_max <= wd_cnt; end if;
+        if wd_cnt = WDOG-1 then
+          report "SEAM_HANG seed=" & integer'image(SEED)
+               & " step=" & integer'image(tok_i)
+               & " cur_pos=" & integer'image(pos_i)
+               & " layer=" & integer'image(lay_i)
+               & " sw_ph=" & integer'image(to_integer(unsigned(dbg_ph(3 downto 0))))
+               & " byp=" & std_logic'image(dbg_ph(4))
+               & " aux=" & integer'image(to_integer(unsigned(dbg_aux)))
+               & " kr_head=" & integer'image(to_integer(kr_head))
+               & " kr_pos=" & integer'image(to_integer(kr_pos))
+               & " kr_rdy=" & std_logic'image(kr_rdy)
+               & " vr_pos=" & integer'image(to_integer(vr_pos))
+               & " vr_rdy=" & std_logic'image(vr_rdy)
+               & " arvalid=" & integer'image(to_integer(unsigned(r_arvalid)))
+               & " kv_busy=" & std_logic'image(kv_busy)
+               & " wr_idle=" & std_logic'image(kv_wr_idle)
+            severity note;
+        end if;
         assert wd_cnt < WDOG
           report "tb_attn_kv_seam: " & integer'image(WDOG) & " cycles with "
                & "the block busy and no cache traffic, no output and no "
@@ -724,9 +767,23 @@ begin
     variable act : ba_t := (others => false);
     variable a, l : integer;
     variable lfsr : unsigned(15 downto 0) := x"ACE1";
+    -- SLV_RAND only.  `cyc` is the slave's own cycle count, `rdy` the cycle
+    -- at which each queued burst may start, `rng` a seeded xorshift32.
+    variable cyc  : integer := 0;
+    variable rdy  : na_t := (others => 0);
+    variable rng  : unsigned(31 downto 0)
+                  := to_unsigned(SEED, 32) xor x"9E3779B9";
+    variable gap  : boolean;
+    procedure nxt is
+    begin
+      rng := rng xor shift_left(rng, 13);
+      rng := rng xor shift_right(rng, 17);
+      rng := rng xor shift_left(rng, 5);
+    end procedure;
   begin
     if rising_edge(clk) then
       lfsr := lfsr(14 downto 0) & (lfsr(15) xor lfsr(13) xor lfsr(12) xor lfsr(10));
+      cyc := cyc + 1;
       if rst = '1' then
         qh := (others => 0); qt := (others => 0); qn := (others => 0);
         tmr := (others => 0); beat := (others => 0);
@@ -768,21 +825,45 @@ begin
                    & " runs past the modelled memory" severity error;
             else
               qa(s*8 + qt(s)) := a; ql(s*8 + qt(s)) := l;
+              if SLV_RAND then
+                nxt;
+                rdy(s*8 + qt(s)) := cyc + LAT_MIN
+                                    + to_integer(rng(15 downto 0)) mod (LAT_RND + 1);
+              end if;
               qt(s) := (qt(s) + 1) mod 8; qn(s) := qn(s) + 1;
               if qn(s) = 1 then tmr(s) := RD_LAT; end if;
             end if;
           end if;
-          if qn(s) < MAXOUT then r_arready(s) <= '1';
+          if SLV_RAND then
+            nxt;
+            if qn(s) < 8 and to_integer(rng(7 downto 0)) >= ARGAP then
+              r_arready(s) <= '1';
+            else
+              r_arready(s) <= '0';
+            end if;
+          elsif qn(s) < MAXOUT then r_arready(s) <= '1';
           else r_arready(s) <= '0'; end if;
 
           -- ---- the in-order server -----------------------------------
-          if not act(s) and qn(s) > 0 then
+          -- SLV_RAND: a burst starts once its own stamped latency is up,
+          -- so latency OVERLAPS across outstanding bursts (real HBM).
+          if SLV_RAND then
+            if not act(s) and qn(s) > 0 and cyc >= rdy(s*8 + qh(s)) then
+              act(s) := true; beat(s) := 0;
+            end if;
+          elsif not act(s) and qn(s) > 0 then
             if tmr(s) > 0 then tmr(s) := tmr(s) - 1;
             else act(s) := true; beat(s) := 0; end if;
           end if;
+          if SLV_RAND then
+            nxt;
+            gap := to_integer(rng(7 downto 0)) < RGAP;
+          else
+            gap := STALL /= 0
+                   and (to_integer(lfsr(7 downto 0)) + s) mod STALL = 0;
+          end if;
           if act(s) then
-            if STALL /= 0
-               and (to_integer(lfsr(7 downto 0)) + s) mod STALL = 0 then
+            if gap then
               null;                      -- a gap, RVALID stays low
             else
               for c in 0 to BEAT_B-1 loop
@@ -1214,6 +1295,11 @@ begin
         wait until rising_edge(clk);
         exit when busy = '0';
       end loop;
+      if JOBLOG then
+        report "SEAM_JOB step=" & integer'image(s_of(l, t))
+             & " cur_pos=" & integer'image(t) & " layer=" & integer'image(l)
+             & " t_ns=" & integer'image(now / 1 ns) severity note;
+      end if;
 
       -- ---- Q5: C spec 2.7, checked at the instant it matters ---------
       -- `busy` has just fallen, so `done` was asserted and acked.  Token
