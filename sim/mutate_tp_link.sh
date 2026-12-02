@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# sim/mutate_tp_link.sh -- mutation teeth for rtl/tp_link.vhd (TP spec 2026-12-02 phase 2a; plan
+# tplink-plan.md). Each mutant rewrites the line(s) of rtl/tp_link.vhd tagged "-- MUT:<id>" (every
+# anchor must match exactly once) in a copy, analyzes the closure into a fresh per-mutant
+# directory and runs the named bench rows. A row is KILLED if GHDL's own
+# "(report note): PASS: <tb> checks=" line is missing or any failure marker appears.
+# Every row carries an EXPECTED outcome; the script exits 1 if any row mismatches.
+# GHDL only, one process at a time. No rm anywhere: every run writes a new directory.
+#
+#   bash sim/mutate_tp_link.sh            # all rows
+#   ONLY=M5 bash sim/mutate_tp_link.sh    # rows whose tag contains M5
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+GHDL=${GHDL:-ghdl}
+ROOT=${MUT_ROOT:-$HOME/regress_scratch/tplink}
+RUNROOT=$ROOT/mutate_$(date +%Y%m%d_%H%M%S)_$$
+mkdir -p "$RUNROOT"
+ulimit -s unlimited 2>/dev/null || true
+SRC_PRE="rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd"
+SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tp_link_bench.vhd sim/tb_tp_link.vhd sim/tb_tp_link_2l.vhd sim/tb_tp_link_full.vhd"
+FAIL_RE='\(assertion (error|failure)\)|\(report (error|failure)\)|FAIL'
+NMIS=0; NROW=0
+
+# mutant id -> python dict of {anchor tag: replacement line}
+mut_spec() {
+  case "$1" in
+    NONE) echo '{}' ;;
+    M1)  echo '{"M1a": "                    elsif false then", "M1b": "                        elsif false then"}' ;;
+    M2a) echo '{"M2a": "                      null;"}' ;;
+    M2b) echo '{"M2b": "                          null;"}' ;;
+    M3)  echo '{"M3": "  constant NRXBUF  : positive := 1;"}' ;;
+    M4)  echo '{"M4": "                else hb_due(l) := false;"}' ;;
+    M5)  echo '{"M5": "          frz(l) := '"'"'0'"'"';"}' ;;
+    M5b) echo '{"M5": "          frz(l) := lane_dn(l);"}' ;;
+    M6)  echo '{"M6": "                elsif false then"}' ;;
+    M7)  echo '{"M7": "              if false then"}' ;;
+    M8)  echo '{"M8": "                elsif false"}' ;;
+    M9)  echo '{"M9": "      rd_data <= rd_q(32*((rdb_w+1) mod W)+31 downto 32*((rdb_w+1) mod W));"}' ;;
+    M10) echo '{"M10": "              elsif false then"}' ;;
+  esac
+}
+
+prep() {   # prep <mutant> <dir>: patch and analyze; prints BADMUT on an anchor problem
+  local m="$1" d="$2"
+  mkdir -p "$d/work"
+  MUTSPEC="$(mut_spec "$m")" python3 - "$REPO/rtl/tp_link.vhd" "$d/tp_link.vhd" <<'PY' || return 1
+import json, os, sys, re
+spec = json.loads(os.environ["MUTSPEC"])
+src = open(sys.argv[1]).read().split("\n")
+for tag, new in spec.items():
+    hits = [i for i, l in enumerate(src) if re.search(r"-- MUT:%s$" % re.escape(tag), l)]
+    if len(hits) != 1:
+        print("BADMUT anchor %s matched %d lines" % (tag, len(hits))); sys.exit(1)
+    src[hits[0]] = new + "   -- MUTATED:" + tag
+open(sys.argv[2], "w").write("\n".join(src))
+PY
+  ( cd "$d/work" && for f in $SRC_PRE; do $GHDL -a --std=08 -frelaxed "$REPO/$f" || exit 1; done \
+      && $GHDL -a --std=08 -frelaxed "$d/tp_link.vhd" \
+      && for f in $SRC_POST; do $GHDL -a --std=08 -frelaxed "$REPO/$f" || exit 1; done ) > "$d/analyze.log" 2>&1
+}
+
+row() {    # row <tag> <mutant> <tb> <generics> <expected> <desc>
+  local tag="$1" m="$2" tb="$3" gen="$4" exp="$5" desc="$6" d res log
+  case "$tag" in *"${ONLY:-}"*) ;; *) return ;; esac
+  NROW=$((NROW+1))
+  d="$RUNROOT/mut_$m"
+  if [ ! -f "$d/analyze.ok" ] && [ ! -f "$d/analyze.bad" ]; then
+    if prep "$m" "$d"; then touch "$d/analyze.ok"; else touch "$d/analyze.bad"; fi
+  fi
+  log="$RUNROOT/$tag.log"
+  if [ -f "$d/analyze.bad" ]; then
+    res="DID_NOT_ANALYZE"
+  else
+    ( cd "$d/work" && timeout -k 5 1800 $GHDL -r --std=08 -frelaxed "$tb" $gen ) > "$log" 2>&1
+    if grep -aqF "(report note): PASS: $tb checks=" "$log" && ! grep -aqE "$FAIL_RE" "$log"; then
+      res="SURVIVED"
+    else
+      res="KILLED"
+    fi
+  fi
+  local ok=OK
+  if [ "$m" = NONE ]; then
+    [ "$res" = SURVIVED ] && res=PASS
+  fi
+  [ "$res" = "$exp" ] || { ok=MISMATCH; NMIS=$((NMIS+1)); }
+  printf '%-8s %-5s %-16s %-16s expected %-9s %s  %s\n' "$tag" "$m" "$tb" "$res" "$exp" "$ok" "$desc"
+  if [ -f "$log" ]; then
+    grep -aE "report error" "$log" | sed 's/^.*(report error): //' | head -3 | sed 's/^/           first kill: /'
+    grep -aE "resend thrash count" "$log" | sed 's/^.*(report note): //' | sed 's/^/           /'
+  fi
+}
+
+echo "run root: $RUNROOT"
+row C1     NONE tb_tp_link      ""                 PASS      "unmutated, one lane each way"
+row C2     NONE tb_tp_link_2l   ""                 PASS      "unmutated, two lanes each way"
+row C3     NONE tb_tp_link_full ""                 PASS      "unmutated, spec geometry"
+row M1     M1   tb_tp_link      ""                 KILLED    "no duplicate drop (bitmap and completed-key checks off)"
+row M1_2l  M1   tb_tp_link_2l   ""                 SURVIVED  "  same, 2-lane bench (no duplicate-heavy case there)"
+row M2a    M2a  tb_tp_link      ""                 KILLED    "no re-ACK of a completed (released) XID"
+row M2b    M2b  tb_tp_link      ""                 KILLED    "no re-ACK of a duplicate on an allocated buffer"
+row M3     M3   tb_tp_link      ""                 KILLED    "one RX buffer"
+row M4     M4   tb_tp_link      ""                 KILLED    "heartbeat off (ACK on commit kept)"
+row M5     M5   tb_tp_link      ""                 KILLED    "timers not frozen while down (no freeze at all)"
+row M5b    M5b  tb_tp_link      ""                 KILLED    "freeze on the outgoing lane only (spec text, ledger R3)"
+row M6     M6   tb_tp_link      ""                 KILLED    "no epoch check (stale chunk injected after an abort)"
+row M7     M7   tb_tp_link_2l   ""                 KILLED    "failover off, one lane dead"
+row M7_1l  M7   tb_tp_link      ""                 SURVIVED  "  same, one-lane bench (no lane to fail over to)"
+row M8     M8   tb_tp_link      ""                 KILLED    "trailer CRC not checked"
+row M9     M9   tb_tp_link      ""                 KILLED    "RX read port returns the other word of the beat (oracle teeth)"
+row M10    M10  tb_tp_link      ""                 KILLED    "no resend at re-up (waits for T_RTO)"
+# attribution controls: the killing check disabled
+row A1     M4   tb_tp_link      "-gCHECK_MASK=27"  SURVIVED  "ATTR M4 with the heartbeat checks off (C4 no-RTO, C1 counter)"
+row A2     M5   tb_tp_link      "-gCHECK_MASK=13"  SURVIVED  "ATTR M5 with the thrash bound and C6's no-RTO check off"
+row A3     M2b  tb_tp_link      "-gCHECK_MASK=23"  SURVIVED  "ATTR M2b with C5b's ordering check off"
+row A4     M10  tb_tp_link      "-gCHECK_MASK=15"  SURVIVED  "ATTR M10 with C6's no-RTO check off"
+row A5     M6   tb_tp_link      "-gCHECK_MASK=30"  KILLED    "ATTR M6 with the payload oracle off (the stale counter still sees it)"
+echo "rows=$NROW mismatches=$NMIS"
+[ "$NMIS" = 0 ]

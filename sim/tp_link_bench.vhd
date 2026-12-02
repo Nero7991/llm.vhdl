@@ -1,0 +1,644 @@
+-- sim/tp_link_bench.vhd -- two rtl/tp_link.vhd instances (die 0 = A, die 1 = B) over
+-- sim/tp_link_chan_model.vhd lanes (TP spec 2026-12-02 phase 2a; plan tplink-plan.md). Not a gate
+-- row itself: sim/tb_tp_link.vhd (SUITE 0, one lane each way, fault cases), tb_tp_link_2l.vhd
+-- (SUITE 1, two lanes each way: skew, striping, one lane dead) and tb_tp_link_full.vhd (SUITE 2,
+-- the spec's 2,048 B chunks and timers) instantiate it.
+--
+-- Oracle (independent of the DUT and of the sender's buffer): each die's sequencer model fills
+-- message m from a PRBS-31 seeded by (epoch, XID key, die) (sim/tp_link_tb_pkg.vhd) and, on the
+-- receive side, regenerates the PEER's stream from the XID it waits on and compares every word
+-- read back through tp_link's RX port, plus the exponent and residual CRC.
+-- Sentinels: every case refuses a run in which fewer messages were delivered and verified than it
+-- sent (and the bench refuses a total of zero); every fault case refuses a run in which its
+-- injector did not fire (bursts, drops, ACK drops, downs, replays counted by the channel model).
+-- CHECK_MASK (attribution controls, sim/mutate_tp_link.sh): bit 0 payload/exponent oracle,
+-- bit 1 the RTO-expiry (resend thrash) bound of the down cases, bit 2 the heartbeat checks (C4's
+-- "no RTO expiry" and C1's heartbeat counter), bit 3 the ordering check of the allocated-duplicate re-ACK case, bit 4
+-- the down case's "no RTO expiry at all" (missing chunks resent at re-up, not after T_RTO).
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.tp_link_pkg.all;
+use work.tp_link_tb_pkg.all;
+
+entity tp_link_bench is
+  generic(
+    NAME   : string := "tb_tp_link";
+    SUITE  : natural := 0;
+    NL     : positive := 1;
+    CB     : positive := 32;
+    NCH    : positive := 5;
+    LAT0   : positive := 8;
+    LAT1   : positive := 40;
+    THB    : natural := 64;
+    TRTO   : natural := 500;
+    SOAK   : natural := 0;           -- extra messages in the soak case
+    LONGDN : natural := 0;           -- 1: add the two 50 ms downs (12.5M cycles, ~10 min)
+    CHECK_MASK : natural := 31);
+end entity;
+
+architecture sim of tp_link_bench is
+  constant W    : positive := 2;
+  constant NBLK : positive := 2;
+  constant NC2  : positive := 2 * NL;
+  constant MAXM : positive := 128;
+  subtype lbus is std_logic_vector(NL*32*W-1 downto 0);
+  subtype lvec is std_logic_vector(NL-1 downto 0);
+  subtype cnl is tp_u32_arr(0 to NL-1);
+  subtype chist is tp_u32_arr(0 to 8*NL-1);
+  subtype c8 is tp_u32_arr(0 to 7);
+  type lbus2 is array (0 to 1) of lbus;
+  type lvec2 is array (0 to 1) of lvec;
+  type cnl2 is array (0 to 1) of cnl;
+  type chist2 is array (0 to 1) of chist;
+  type c82 is array (0 to 1) of c8;
+  type sl2 is array (0 to 1) of std_logic;
+  type u32_2 is array (0 to 1) of unsigned(31 downto 0);
+  type w32_2 is array (0 to 1) of std_logic_vector(31 downto 0);
+  type w8_2 is array (0 to 1) of std_logic_vector(7 downto 0);
+  type u16_2 is array (0 to 1) of unsigned(15 downto 0);
+  type u4_2 is array (0 to 1) of unsigned(3 downto 0);
+  type w24_2 is array (0 to 1) of std_logic_vector(23 downto 0);
+  type nat2 is array (0 to 1) of natural;
+  type natm is array (0 to MAXM-1) of natural;
+  type natm2 is array (0 to 1) of natm;
+  type nat_c is array (0 to NC2-1) of natural;
+  type real_c is array (0 to NC2-1) of real;
+  type pos_c is array (0 to NC2-1) of positive;
+
+  function lat_of(l : natural) return positive is
+  begin
+    if l = 0 then return LAT0; else return LAT1; end if;
+  end function;
+
+  signal clk : std_logic := '0';
+  signal rst : std_logic := '1';
+  signal run_start : std_logic := '0';
+  signal epoch : std_logic_vector(7 downto 0) := x"01";
+  signal t_hb, t_rto, t_fat : u32_2 := (others => (others => '0'));
+  signal tx_free, fill_we, msg_ready, tx_idle, rx_done, rx_release : sl2 := (others => '0');
+  signal fatal, peer_abort, proto_err : sl2;
+  signal fill_addr, rd_addr : u16_2 := (others => (others => '0'));
+  signal fill_data, msg_exp, msg_rcrc, rx_exp, rx_rcrc, rd_data : w32_2 := (others => (others => '0'));
+  signal msg_key, rx_key, fatal_key : u32_2 := (others => (others => '0'));
+  signal msg_nchunk : u4_2 := (others => (others => '0'));
+  signal fatal_txbm, fatal_rxbm : w8_2;
+  signal fatal_lanes : w24_2;
+  signal tx_tdata, rx_tdata : lbus2 := (others => (others => '0'));
+  signal tx_tlast, tx_tvalid, tx_tready, tx_up, rx_tlast, rx_tvalid, rx_up : lvec2 := (others => (others => '0'));
+  signal k_txf, k_txd, k_txr, k_txa, k_txfl, k_rxf, k_rxc, k_rxm, k_rxd, k_rxs : cnl2;
+  signal k_dnh : chist2;
+  signal k_exh : c82;
+  signal k_rto, k_hb, k_fo, k_pro, k_tcu, k_mtx, k_mrx, k_exm : u32_2;
+  -- channel controls, index d*NL + l = die d's TX lane l
+  signal p_burst, p_drop, p_ackdrop : real_c := (others => 0.0);
+  signal burst_max : pos_c := (others => 8);
+  signal ack_win, data_win, rxdn, fulldn, cap_req, rep_req : std_logic_vector(0 to NC2-1) := (others => '0');
+  signal n_frames, n_burst, n_drop, n_ackdrop, n_cut, n_rep, n_dn : nat_c;
+  -- sequencer models
+  signal go : sl2 := (others => '0');
+  signal kill : std_logic := '0';
+  signal sq_n, sq_dly, sq_rel : nat2 := (others => 0);
+  signal sq_ep : natural := 1;
+  signal sq_done : sl2 := (others => '1');
+  signal sq_deliv, sq_mism : nat2 := (others => 0);
+  signal rdy_cyc, rxd_cyc, rel_cyc : natm2 := (others => (others => 0));
+  signal idle_cyc : nat2 := (others => 0);
+  signal cyc : natural := 0;
+begin
+  clk <= not clk after 4 ns;                         -- 125 MHz clk_core
+  process(clk) begin if rising_edge(clk) then cyc <= cyc + 1; end if; end process;
+
+  gen_die : for d in 0 to 1 generate
+    dut : entity work.tp_link
+      generic map(W => W, N_TX => NL, N_RX => NL, NCHUNK => NCH, CHUNK_BEATS => CB, NBUF => 2)
+      port map(
+        clk => clk, rst => rst, run_start => run_start, epoch => epoch,
+        t_hb => t_hb(d), t_rto => t_rto(d), t_fatal => t_fat(d),
+        tx_free => tx_free(d), fill_we => fill_we(d), fill_addr => fill_addr(d),
+        fill_data => fill_data(d), msg_ready => msg_ready(d), msg_key => msg_key(d),
+        msg_nchunk => msg_nchunk(d), msg_exp => msg_exp(d), msg_rcrc => msg_rcrc(d),
+        tx_idle => tx_idle(d), rx_key => rx_key(d), rx_done => rx_done(d), rx_exp => rx_exp(d),
+        rx_rcrc => rx_rcrc(d), rd_addr => rd_addr(d), rd_data => rd_data(d),
+        rx_release => rx_release(d),
+        tx_tdata => tx_tdata(d), tx_tlast => tx_tlast(d), tx_tvalid => tx_tvalid(d),
+        tx_tready => tx_tready(d), tx_up => tx_up(d),
+        rx_tdata => rx_tdata(d), rx_tlast => rx_tlast(d), rx_tvalid => rx_tvalid(d), rx_up => rx_up(d),
+        fatal => fatal(d), peer_abort => peer_abort(d), proto_err => proto_err(d),
+        fatal_key => fatal_key(d), fatal_txbm => fatal_txbm(d), fatal_rxbm => fatal_rxbm(d),
+        fatal_lanes => fatal_lanes(d),
+        c_tx_frames => k_txf(d), c_tx_data => k_txd(d), c_tx_resent => k_txr(d),
+        c_tx_acks => k_txa(d), c_tx_falls => k_txfl(d),
+        c_rx_falls => k_rxf(d), c_rx_crc => k_rxc(d), c_rx_commit => k_rxm(d),
+        c_rx_dup => k_rxd(d), c_rx_stale => k_rxs(d), c_rx_dnhist => k_dnh(d),
+        c_rto => k_rto(d), c_hb => k_hb(d), c_failover => k_fo(d), c_proto => k_pro(d),
+        c_third_cu => k_tcu(d), c_msg_tx => k_mtx(d), c_msg_rx => k_mrx(d), c_ex_max => k_exm(d),
+        c_ex_hist => k_exh(d));
+
+    gen_lane : for l in 0 to NL-1 generate
+      ch : entity work.tp_link_chan_model
+        generic map(W => W, LAT => lat_of(l), MAXB => CB + 5, S1 => 17 + 7 * (d * NL + l), S2 => 23 + 11 * (d * NL + l))
+        port map(
+          clk => clk,
+          s_tdata => tx_tdata(d)(32*W*(l+1)-1 downto 32*W*l), s_tlast => tx_tlast(d)(l),
+          s_tvalid => tx_tvalid(d)(l), s_tready => tx_tready(d)(l),
+          m_tdata => rx_tdata(1-d)(32*W*(l+1)-1 downto 32*W*l), m_tlast => rx_tlast(1-d)(l),
+          m_tvalid => rx_tvalid(1-d)(l),
+          tx_up => tx_up(d)(l), rx_up => rx_up(1-d)(l),
+          p_burst => p_burst(d*NL+l), p_drop => p_drop(d*NL+l), p_ackdrop => p_ackdrop(d*NL+l),
+          burst_max => burst_max(d*NL+l), ack_win => ack_win(d*NL+l), data_win => data_win(d*NL+l),
+          rx_down => rxdn(d*NL+l), full_down => fulldn(d*NL+l),
+          cap_req => cap_req(d*NL+l), rep_req => rep_req(d*NL+l),
+          n_frames => n_frames(d*NL+l), n_burst => n_burst(d*NL+l), n_drop => n_drop(d*NL+l),
+          n_ackdrop => n_ackdrop(d*NL+l), n_cut => n_cut(d*NL+l), n_rep => n_rep(d*NL+l),
+          n_dn => n_dn(d*NL+l));
+    end generate;
+
+    -- the die's sequencer model: drain message m into TX, name it on RX, wait, verify, release
+    seq : process
+      variable killed, ok : boolean;
+      variable st : std_logic_vector(30 downto 0);
+      variable wd : std_logic_vector(31 downto 0);
+      variable key : unsigned(31 downto 0);
+      variable nc, nw, deliv, mism, mm : natural;
+      procedure tk is
+      begin
+        wait until rising_edge(clk);
+        if kill = '1' then killed := true; end if;
+      end procedure;
+    begin
+      sq_done(d) <= '1';
+      loop
+        wait on go(d);
+        killed := false; deliv := 0; mism := 0;
+        sq_done(d) <= '0';
+        for i in 1 to sq_dly(d) loop tk; exit when killed; end loop;
+        for m in 0 to sq_n(d) - 1 loop
+          exit when killed;
+          key := tpb_key(m, NBLK); nc := tpb_nchunk(m, NBLK, NCH); nw := nc * CB * W;
+          while tx_free(d) /= '1' and not killed loop tk; end loop;
+          exit when killed;
+          st := tpb_seed(sq_ep, key, d);
+          for a in 0 to nw - 1 loop
+            tpb_next(st, wd);
+            fill_we(d) <= '1'; fill_addr(d) <= to_unsigned(a, 16); fill_data(d) <= wd;
+            tk;
+          end loop;
+          fill_we(d) <= '0';
+          msg_key(d) <= key; msg_nchunk(d) <= to_unsigned(nc, 4);
+          msg_exp(d) <= tpb_exp(sq_ep, key, d); msg_rcrc(d) <= tpb_rcrc(sq_ep, key, d);
+          msg_ready(d) <= '1'; rdy_cyc(d)(m mod MAXM) <= cyc;
+          tk;
+          msg_ready(d) <= '0'; rx_key(d) <= key;
+          tk; tk;
+          while rx_done(d) /= '1' and not killed loop tk; end loop;
+          exit when killed;
+          rxd_cyc(d)(m mod MAXM) <= cyc;
+          mm := 0;
+          if rx_exp(d) /= tpb_exp(sq_ep, key, 1 - d) then mm := mm + 1; end if;
+          if rx_rcrc(d) /= tpb_rcrc(sq_ep, key, 1 - d) then mm := mm + 1; end if;
+          st := tpb_seed(sq_ep, key, 1 - d);           -- the PEER's stream, regenerated
+          for a in 0 to nw + 1 loop
+            if a < nw then rd_addr(d) <= to_unsigned(a, 16); end if;
+            tk;
+            if a >= 2 then
+              tpb_next(st, wd);
+              if rd_data(d) /= wd then mm := mm + 1; end if;
+            end if;
+          end loop;
+          if mm = 0 then deliv := deliv + 1; else mism := mism + mm; end if;
+          for i in 1 to sq_rel(d) loop tk; exit when killed; end loop;
+          rx_release(d) <= '1'; rel_cyc(d)(m mod MAXM) <= cyc;
+          tk;
+          rx_release(d) <= '0';
+        end loop;
+        while tx_idle(d) /= '1' and not killed loop tk; end loop;
+        idle_cyc(d) <= cyc;
+        sq_deliv(d) <= deliv; sq_mism(d) <= mism;
+        sq_done(d) <= '1';
+      end loop;
+    end process;
+  end generate;
+
+  main : process
+    variable e, c, tot_msgs, tot_faults, ncase : natural := 0;
+    variable to_hit : boolean;
+    variable t0, nexp : natural;
+    variable s1, s2, s3 : natural;
+
+    procedure chk(ok : boolean; msg : string) is
+    begin
+      c := c + 1;
+      if not ok then e := e + 1; report NAME & ": " & msg severity error; end if;
+    end procedure;
+    procedure tick(n : natural) is
+    begin
+      for k in 1 to n loop wait until rising_edge(clk); end loop;
+    end procedure;
+    function sum(a : tp_u32_arr) return natural is
+      variable s : natural := 0;
+    begin
+      for i in a'range loop s := s + to_integer(a(i)); end loop;
+      return s;
+    end function;
+    function csum(a : nat_c) return natural is
+      variable s : natural := 0;
+    begin
+      for i in a'range loop s := s + a(i); end loop;
+      return s;
+    end function;
+    variable b_burst, b_drop, b_ack, b_cut, b_rep, b_frames, b_dn : natural := 0;
+    impure function i_dn return natural is begin return csum(n_dn) - b_dn; end function;
+    impure function i_burst return natural is begin return csum(n_burst) - b_burst; end function;
+    impure function i_drop return natural is begin return csum(n_drop) - b_drop; end function;
+    impure function i_ack return natural is begin return csum(n_ackdrop) - b_ack; end function;
+    impure function i_cut return natural is begin return csum(n_cut) - b_cut; end function;
+    impure function i_rep return natural is begin return csum(n_rep) - b_rep; end function;
+    impure function i_frames return natural is begin return csum(n_frames) - b_frames; end function;
+    procedure faults_off is
+    begin
+      p_burst <= (others => 0.0); p_drop <= (others => 0.0); p_ackdrop <= (others => 0.0);
+      ack_win <= (others => '0'); data_win <= (others => '0'); rxdn <= (others => '0');
+      fulldn <= (others => '0'); cap_req <= (others => '0'); rep_req <= (others => '0');
+    end procedure;
+    procedure timers(hb0, hb1, rto0, rto1, f0, f1 : natural) is
+    begin
+      t_hb(0) <= to_unsigned(hb0, 32); t_hb(1) <= to_unsigned(hb1, 32);
+      t_rto(0) <= to_unsigned(rto0, 32); t_rto(1) <= to_unsigned(rto1, 32);
+      t_fat(0) <= to_unsigned(f0, 32); t_fat(1) <= to_unsigned(f1, 32);
+    end procedure;
+    procedure start_run(ep_n : natural) is
+    begin
+      epoch <= std_logic_vector(to_unsigned(ep_n, 8)); sq_ep <= ep_n;
+      run_start <= '1'; tick(1); run_start <= '0'; tick(2);
+      b_burst := csum(n_burst); b_drop := csum(n_drop); b_ack := csum(n_ackdrop);
+      b_cut := csum(n_cut); b_rep := csum(n_rep); b_frames := csum(n_frames); b_dn := csum(n_dn);
+    end procedure;
+    procedure go_both(n, dly0, dly1, rel0, rel1 : natural) is
+    begin
+      sq_n <= (n, n); sq_dly <= (dly0, dly1); sq_rel <= (rel0, rel1);
+      tick(1);
+      go(0) <= not go(0); go(1) <= not go(1);
+      tick(2);
+    end procedure;
+    procedure wait_done(maxc : natural; tmo : out boolean) is
+    begin
+      tmo := true;
+      for k in 1 to maxc loop
+        wait until rising_edge(clk);
+        if sq_done(0) = '1' and sq_done(1) = '1' then tmo := false; exit; end if;
+      end loop;
+    end procedure;
+    procedure stop_seqs is
+    begin
+      kill <= '1'; tick(4);
+      for k in 1 to 100000 loop
+        exit when sq_done(0) = '1' and sq_done(1) = '1';
+        tick(1);
+      end loop;
+      kill <= '0'; tick(2);
+    end procedure;
+    -- the checks every delivering case makes, and the per-case line
+    procedure finish_case(cname : string; n : natural; tmo : boolean; fault_need : boolean) is
+      variable fl : natural;
+    begin
+      ncase := ncase + 1;
+      fl := i_burst + i_drop + i_cut + i_rep + i_dn;
+      report NAME & " " & cname & ": delivered A=" & integer'image(sq_deliv(0)) & " B=" & integer'image(sq_deliv(1))
+        & " of " & integer'image(n) & " mism=" & integer'image(sq_mism(0) + sq_mism(1))
+        & " | injected burst=" & integer'image(i_burst) & " drop=" & integer'image(i_drop)
+        & " ackdrop=" & integer'image(i_ack) & " cut=" & integer'image(i_cut)
+        & " replay=" & integer'image(i_rep) & " downs=" & integer'image(i_dn) & " frames=" & integer'image(i_frames)
+        & " | crc=" & integer'image(sum(k_rxc(0)) + sum(k_rxc(1)))
+        & " dup=" & integer'image(sum(k_rxd(0)) + sum(k_rxd(1)))
+        & " stale=" & integer'image(sum(k_rxs(0)) + sum(k_rxs(1)))
+        & " resent=" & integer'image(sum(k_txr(0)) + sum(k_txr(1)))
+        & " rto=" & integer'image(to_integer(k_rto(0)) + to_integer(k_rto(1)))
+        & " hb=" & integer'image(to_integer(k_hb(0)) + to_integer(k_hb(1)))
+        & " failover=" & integer'image(to_integer(k_fo(0)) + to_integer(k_fo(1)))
+        & " rxfalls=" & integer'image(sum(k_rxf(0)) + sum(k_rxf(1)))
+        & " exmax=" & integer'image(to_integer(k_exm(0))) & "/" & integer'image(to_integer(k_exm(1)))
+        & " proto=" & integer'image(to_integer(k_pro(0)) + to_integer(k_pro(1)))
+        & " fatal=" & std_logic'image(fatal(0)) & std_logic'image(fatal(1))
+        severity note;
+      chk(not tmo, cname & " finished before its deadline (timeout: stuck or too slow)");
+      chk(sq_deliv(0) = n and sq_deliv(1) = n, cname & " every message delivered and verified both ways");
+      if (CHECK_MASK mod 2) = 1 then
+        chk(sq_mism(0) = 0 and sq_mism(1) = 0, cname & " payload, exponent and residual CRC match the PRBS regenerated from the XID");
+      end if;
+      chk(proto_err(0) = '0' and proto_err(1) = '0', cname & " no protocol error latched");
+      chk(k_tcu(0) = 0 and k_tcu(1) = 0, cname & " no third key while a complete buffer was unreleased");
+      chk(fatal(0) = '0' and fatal(1) = '0' and peer_abort(0) = '0' and peer_abort(1) = '0',
+          cname & " no fatal, no abort");
+      chk(to_integer(k_mtx(0)) = n and to_integer(k_mtx(1)) = n and to_integer(k_mrx(0)) = n
+          and to_integer(k_mrx(1)) = n, cname & " message counters: n sent-and-acked, n received-and-released");
+      if fault_need then
+        chk(fl + i_ack > 0, cname & " SENTINEL: the fault injector fired");
+        tot_faults := tot_faults + fl + i_ack;
+      end if;
+      tot_msgs := tot_msgs + sq_deliv(0) + sq_deliv(1);
+    end procedure;
+    procedure basic_case(cname : string; n : natural; maxc : natural; fault_need : boolean) is
+      variable tmo : boolean;
+    begin
+      go_both(n, 0, 0, 0, 0);
+      wait_done(maxc, tmo);
+      if tmo then stop_seqs; end if;
+      tick(4 * LAT1 + 200);                           -- trailing ACKs land
+      finish_case(cname, n, tmo, fault_need);
+    end procedure;
+    -- one down event on channel ci (die d's TX lane l = d*NL + l)
+    procedure thrash_check(cname : string; ndowns : natural) is
+      variable r : natural;
+    begin
+      r := to_integer(k_rto(0)) + to_integer(k_rto(1));
+      report NAME & " " & cname & ": resend thrash count (RTO expiries) = " & integer'image(r)
+        & ", bound " & integer'image(ndowns * 2 * NCH) & " (" & integer'image(ndowns) & " downs x NBUF x C)" severity note;
+      if (CHECK_MASK / 2) mod 2 = 1 then
+        chk(r <= ndowns * 2 * NCH, cname & " RTO expiries within NBUF*C per down (timers frozen while down)");
+      end if;
+    end procedure;
+    variable tmo : boolean;
+    variable hit : boolean;
+  begin
+    faults_off;
+    timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
+    tick(4); rst <= '0'; tick(4);
+
+    if SUITE = 0 or SUITE = 2 then
+      ------------------------------------------------------------ C1 clean
+      start_run(1);
+      basic_case("C1 clean", 10, 200000, false);
+      chk(to_integer(k_rto(0)) + to_integer(k_rto(1)) = 0 and sum(k_txr(0)) + sum(k_txr(1)) = 0
+          and sum(k_rxc(0)) + sum(k_rxc(1)) = 0, "C1 clean: no RTO, no resend, no CRC failure");
+      chk(sum(k_txa(0)) > 0, "C1 clean: ACK chunks were sent");
+      if (CHECK_MASK / 4) mod 2 = 1 then
+        chk(to_integer(k_hb(0)) > 0, "C1 clean: heartbeats were sent (counter)");
+      end if;
+
+      ------------------------------------------------------------ C2 burst bit errors
+      start_run(2);
+      p_burst <= (others => 0.25); burst_max <= (others => 12);
+      basic_case("C2 burst bit errors", 20, 400000, true);
+      chk(i_burst > 0 and sum(k_rxc(0)) + sum(k_rxc(1)) > 0, "C2 bursts injected and refused by the CRC");
+      faults_off;
+
+      ------------------------------------------------------------ C3 chunk drops
+      start_run(3);
+      p_drop <= (others => 0.12);
+      basic_case("C3 chunk and ACK drops", 20, 400000, true);
+      chk(i_drop > 0 and sum(k_txr(0)) + sum(k_txr(1)) > 0, "C3 drops injected and resent");
+      faults_off;
+    end if;
+
+    if SUITE = 0 then
+      ------------------------------------------------------------ C4 heartbeat recovers a lost ACK burst
+      -- B's message goes first and completes; then A's lands on B and every B->A ACK chunk that
+      -- starts in the next 300 cycles is lost (< T_RTO - T_HB). B has no DATA left to piggyback on,
+      -- so only the heartbeat can complete A before its RTO.
+      start_run(4);
+      go_both(1, 3000, 0, 0, 0);
+      for k in 1 to 20000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1';
+      end loop;
+      ack_win(NL) <= '1'; tick(300); ack_win(NL) <= '0';
+      wait_done(100000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("C4 ACK burst lost, heartbeat", 1, tmo, true);
+      report NAME & " C4: die A rto=" & integer'image(to_integer(k_rto(0))) & " resent=" & integer'image(sum(k_txr(0)))
+        & " B heartbeats=" & integer'image(to_integer(k_hb(1))) severity note;
+      if (CHECK_MASK / 4) mod 2 = 1 then
+        chk(k_rto(0) = 0 and sum(k_txr(0)) = 0, "C4 the heartbeat completed A with no RTO expiry and no resend");
+      end if;
+
+      ------------------------------------------------------------ C5a re-ACK of a released (completed) XID
+      -- B's heartbeat off (T_HB huge), every B->A ACK lost until after B released A's message, A's RTO
+      -- long enough that its resend lands on a RELEASED key: only the completed-XID re-ACK completes A.
+      timers(THB, 16#7FFFFFFF#, 2000, TRTO, 8000, 2000000);
+      start_run(5);
+      go_both(1, 3000, 0, 0, 0);
+      for k in 1 to 20000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1';
+      end loop;
+      ack_win(NL) <= '1'; tick(1200); ack_win(NL) <= '0';
+      wait_done(40000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("C5a re-ACK of a released XID", 1, tmo, true);
+      chk(sum(k_rxd(1)) > 0 and k_rto(0) > 0, "C5a A resent after its RTO and B dropped it as a duplicate");
+      chk(rel_cyc(1)(0) < idle_cyc(0), "C5a A completed after B released the message (completed-XID path exercised)");
+
+      ------------------------------------------------------------ C5b re-ACK of a duplicate on an allocated buffer
+      timers(THB, 16#7FFFFFFF#, 1000, TRTO, 20000, 2000000);
+      start_run(6);
+      go_both(1, 3000, 0, 0, 5000);                    -- B holds A's message 5000 cycles before release
+      for k in 1 to 20000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1';
+      end loop;
+      ack_win(NL) <= '1'; tick(700); ack_win(NL) <= '0';
+      wait_done(60000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("C5b re-ACK of an allocated duplicate", 1, tmo, true);
+      chk(sum(k_rxd(1)) > 0, "C5b B dropped a duplicate");
+      if (CHECK_MASK / 8) mod 2 = 1 then
+        chk(idle_cyc(0) < rel_cyc(1)(0), "C5b A completed before B released (the re-ACK came from the allocated buffer)");
+      end if;
+      timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
+
+      ------------------------------------------------------------ C6 downs, RX-only and full, 1 us to 1 ms
+      timers(THB, THB, TRTO, TRTO, 12500000, 12500000);
+      start_run(7);
+      go_both(30, 0, 0, 0, 0);
+      t0 := cyc; hit := false;
+      for k in 1 to 3000000 loop
+        wait until rising_edge(clk);
+        s1 := cyc - t0;
+        -- one event at a time, never both directions at once (the reverse lane carries the report)
+        if s1 = 2000 then rxdn(0) <= '1'; end if;              if s1 = 2000 + 125 then rxdn(0) <= '0'; end if;
+        if s1 = 5000 then rxdn(NL) <= '1'; end if;             if s1 = 5000 + 1250 then rxdn(NL) <= '0'; end if;
+        if s1 = 9000 then fulldn(0) <= '1'; end if;            if s1 = 9000 + 125 then fulldn(0) <= '0'; end if;
+        if s1 = 12000 then fulldn(NL) <= '1'; end if;          if s1 = 12000 + 1250 then fulldn(NL) <= '0'; end if;
+        if s1 = 16000 then rxdn(0) <= '1'; end if;             if s1 = 16000 + 12500 then rxdn(0) <= '0'; end if;
+        if s1 = 31000 then rxdn(0) <= '1'; end if;             if s1 = 31000 + 125000 then rxdn(0) <= '0'; end if;
+        if s1 = 160000 then fulldn(NL) <= '1'; end if;         if s1 = 160000 + 125000 then fulldn(NL) <= '0'; end if;
+        if s1 = 290000 then rxdn(NL) <= '1'; end if;           if s1 = 290000 + 12500 then rxdn(NL) <= '0'; end if;
+        if s1 > 303000 and sq_done(0) = '1' and sq_done(1) = '1' then hit := true; exit; end if;
+      end loop;
+      tmo := not hit; if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("C6 downs 1 us to 1 ms", 30, tmo, true);
+      thrash_check("C6", 8);
+      if (CHECK_MASK / 16) mod 2 = 1 then
+        chk(k_rto(0) = 0 and k_rto(1) = 0, "C6 no RTO expiry: chunks caught by a down were resent at re-up");
+      end if;
+      chk(sum(k_rxf(0)) + sum(k_rxf(1)) >= 8, "C6 SENTINEL: eight channel_up falls seen by the receivers");
+
+      ------------------------------------------------------------ C7 fatal, ABORT, then a stale chunk of the old epoch
+      timers(THB, THB, TRTO, TRTO, 3000, 12500000);
+      start_run(8);
+      cap_req(0) <= '1'; tick(1); cap_req(0) <= '0';
+      go_both(10, 0, 0, 0, 0);
+      tick(2500);
+      fulldn(0) <= '1'; fulldn(NL) <= '1';
+      tick(8000);
+      fulldn(0) <= '0'; fulldn(NL) <= '0';
+      tick(2000);
+      report NAME & " C7 run 1: fatal=" & std_logic'image(fatal(0)) & std_logic'image(fatal(1))
+        & " peer_abort=" & std_logic'image(peer_abort(0)) & std_logic'image(peer_abort(1))
+        & " fatal_key A=" & integer'image(to_integer(fatal_key(0))) & " txbm=" & integer'image(to_integer(unsigned(fatal_txbm(0))))
+        severity note;
+      chk(fatal(0) = '1' and fatal(1) = '0' and peer_abort(1) = '1',
+          "C7 A latched fatal after T_FATAL with no progress, B latched peer_abort from A's ABORT");
+      stop_seqs;
+      timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
+      start_run(9);                                   -- new epoch; the captured epoch-8 chunk is replayed
+      rep_req(0) <= '1'; tick(1); rep_req(0) <= '0';
+      for k in 1 to 2000 loop
+        wait until rising_edge(clk);
+        exit when n_rep(0) > 0;
+      end loop;
+      tick(LAT1 + 50);
+      basic_case("C7 new epoch after a stale chunk", 10, 200000, true);
+      chk(i_rep = 1 and sum(k_rxs(1)) >= 1, "C7 the stale-epoch chunk was injected and refused as stale");
+
+      ------------------------------------------------------------ C8 reorder: B completes k+1 before any chunk of k
+      timers(THB, THB, 3000, TRTO, 2000000, 2000000);
+      start_run(10);
+      go_both(6, 0, 0, 0, 0);
+      for k in 1 to 200000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(2, NBLK);
+      end loop;
+      data_win(0) <= '1'; tick(5 * (CB + 6) + 20); data_win(0) <= '0';
+      wait_done(200000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("C8 reorder (k+1 before k)", 6, tmo, true);
+      chk(rdy_cyc(0)(3) < rxd_cyc(1)(2), "C8 SENTINEL: A sent message 3 before B completed message 2");
+
+      ------------------------------------------------------------ C9 soak: everything at once
+      timers(THB, THB, TRTO, TRTO, 12500000, 12500000);
+      start_run(11);
+      p_burst <= (others => 0.05); p_drop <= (others => 0.05); p_ackdrop <= (others => 0.15);
+      go_both(25 + SOAK, 0, 0, 0, 0);
+      t0 := cyc; hit := false;
+      for k in 1 to 20000000 loop
+        wait until rising_edge(clk);
+        s1 := (cyc - t0) mod 20011;
+        if s1 = 3000 then rxdn(0) <= '1'; end if;   if s1 = 3000 + 700 then rxdn(0) <= '0'; end if;
+        if s1 = 11000 then fulldn(NL) <= '1'; end if; if s1 = 11000 + 300 then fulldn(NL) <= '0'; end if;
+        if sq_done(0) = '1' and sq_done(1) = '1' and s1 > 12000 then hit := true; exit; end if;
+      end loop;
+      tmo := not hit; if tmo then stop_seqs; end if;
+      faults_off; tick(600);
+      finish_case("C9 soak", 25 + SOAK, tmo, true);
+      chk(i_burst > 0 and i_drop > 0 and i_ack > 0 and i_cut > 0,
+          "C9 SENTINEL: bursts, drops, ACK drops and downs all fired");
+
+      ------------------------------------------------------------ C11 duplicate storm
+      -- 97% of ACK chunks lost both ways: senders resend chunks the receiver already holds or has
+      -- already released, many times over, across message boundaries.
+      timers(THB, THB, TRTO, TRTO, 12500000, 12500000);
+      start_run(13);
+      p_ackdrop <= (others => 0.97);
+      basic_case("C11 duplicate storm", 10, 600000, true);
+      chk(sum(k_rxd(0)) + sum(k_rxd(1)) > 0, "C11 SENTINEL: duplicates were dropped");
+      faults_off;
+
+      ------------------------------------------------------------ C10 50 ms downs
+      if LONGDN = 1 then
+        timers(THB, THB, TRTO, TRTO, 12500000, 12500000);
+        start_run(12);
+        go_both(5, 0, 0, 0, 0);
+        tick(1500); rxdn(0) <= '1'; tick(6250000); rxdn(0) <= '0';
+        tick(1500); fulldn(NL) <= '1'; tick(6250000); fulldn(NL) <= '0';
+        wait_done(400000, tmo); if tmo then stop_seqs; end if;
+        tick(400);
+        finish_case("C10 two 50 ms downs", 5, tmo, true);
+        thrash_check("C10", 2);
+        chk(to_integer(k_dnh(1)(6)) = 1 and to_integer(k_dnh(0)(6)) = 1,
+            "C10 down histograms: one 10-100 ms down on each receiver");
+      end if;
+    end if;
+
+    if SUITE = 1 then
+      ------------------------------------------------------------ D1 clean, striped over two lanes with skew
+      start_run(21);
+      basic_case("D1 clean two lanes", 10, 200000, false);
+      chk(k_txd(0)(0) > 0 and k_txd(0)(1) > 0 and k_txd(1)(0) > 0 and k_txd(1)(1) > 0,
+          "D1 both lanes carried DATA in both directions");
+      chk(k_rto(0) = 0 and k_rto(1) = 0, "D1 no RTO expiry under " & integer'image(LAT1 - LAT0) & "-cycle lane skew");
+
+      ------------------------------------------------------------ D2 faults on two lanes
+      start_run(22);
+      p_burst <= (others => 0.1); p_drop <= (others => 0.08); p_ackdrop <= (others => 0.1);
+      basic_case("D2 faults two lanes", 20, 400000, true);
+      faults_off;
+
+      ------------------------------------------------------------ D3 one lane dead, the sender sees it
+      start_run(23);
+      go_both(10, 0, 0, 0, 0);
+      for k in 1 to 200000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(1, NBLK);
+      end loop;
+      tick(CB + 30); fulldn(1) <= '1';                -- A's TX lane 1 dies mid-message, stays dead
+      wait_done(300000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("D3 one lane dead (TX-visible)", 10, tmo, true);
+      chk(k_fo(0) > 0, "D3 failover moved chunks off the dead lane");
+      faults_off;
+
+      ------------------------------------------------------------ D4 one lane dead on the RX side only
+      start_run(24);
+      go_both(10, 0, 0, 0, 0);
+      for k in 1 to 200000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(1, NBLK);
+      end loop;
+      tick(CB + 30); rxdn(1) <= '1';                  -- B's RX lane 1 dies, A's TX never sees it
+      wait_done(300000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("D4 one lane dead (RX-only, reported by B)", 10, tmo, true);
+      chk(k_fo(0) > 0, "D4 failover on B's report");
+      faults_off;
+
+      ------------------------------------------------------------ D5 a 1 ms RX-only down on one lane, the other up
+      start_run(25);
+      go_both(20, 0, 0, 0, 0);
+      for k in 1 to 200000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(1, NBLK);
+      end loop;
+      tick(CB + 30); rxdn(0) <= '1'; tick(125000); rxdn(0) <= '0';
+      wait_done(300000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("D5 1 ms RX-only down on lane 0", 20, tmo, true);
+      thrash_check("D5", 1);
+      chk(k_fo(0) > 0, "D5 chunks on the downed lane failed over to lane 1");
+      faults_off;
+    end if;
+
+    if SUITE = 2 then
+      ------------------------------------------------------------ F4 a 1 ms RX-only down mid-message
+      start_run(31);
+      go_both(5, 0, 0, 0, 0);
+      tick(3000); rxdn(0) <= '1'; tick(125000); rxdn(0) <= '0';
+      wait_done(400000, tmo); if tmo then stop_seqs; end if;
+      tick(800);
+      finish_case("F4 1 ms RX-only down", 5, tmo, true);
+      thrash_check("F4", 1);
+      faults_off;
+    end if;
+
+    chk(tot_msgs > 0, "SENTINEL: messages were delivered");
+    if e = 0 then
+      report "PASS: " & NAME & " checks=" & integer'image(c) & " cases=" & integer'image(ncase)
+        & " messages=" & integer'image(tot_msgs) & " faults=" & integer'image(tot_faults) severity note;
+    else
+      report "FAIL: " & NAME & " errors=" & integer'image(e) & " checks=" & integer'image(c) severity failure;
+    end if;
+    std.env.finish;
+  end process;
+end architecture;
