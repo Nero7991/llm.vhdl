@@ -726,3 +726,33 @@ N2     pessB pos0   PP 11.49  TPdie   6318228 compute-only 19.78 | 1x1 19.11 (18
 N2     pessB pos500 PP  8.19  TPdie   8510228 compute-only 14.69 | 1x1 14.31 (14.04) | 2x2 14.42 (14.14) | 4x4 14.48 (14.20)
 N2 per-block TP: gdn 87076 attn 101860
 ```
+
+## 13. Decisions (2026-12-02, appended)
+
+**Oren's answers (AskUserQuestion, 08:05 EST):**
+- Q1, finding the B-to-A pairs: **fit all 28 caps** in one rework session; the main session maps
+  the working pairs with IBERT afterwards. No scope probing.
+- Q2, pair count: **H2**, two B-to-A pairs plus re-seating lane 4's caps (a spare each way).
+- Q3, refclk X1/X2: **separately, later**, so the caps and the refclk are measured as separate
+  changes.
+
+**Rulings taken under the autonomy instruction (main session):**
+- Ruling: Q4, a fatal link error aborts and re-prefills the sequence; no double-banked GDN state.
+  Why: it is the cheaper path (no ~80 MB per die, no new state-swap path), and fatal errors are
+  rare once the retry runs. Cost if wrong: a long prompt is re-run after each fatal error; the
+  double bank can be added later without changing the link.
+- Ruling: Q5, order N1, then N2, then the TP phase 1 card build; phase 0 and 2a proceed now
+  without Vivado. Why: N1 and N2 pay off on today's copper and do not wait for the rework.
+  Cost if wrong: TP arrives one build later.
+
+**Section 5.3 amended by phase 2a (rtl/tp_link.vhd, merged 9960dc61; ledger tplink-plan.md):**
+1. Header 32 B, not 20 B: the ACK carries the highest released XID plus two (key, bitmap)
+   entries, since k+1 can complete before any chunk of k arrives.
+2. The heartbeat runs whenever the link is enabled, not only while a message is outstanding; an
+   ACK also goes out on every RX link up/down change.
+3. Receivers report their RX link state in every ACK (the measured downs are RX-only and the
+   sender cannot see them otherwise).
+4. Timers also freeze while every local RX lane is down (the literal 5.3 rule gave 2,431 needless
+   resends in a 1 ms reverse-direction down in GHDL; the amended rule gives 0).
+5. Key fields are 32 bits with a width generic (default 25), so 262k-context positions need no
+   format change.
