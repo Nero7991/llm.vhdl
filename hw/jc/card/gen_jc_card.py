@@ -143,7 +143,12 @@ def stamp_inputs(env=None):
     a_levers(env)
     b_levers(env)
     b_nb_eng(env)
-    return [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
+    # JC_SWG_LEVERS is stamped ONLY WHEN SET (spec 2026-12-01-jc-swiglu-wide-design section
+    # 2 item 1): an "(unset)" row would move every levers-off output by one line, and those
+    # are pinned byte-identical (test_gen_jc_card.py, swg_ tests).  An absent row is unset:
+    # build_card.tcl reads it that way.
+    swg = [("env", SWG_LEVERS_ENV, "1")] if swg_levers(env) else []
+    return swg + [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
             ("env", B_LEVERS_ENV, env.get(B_LEVERS_ENV) or None),
             ("env", B_NB_ENG_ENV, env.get(B_NB_ENG_ENV) or None),
             ("env", CLK_CORE_ENV, env.get(CLK_CORE_ENV) or None),
@@ -423,6 +428,23 @@ def b_levers(env=None):
     return lv
 
 
+SWG_LEVERS_ENV = "JC_SWG_LEVERS"
+
+
+def swg_levers(env=None):
+    """JC_SWG_LEVERS=1 (spec 2026-12-01-jc-swiglu-wide-design): OP_VEC_SWG on the region
+    file's group ports with swiglu_mem at eight lanes (FK33_SWG_LEVERS=1 for
+    gen_fk33_card.py: SWG_WIDE=true, SWG_LANES=8 on the card top).  Needs JC_B_LEVERS=1:
+    it is built on the levers card only, the one whose A_DRAIN_WIDE shares the group write
+    port with it (sim/tb_llama_top_swgw_wdrain.vhd)."""
+    env = os.environ if env is None else env
+    lv = _flag(env, SWG_LEVERS_ENV)
+    if lv and not b_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the SwiGLU lever is built on the levers card only"
+                 % (SWG_LEVERS_ENV, B_LEVERS_ENV))
+    return lv
+
+
 # lever H's head engine count on the card (plan 2026-11-23-b-lanes-nwide R31, P4).  The 27B
 # shape admits 1 or 3 (VAL_HEADS 48, KEY_HEADS 16, R19), but spec rev 4 section 2.8
 # (2026-11-30) retires NB_ENG 3 for this card: the levers card is NB_ENG 1, B in SLR0, at
@@ -515,6 +537,10 @@ def jc_card_env(env=None):
     if b_levers(env):
         want["FK33_B_LEVERS"] = "1"
         want["FK33_B_NB_ENG"] = b_nb_eng(env)
+    # added only when on, as gen_fk33_card.py stamps it only when set, so card_is_jc()
+    # compares equal on a levers-off card exactly as before
+    if swg_levers(env):
+        want["FK33_SWG_LEVERS"] = "1"
     return want
 
 
@@ -1635,7 +1661,8 @@ def load_pcieep(mhz):
     # plan 2026-11-23-b-lanes-nwide: FK33_B_LEVERS the same way (gen_pcieep refuses it
     # without the marker, and refuses a card stamp that disagrees with it).
     os.environ.pop(JC_IMPORT_MARKER, None)
-    for name, on in (("FK33_A_LEVERS", a_levers()), ("FK33_B_LEVERS", b_levers())):
+    for name, on in (("FK33_A_LEVERS", a_levers()), ("FK33_B_LEVERS", b_levers()),
+                     ("FK33_SWG_LEVERS", swg_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

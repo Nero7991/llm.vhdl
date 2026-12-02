@@ -520,8 +520,32 @@ foreach chk [jccard_b_lever_checks $::jcc_b_levers $nb_want $logtxt] {
     lappend lever_bad "$g: $v ($det), expected [expr {$g eq "NB_ENG" ? $nb_want : $cs_want}]"
   }
 }
+# spec 2026-12-01-jc-swiglu-wide-design section 2 item 2: JC_SWG_LEVERS, read from the same
+# GENSTAMP.  gen_jc_card.py stamps it ONLY when set (so every levers-off output stays byte-
+# identical), so an absent line is the lever off.  Under the lever every `SWG_WIDE bound to`
+# reads 1, every `SWG_LANES bound to` 8, and every swiglu_mem elaboration LANES 8 / WIDE_IO 1
+# (jccard_swg_lever_checks); off, the top's lines are absent or 0 / 1 and swiglu_mem is
+# LANES 1 / WIDE_IO 0.  Missing lines are refused under the lever, as for B's.
+set _slv 0
+if {[regexp -line {^#\s+env\s+JC_SWG_LEVERS\s*=\s*(\S+)} $_bdlev -> _slv_t]} {
+  if {$_slv_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_SWG_LEVERS='$_slv_t', not 0/1" }
+  set _slv [expr {$_slv_t eq "1"}]
+}
+puts "JCCARD_SWG_LEVERS_STAMP $_slv"
+if {$_slv && !$::jcc_b_levers} { jcc_fail "JC_SWG_LEVERS=1 on a BD without JC_B_LEVERS=1: the SwiGLU lever is built on the levers card only" }
+set swg_ok {}
+foreach chk [jccard_swg_lever_checks $_slv $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend swg_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
+puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 
 # ---- clocks and CDC -----------------------------------------------------------------
 source $repo/hw/jc/loader/jc_loader_timing.tcl

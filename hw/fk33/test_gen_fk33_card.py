@@ -139,3 +139,93 @@ def test_b_nb_eng_attribution_controls(kv):
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
     assert "refused" not in out, out
+
+
+# ---- spec 2026-12-01-jc-swiglu-wide-design section 2 item 1: FK33_SWG_LEVERS -------------
+# The card wrapper as gen_fk33_card.one() writes it (render, then the GENSTAMP block), with the
+# image paths' repo prefix canonicalised (its own --check rule), hashed.  `extra` is inserted
+# after SWG_REAL=true in ARGS: the teeth use it to plant a generic in a levers-off render.
+_STAMPED = r'''
+import hashlib, os, sys, tempfile
+sys.argv = ["gen_fk33_card.py"]
+sys.path.insert(0, %(here)r); sys.path.insert(0, os.path.join(%(repo)r, "tools"))
+import gen_fk33_card as g, genstamp
+args = list(g.ARGS)
+extra = %(extra)r
+if extra:
+    i = args.index("SWG_REAL=true")
+    args[i + 1:i + 1] = extra
+t = g.render(os.path.join(tempfile.mkdtemp(dir=%(tmp)r), "c.vhd"), args)
+t = genstamp.insert_after(t, "DO NOT HAND-EDIT",
+                          genstamp.stamp(g.stamp_cmd(g.STAMP_INPUTS), g.STAMP_INPUTS, comment="--"))
+t = g._canon_hexpaths(t)[0]
+open(os.path.join(%(tmp)r, "out.vhd"), "w").write(t)
+print(hashlib.sha256(t.encode()).hexdigest()[:16])
+'''
+
+_JC27 = dict(FK33_MODEL="QWEN38_27B", FK33_C_KV_BLOCK="16", FK33_C_MAXPOS="16384")
+_JC27_AB = dict(_JC27, FK33_A_LEVERS="1", FK33_B_LEVERS="1", FK33_B_NB_ENG="1")
+# sha256[:16] of the stamped wrapper, taken from the generator BEFORE this change (35a8ed5f /
+# fafbdbf2's gen_fk33_card.py, the same helper): FK33_SWG_LEVERS unset must not move a byte.
+_SWG_OFF_SHA = {"plain": ("d50b01c899d6fbee", {}),
+                "jc27": ("4743685af9f409f9", _JC27),
+                "jc27_ab": ("2f7c7d5ddda2a13f", _JC27_AB)}
+
+
+def _stamped(tmp_path, extra=None, **kv):
+    code = _STAMPED % dict(here=HERE, repo=REPO, tmp=str(tmp_path), extra=extra or [])
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=_clean_env(**kv),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.strip(), open(str(tmp_path / "out.vhd")).read()
+
+
+@pytest.mark.parametrize("name", sorted(_SWG_OFF_SHA))
+def test_swg_levers_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _SWG_OFF_SHA[name]
+    got, text = _stamped(tmp_path, **kv)
+    assert got == want, name
+    assert "SWG_WIDE" not in text and "FK33_SWG_LEVERS" not in text
+
+
+def test_swg_levers_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path):
+    # attribution control: a levers-off render that bound SWG_WIDE alone fails the pin
+    got, text = _stamped(tmp_path, extra=["--generic", "SWG_WIDE=true"], **_JC27_AB)
+    assert got != _SWG_OFF_SHA["jc27_ab"][0]
+    assert re.search(r"^\s+SWG_WIDE\s+=> true,$", text, re.M)
+
+
+def test_swg_levers_on_binds_wide_and_8_lanes_and_stamps_only_then(tmp_path):
+    (tmp_path / "on").mkdir()
+    got, on = _stamped(tmp_path / "on", **dict(_JC27_AB, FK33_SWG_LEVERS="1"))
+    _, off = _stamped(tmp_path, **_JC27_AB)
+    assert got != _SWG_OFF_SHA["jc27_ab"][0]
+    assert re.search(r"^\s+SWG_WIDE\s+=> true,$", on, re.M)
+    assert re.search(r"^\s+SWG_LANES\s+=> 8,$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_SWG_LEVERS\s*=\s*1$", on, re.M)
+    # the whole difference: two generic lines, the stamp row, and the stamp's command line
+    a, b = off.split("\n"), on.split("\n")
+    added = [l for l in b if l not in a]
+    removed = [l for l in a if l not in b]
+    assert len(added) == 4 and len(removed) == 1, (added, removed)
+    assert sum("SWG_WIDE" in l for l in added) == 1 and sum("SWG_LANES" in l for l in added) == 1
+    assert any("FK33_SWG_LEVERS=1" in l and "gen_fk33_card.py" in l for l in added)
+    assert "gen_fk33_card.py" in removed[0] and "FK33_SWG_LEVERS" not in removed[0]
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(FK33_SWG_LEVERS="1"), "FK33_SWG_LEVERS=1 needs FK33_B_LEVERS=1"),
+    (dict(_JC27, FK33_SWG_LEVERS="1"), "FK33_SWG_LEVERS=1 needs FK33_B_LEVERS=1"),
+    (dict(FK33_B_LEVERS="1", FK33_SWG_LEVERS="2"), "FK33_SWG_LEVERS must be unset or 1"),
+], ids=["alone_9b", "alone_27b", "value_2"])
+def test_swg_levers_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_swg_levers_attribution_control_renders(tmp_path):
+    # the control: with B's levers it renders (STALE against the committed levers-off file)
+    r = _gen("--check", **dict(_JC27_AB, FK33_SWG_LEVERS="1"))
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

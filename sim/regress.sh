@@ -1487,7 +1487,7 @@ SLOW_TBS="sim:tb_gdn_block sim:tb_gdn_block_vec sim:tb_gdn_emit_chain
           sim:tb_seq_opdec sim:tb_seq_region_lock sim:tb_llama_top
           sim:tb_llama_top_seq sim:tb_llama_top_real sim:tb_llama_top_normw
           sim:tb_llama_top_bconst sim:tb_llama_top_qkn
-          sim:tb_llama_top_swg sim:tb_swiglu_mem_9b
+          sim:tb_llama_top_swg sim:tb_swiglu_mem_9b sim:tb_swiglu_mem_w8_27b
           sim:mutrms sim:mutbfm
           sim:seamgate_real sim:seamgate_stub sim:seamgate_seq
           sim:seamgate_bconst sim:seamgate_qkn sim:seamgate_swg
@@ -2395,6 +2395,13 @@ tb_timeout() {   # <suite:name> -> seconds for its `ghdl -r`; never below --time
     # B on three clocks across a one-cycle reset, two runs (plan 2026-11-23-b-lanes-nwide
     # Task 15): MEASURED 590 s through this runner beside four other GHDL runs.
     sim:tb_llama_top_bsplit_rst|sim:tb_llama_top_bsplit_seq) [ "$t" -lt 1800 ] && t=1800 ;;
+    # the SwiGLU at the 27B shape, LANES 8 wide (spec 2026-12-01-jc-swiglu-wide-design item 4):
+    # MEASURED 1,279 s quiet and 902 s TIMEOUT under the default 900 s beside other GHDL runs;
+    # its 9B sibling tb_swiglu_mem_w8_9b took 878 s on the same loaded box.
+    sim:tb_swiglu_mem_w8_27b)        [ "$t" -lt 3600 ] && t=3600 ;;
+    # its 9B sibling (N=12288, LANES 8 wide): MEASURED 878 s on 2026-12-01 beside other GHDL
+    # runs, 22 s inside the default 900 s, so a loaded gate would time it out
+    sim:tb_swiglu_mem_w8_9b)         [ "$t" -lt 2400 ] && t=2400 ;;
   esac
   echo "$t"
 }

@@ -198,3 +198,163 @@ def _write(tmp_path, text):
     f = tmp_path / "p.txt"
     f.write_text(text)
     return str(f)
+
+
+# ---- spec 2026-12-01-jc-swiglu-wide-design section 2 item 2: the SwiGLU on the group ports ---
+def _swg(tmp_path, levers, text):
+    f = tmp_path / "s.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", TCL, "swg_checks", str(levers), str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    return out
+
+
+_REAL_OFF = os.path.join(DATA, "vds_jccard_blanes2_swg_off.txt")
+
+
+def _swg_vds(wide=("1",), lanes=("8",), units=(("8", "1"),)):
+    """A synthesis trace in the real one's shape (vds_jccard_blanes2_swg_off.txt): the top's
+    bind lines under fk33_llama_top, one swiglu_mem block per (LANES, WIDE_IO), and a
+    region_mem whose LANES 8 must not be read as swiglu_mem's."""
+    t = "INFO: [Synth 8-638] synthesizing module 'fk33_llama_top' [x.vhd:1]\n"
+    t += "\tParameter SWG_REAL bound to: 1 - type: bool \n"
+    t += "".join("\tParameter SWG_WIDE bound to: %s - type: bool \n" % w for w in wide)
+    t += "".join("\tParameter SWG_LANES bound to: %s - type: integer \n" % n for n in lanes)
+    t += "INFO: [Synth 8-638] synthesizing module 'region_mem' [r.vhd:1]\n"
+    t += "\tParameter LANES bound to: 8 - type: integer \n"
+    for k, (ln, wio) in enumerate(units):
+        name = "swiglu_mem" if k == 0 else "swiglu_mem__parameterized%d" % k
+        t += "INFO: [Synth 8-638] synthesizing module '%s' [s.vhd:370]\n" % name
+        t += "\tParameter N bound to: 17408 - type: integer \n"
+        t += "\tParameter LANES bound to: %s - type: integer \n" % ln
+        t += "\tParameter WIDE_IO bound to: %s - type: bool \n" % wio
+        t += "INFO: [Synth 8-638] synthesizing module 'vec_mem' [v.vhd:29]\n"
+        t += "\tParameter LANES bound to: 1 - type: integer \n"
+        t += "INFO: [Synth 8-256] done synthesizing module 'vec_mem' (0#1) [v.vhd:29]\n"
+        # the unit's own done line, as the real trace has it (jcc_card_0.vds line 164)
+        t += "INFO: [Synth 8-256] done synthesizing module '%s' (0#1) [s.vhd:370]\n" % name
+    return t
+
+
+def test_swg_real_levers_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_OFF).read()
+    c = _swg(tmp_path, 0, text)
+    assert all(v[1] for v in c.values()), c
+    assert c["swiglu_mem"][:2] == ("LANES:1,WIDE_IO:0", True), c
+    c = _swg(tmp_path, 1, text)
+    assert not c["SWG_WIDE"][1] and not c["SWG_LANES"][1] and not c["swiglu_mem"][1], c
+    assert "LANES={1}" in c["swiglu_mem"][2], c
+
+
+def test_swg_levers_on_trace_passes(tmp_path):
+    c = _swg(tmp_path, 1, _swg_vds())
+    assert c["SWG_WIDE"][:2] == ("on", True) and c["SWG_LANES"][:2] == ("8", True), c
+    assert c["swiglu_mem"][:2] == ("LANES:8,WIDE_IO:1", True), c
+    c = _swg(tmp_path, 1, _swg_vds(wide=("1", "true"), lanes=("8", "8"), units=(("8", "1"), ("8", "1"))))
+    assert all(v[1] for v in c.values()), c
+
+
+def test_swg_teeth_one_occurrence_at_one_lane_is_refused(tmp_path):
+    # the brief's teeth: one SWG_LANES bound to 1 among eights
+    c = _swg(tmp_path, 1, _swg_vds(lanes=("8", "1", "8")))
+    assert not c["SWG_LANES"][1] and "{8 1 8}" in c["SWG_LANES"][2], c
+    assert c["SWG_WIDE"][1] and c["swiglu_mem"][1], c
+    # one swiglu_mem elaboration at one lane among eights
+    c = _swg(tmp_path, 1, _swg_vds(units=(("8", "1"), ("1", "1"))))
+    assert not c["swiglu_mem"][1] and "LANES={1}" in c["swiglu_mem"][2], c
+    # one at the narrow face
+    c = _swg(tmp_path, 1, _swg_vds(units=(("8", "0"),)))
+    assert not c["swiglu_mem"][1] and "WIDE_IO={0}" in c["swiglu_mem"][2], c
+    # one SWG_WIDE bound to 0 among ones
+    c = _swg(tmp_path, 1, _swg_vds(wide=("1", "0")))
+    assert c["SWG_WIDE"][:2] == ("mixed", False), c
+
+
+def test_swg_levers_missing_lines_are_refused_on(tmp_path):
+    c = _swg(tmp_path, 1, _swg_vds(wide=(), lanes=()))
+    assert c["SWG_WIDE"][:2] == ("missing", False) and not c["SWG_LANES"][1], c
+    c = _swg(tmp_path, 1, _swg_vds(units=()))
+    assert c["swiglu_mem"][:2] == ("none", False), c
+    # the region_mem / vec_mem LANES lines are not read as swiglu_mem's (attribution control:
+    # with no swiglu_mem block those 8s and 1s must not satisfy or fail the unit check)
+    assert "no swiglu_mem elaboration" in c["swiglu_mem"][2], c
+
+
+def test_swg_levers_off_refuses_an_on_trace(tmp_path):
+    c = _swg(tmp_path, 0, _swg_vds())
+    assert not c["SWG_WIDE"][1] and not c["SWG_LANES"][1] and not c["swiglu_mem"][1], c
+    c = _swg(tmp_path, 0, _swg_vds(wide=("0",), lanes=("1",), units=(("1", "0"),)))
+    assert all(v[1] for v in c.values()), c
+
+
+# ---- review 2026-12-01 (docs/superpowers/swgw-review.md): the `done synthesizing module` line ---
+# The first version of jccard_module_params matched `synthesizing module '...'` unanchored, so
+# Vivado's `done synthesizing module 'swiglu_mem'` opened a phantom elaboration with no bind
+# lines and every real log was refused, lever on or off.  The fixture then lacked the done line
+# (real line 164), so no test saw it.  It has it now; these pin the anchored form.
+_ANCHORED = "if {[regexp {\\] synthesizing module '([^']+)'} $line -> m]} {"
+_UNANCHORED = "if {[regexp {synthesizing module '([^']+)'} $line -> m]} {"
+
+
+def _swg_with(tmp_path, tcl_text, levers, fixture_text):
+    t = tmp_path / "lv.tcl"
+    t.write_text(tcl_text)
+    f = tmp_path / "s.txt"
+    f.write_text(fixture_text)
+    r = subprocess.run(["tclsh", str(t), "swg_checks", str(levers), str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    return out
+
+
+def test_swg_real_off_fixture_carries_the_units_done_line():
+    text = open(_REAL_OFF).read()
+    assert "INFO: [Synth 8-256] done synthesizing module 'swiglu_mem' (0#1)" in text
+
+
+def test_swg_teeth_the_unanchored_regex_refuses_the_real_off_trace(tmp_path):
+    src = open(TCL).read()
+    assert src.count(_ANCHORED) == 1, "anchor moved: the mutant would test nothing"
+    real = open(_REAL_OFF).read()
+    mutant = src.replace(_ANCHORED, _UNANCHORED)
+    c = _swg_with(tmp_path, mutant, 0, real)
+    assert not c["swiglu_mem"][1] and "2 elaboration(s)" in c["swiglu_mem"][2], c
+    # the control: the shipped (anchored) proc passes the same real trace
+    c = _swg_with(tmp_path, src, 0, real)
+    assert all(v[1] for v in c.values()), c
+    assert "1 elaboration(s)" in c["swiglu_mem"][2], c
+
+
+def _real_on(text):
+    """The real off trace with the lever's bind lines: SWG_WIDE / SWG_LANES under
+    fk33_llama_top (after SWG_REAL, where the wrapper's generics put them) and the unit at
+    LANES 8 / WIDE_IO 1; every other line, the done lines included, verbatim."""
+    real_swg = "\tParameter SWG_REAL bound to: 1 - type: bool \n"
+    assert text.count(real_swg) == 1
+    text = text.replace(real_swg, real_swg + "\tParameter SWG_WIDE bound to: 1 - type: bool \n"
+                        "\tParameter SWG_LANES bound to: 8 - type: integer \n")
+    unit = ("\tParameter LANES bound to: 1 - type: integer \n"
+            "\tParameter WIDE_IO bound to: 0 - type: bool \n")
+    assert text.count(unit) == 1
+    return text.replace(unit, "\tParameter LANES bound to: 8 - type: integer \n"
+                              "\tParameter WIDE_IO bound to: 1 - type: bool \n")
+
+
+def test_swg_real_shaped_on_trace_with_done_lines_passes_on_and_is_refused_off(tmp_path):
+    on = _real_on(open(_REAL_OFF).read())
+    assert "done synthesizing module 'swiglu_mem'" in on
+    c = _swg(tmp_path, 1, on)
+    assert all(v[1] for v in c.values()), c
+    assert c["swiglu_mem"][:2] == ("LANES:8,WIDE_IO:1", True) and "1 elaboration(s)" in c["swiglu_mem"][2], c
+    c = _swg(tmp_path, 0, on)
+    assert not c["SWG_WIDE"][1] and not c["SWG_LANES"][1] and not c["swiglu_mem"][1], c
+    # and the unanchored mutant refuses the on trace too (the review's "every real log")
+    c = _swg_with(tmp_path, open(TCL).read().replace(_ANCHORED, _UNANCHORED), 1, on)
+    assert not c["swiglu_mem"][1], c

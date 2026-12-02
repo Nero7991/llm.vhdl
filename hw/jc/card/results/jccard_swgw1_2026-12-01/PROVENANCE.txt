@@ -1,0 +1,24 @@
+head=531d692a26aaf84aa7bff8815cd7a276c40ee77c
+patch=/home/orencollaco/GitHub/llama.vhdl-swgw/hw/jc/card/levers_off.patch
+patch_sha256=9e6e982e7d7bdbfa92d02b2142b993cec9d5690a3ca06398d9f8418df89d0aa1
+part=xcvu35p-fsvh2104-2L-e
+clk_core_mhz=125
+nonce=jccard_1796167745_1225496
+jc_link_refclk=gtg
+jc_link_rate=10.3125
+jc_a_tiled=1
+jc_a_clk_split=1
+jc_a_levers=1
+jc_b_levers=1
+jc_b_nb_eng=1
+jc_swg_levers=1
+impl=explore
+impl_directives=opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore
+overconstrain_ns=2.15
+b_place=slr0
+aclk_a_mhz=400
+bclk_mhz=200
+jc_card_bd.tcl_sha256=08f24efb165b7aeacee8a549b9fa4eab78827bc757cd8caf228c7c0c2bcbee60
+jc_card.xdc_sha256=56ab7c3b867d0c2e5d896652492ed1c71f126db289faa836bd1c31f4d11e59bf
+jc_card_top.vhd_sha256=76c6138c91f5249763d4509c535df04ee0f49ecf5774ea35088899f672a0e2f2
+fk33_card.vhd_sha256=37b82092521408037c98057194c5ba041dec750f1178243de11c83e1defe8db1

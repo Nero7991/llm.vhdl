@@ -614,6 +614,30 @@ if B_LEVERS_ENV == "1":
 else:
     ARGS += ["--omit", "b_aclk", "--omit", "b_bclk"]
 
+# THE SwiGLU LEVER (spec docs/superpowers/specs/2026-12-01-jc-swiglu-wide-design.md, section
+# 2 item 1): FK33_SWG_LEVERS=1 binds SWG_WIDE => true and SWG_LANES => 8 on the card top, so
+# OP_VEC_SWG's load and write-back move onto the region file's group ports and swiglu_mem runs
+# eight lanes.  Values are bit-identical (sim/tb_llama_top_swgw_wdrain.vhd, the spike's
+# landmarks); only the cycles move (step 87,077 -> 8,740 DERIVED at N = 17,408).  Only the
+# Jungle Cat card sets it (gen_jc_card.py JC_SWG_LEVERS=1, which needs JC_B_LEVERS=1), so it
+# needs FK33_B_LEVERS=1 here too; gen_pcieep.py refuses it on the plain FK33 path.
+#
+# STAMPED ONLY WHEN SET, unlike every input above.  An unset row would add a GENSTAMP line
+# to every card generated with the lever off, and the spec requires those to stay byte-
+# identical (hw/fk33/test_gen_fk33_card.py pins them).  An absent row reads as unset
+# (genstamp.value(..., default=None)), which is what gen_pcieep.py's refusal and
+# gen_jc_card.card_is_jc() take it to mean.
+SWG_LEVERS_ENV = os.environ.get("FK33_SWG_LEVERS") or None
+if SWG_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_SWG_LEVERS must be unset or 1, got %r" % SWG_LEVERS_ENV)
+if SWG_LEVERS_ENV == "1" and B_LEVERS_ENV != "1":
+    sys.exit("FK33_SWG_LEVERS=1 needs FK33_B_LEVERS=1: the SwiGLU lever is built on the "
+             "Jungle Cat levers card only (JC_SWG_LEVERS=1 needs JC_B_LEVERS=1)")
+if SWG_LEVERS_ENV == "1":
+    _i = ARGS.index("SWG_REAL=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "SWG_WIDE=true",
+                           "--generic", "SWG_LANES=8"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -632,6 +656,8 @@ STAMP_INPUTS = ([("env", "FK33_MODEL", MODEL_ENV)]
                 + [("env", "FK33_A_LEVERS", A_LEVERS_ENV),
                    ("env", "FK33_B_LEVERS", B_LEVERS_ENV),
                    ("env", "FK33_B_NB_ENG", B_NB_ENG_ENV)])
+if SWG_LEVERS_ENV == "1":                     # stamped only when set: see the lever above
+    STAMP_INPUTS.append(("env", "FK33_SWG_LEVERS", SWG_LEVERS_ENV))
 
 
 def stamp_cmd(inputs):

@@ -1090,3 +1090,59 @@ def test_24cf_resume_refuses_build_options_and_generator_env(tmp_path):
     (root / "src" / "hw" / "jc" / "card" / "jc_card_bd.tcl").write_text("#     env  JC_B_LEVERS     = (unset)\n")
     r = _dry_env(str(root), {}, flags=("--resume-routed",))
     assert r.returncode != 0 and "is not PROVENANCE.txt's" in r.stdout, r.stdout
+
+
+# ---- spec 2026-12-01-jc-swiglu-wide-design section 2 item 1: JC_SWG_LEVERS ---------------
+_SWG_BLV = {"JC_A_TILED": "1", "JC_A_CLK_SPLIT": "1", "JC_B_LEVERS": "1"}
+
+
+def _dry_swg(root, env):
+    e = dict(env)
+    e.setdefault("JC_SWG_LEVERS", "")
+    return _dry_env(root, e)
+
+
+def test_swg_levers_reach_gen_fk33_card_with_their_plan_line(tmp_path):
+    r = _dry_swg(str(tmp_path / "a"), dict(_SWG_BLV, JC_SWG_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_SWG_LEVERS JC_SWG_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_SWG_PLAN generics=SWG_WIDE:1,SWG_LANES:8 check=every_occurrence\(refuse\) "
+                     r"swiglu_mem=LANES:8,WIDE_IO:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_MODEL=QWEN38_27B FK33_B_LEVERS=1 FK33_B_NB_ENG=1 FK33_SWG_LEVERS=1 "
+                     r"python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    # the control: B's levers alone pass nothing for the SwiGLU and print no plan
+    r = _dry_swg(str(tmp_path / "b"), _SWG_BLV)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_SWG_LEVERS JC_SWG_LEVERS=\(unset\)$", r.stdout, re.M), r.stdout
+    assert "FK33_SWG_LEVERS=1" not in r.stdout and "JCCARD_SWG_PLAN" not in r.stdout, r.stdout
+    assert re.search(r"FK33_B_NB_ENG=1 python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+
+
+def test_swg_levers_refusals(tmp_path):
+    for i, (env, msg) in enumerate((
+            (dict(JC_A_TILED="1", JC_A_CLK_SPLIT="1", JC_SWG_LEVERS="1"),
+             "JC_SWG_LEVERS=1 needs JC_B_LEVERS=1"),
+            ({"JC_SWG_LEVERS": "1"}, "JC_SWG_LEVERS=1 needs JC_B_LEVERS=1"),
+            (dict(_SWG_BLV, JC_SWG_LEVERS="2"), "JC_SWG_LEVERS=2 is 0 or 1"))):
+        r = _dry_swg(str(tmp_path / ("r%d" % i)), env)
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout, re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+
+
+def test_swg_levers_unset_in_both_generator_commands_and_recorded(tmp_path):
+    r = _dry_swg(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_SWG_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    assert re.search(r"-u FK33_SWG_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout), r.stdout
+    t = _run_card_text()
+    assert 'echo "jc_swg_levers=${JC_SWG_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_SWG_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t), "resume must refuse it"
+
+
+def test_swg_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    assert re.search(r"regexp -line \{\^#\\s\+env\\s\+JC_SWG_LEVERS", t)
+    i = t.index("jccard_swg_lever_checks $_slv $logtxt")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv')

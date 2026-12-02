@@ -1317,3 +1317,78 @@ def test_20d_run_card_records_the_clocks():
     assert "print(G.aclk_a_mhz(), G.bclk_mhz())" in t
     assert 'echo "JCCARD_CLOCKS aclk_a_mhz=$ACLK_A_MHZ_EFF bclk_mhz=$BCLK_MHZ_EFF"' in t
     assert 'echo "aclk_a_mhz=${ACLK_A_MHZ_EFF:-(unsplit)}"' in t and 'echo "bclk_mhz=${BCLK_MHZ_EFF:-(unsplit)}"' in t
+
+
+# ---- spec 2026-12-01-jc-swiglu-wide-design section 2 item 1: JC_SWG_LEVERS --------------
+# sha256[:16] of every output for the two B-levers configurations, taken from the generator
+# BEFORE this change (fafbdbf2); with _OFF_SHA (Task 20d's four) they pin every levers-off card.
+_SWG_OFF_SHA = {
+    ("blev", "tcl"): "ce5ce359985e0111", ("blev", "xdc"): "3f9f31e0c59c0836", ("blev", "top"): "3db719cf5740ac5e",
+    ("ablev", "tcl"): "dbabd7df9d6c5cb4", ("ablev", "xdc"): "c2f2adedd0ac932f", ("ablev", "top"): "38e9a01e90d6edb7",
+}
+_SWG_OFF_ENVS = {"blev": _BLEVERS, "ablev": _BLEV1}
+_SWGON = dict(_BLEV1, JC_SWG_LEVERS="1")
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_swg_levers_off_cards_are_byte_identical_to_before(value):
+    for name, env in list(_OFF_ENVS.items()) + list(_SWG_OFF_ENVS.items()):
+        e = dict(env) if value is None else dict(env, JC_SWG_LEVERS=value)
+        for kind, t in _outputs(e).items():
+            want = _OFF_SHA.get((name, kind)) or _SWG_OFF_SHA[(name, kind)]
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_swg_levers_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    # attribution control: the convention the lever departs from (an "(unset)" row for every
+    # input) would move each levers-off output by one line, and the identity check sees it
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs", lambda env=None: real(env) + [("env", "JC_SWG_LEVERS", None)])
+    for kind, t in _outputs(_BLEV1).items():
+        assert _sha16(t) != _SWG_OFF_SHA[("ablev", kind)], kind
+        assert re.search(r"^(#|--)\s+env\s+JC_SWG_LEVERS\s*=\s*\(unset\)$", t, re.M), kind
+
+
+def test_swg_levers_on_differs_only_in_the_stamp():
+    on, off = _outputs(_SWGON), _outputs(_BLEV1)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert len(added) == 2 and len(removed) == 1, (kind, added, removed)
+        assert re.search(r"env\s+JC_SWG_LEVERS\s*=\s*1$", added[1]) or \
+            re.search(r"env\s+JC_SWG_LEVERS\s*=\s*1$", added[0]), (kind, added)
+        assert any("JC_SWG_LEVERS=1" in l and "gen_jc_card.py" in l for l in added), kind
+
+
+def test_swg_levers_reach_jc_card_env_and_need_b_levers():
+    assert G.swg_levers({}) is False and G.swg_levers(_BLEV1) is False
+    assert G.swg_levers(_SWGON) is True
+    assert "FK33_SWG_LEVERS" not in G.jc_card_env(_BLEV1)
+    assert "FK33_SWG_LEVERS" not in G.jc_card_env({})
+    on = G.jc_card_env(_SWGON)
+    assert on["FK33_SWG_LEVERS"] == "1" and on["FK33_B_LEVERS"] == "1"
+    assert {k: v for k, v in on.items() if k != "FK33_SWG_LEVERS"} == G.jc_card_env(_BLEV1)
+    assert ("env", "JC_SWG_LEVERS", "1") in G.stamp_inputs(_SWGON)
+    assert all(n != "JC_SWG_LEVERS" for _, n, _ in G.stamp_inputs(_BLEV1))
+    for bad, msg in ((dict(_SPLIT, JC_SWG_LEVERS="1"), "JC_SWG_LEVERS=1 needs JC_B_LEVERS=1"),
+                     ({"JC_SWG_LEVERS": "1"}, "JC_SWG_LEVERS=1 needs JC_B_LEVERS=1"),
+                     (dict(_BLEV1, JC_SWG_LEVERS="2"), "JC_SWG_LEVERS='2'; it is 0 or 1")):
+        with pytest.raises(SystemExit) as e:
+            G.swg_levers(bad)
+        assert msg in str(e.value), (bad, e.value)
+    with pytest.raises(SystemExit):
+        G.stamp_inputs(dict(_SPLIT, JC_SWG_LEVERS="1"))
+
+
+def test_swg_levers_card_is_jc_compares_with_the_stamp_row_present_only_when_on(tmp_path):
+    # card_is_jc() against a wrapper stamped by gen_fk33_card.py: FK33_SWG_LEVERS appears
+    # only when on, so the levers-off comparison is the one it always was
+    import genstamp
+    rows_on = [("env", k, v) for k, v in sorted(G.jc_card_env(_SWGON).items())]
+    rows_off = [("env", k, v) for k, v in sorted(G.jc_card_env(_BLEV1).items())]
+    for rows, env, want in ((rows_on, _SWGON, True), (rows_off, _BLEV1, True),
+                            (rows_off, _SWGON, False), (rows_on, _BLEV1, False)):
+        f = tmp_path / "c.vhd"
+        f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
+        assert G.card_is_jc(str(f), env)[0] is want, (env, want)

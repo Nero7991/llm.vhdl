@@ -37,6 +37,16 @@
 #
 # Usage:  bash sim/mutate_swg_wide.sh
 # Env:    SCRATCH=<dir>   ONLY="<tag> <tag> ..."   (EXACT tags, space separated)
+#         DRAIN=1   every arm also binds A_DRAIN_WIDE=true: the Jungle Cat levers card's
+#                   combination (sim/tb_llama_top_swgw_wdrain.vhd), where unit A's drain is
+#                   the group WRITE port's third client.  M15's rows always bind it.
+#
+# THE VERDICT TABLE (2026-12-01, spec 2026-12-01-jc-swiglu-wide-design section 2 item 3).
+# Every row's verdict is compared with EXPECT below, the table MEASURED by the SWGW spike
+# (hw/fk33/results/swgw_spike_2026-12-01/notes.txt) and by the September run before it.  The
+# run ends `MUTANTS_OK <n>` when every row that ran got its expected verdict, else
+# `MUTANTS_FAIL <n bad>` (sim/mutate_rows.py's convention).  A row in EXPECT that ONLY
+# excluded is not counted; one that should have run and printed nothing is NOTRUN and bad.
 #
 # NO HARDWARE.  GHDL only.  Nothing here opens a device, a cable or Vivado.
 set -uo pipefail
@@ -64,7 +74,11 @@ trap 'rm -f "${MUTSW_SELF:-}"' EXIT
 cd "$MUTSW_REPO"
 SCRATCH="${SCRATCH:-$(mktemp -d)}"
 ONLY="${ONLY:-}"
+DRAIN="${DRAIN:-0}"
+case "$DRAIN" in 0|1) ;; *) echo "DRAIN=$DRAIN is 0 or 1"; exit 2 ;; esac
 mkdir -p "$SCRATCH"
+VERD="$SCRATCH/verdicts.txt"
+: > "$VERD"
 
 FILES=$(sed -n '/^FILES="/,/"$/p' sim/mutate_llama_top_kv.sh | sed 's/FILES="//; s/"$//')
 [ -n "$FILES" ] || { echo "could not read FILES from sim/mutate_llama_top_kv.sh"; exit 2; }
@@ -83,11 +97,15 @@ G_SWG="-gBLOCKS=4 -gATTN_INT=4 -gNRUNS=1 -gNTOK=3 -gC_REAL=true -gATTN_HD=16
        -gW_IMAGE=llama_top_w_b4_pool.hex"
 WIDE="-gSWG_LANES=8 -gSWG_WIDE=true"
 NARROW="-gSWG_LANES=8 -gSWG_WIDE=false"
+# A_DRAIN_WIDE: M15's arm (its A face must exist), and every arm under DRAIN=1.  `_N` keeps
+# it, so the control stays on ONE axis (SWG_WIDE).
+ADW="-gA_DRAIN_WIDE=true"
 # SWG_LANES 4 with LANES 8: the SUB-GROUP geometry, where `lane0` is not
 # identically zero and `w_be` genuinely masks half the group.  Several
 # mutants are UNREACHABLE at SWG_LANES = 8 and reachable here, and saying so
 # is the point of running it.
 QUART="-gSWG_LANES=4 -gSWG_WIDE=true"
+if [ "$DRAIN" = 1 ]; then WIDE="$WIDE $ADW"; NARROW="$NARROW $ADW"; QUART="$QUART $ADW"; fi
 # MEASURED 2026-09-19 by TRACK SWGREAL on the NARROW tree, and reproduced by
 # the wide arm on 2026-09-20.  Duplicated from the wrappers deliberately: a
 # row that read them out of the wrapper would move with the wrapper.
@@ -167,11 +185,12 @@ row() {
       --workdir=.. tb_llama_top "$@" --max-stack-alloc=0 \
       --stop-time="$STOP" > run.log 2>&1 )
   if grep -aq "tb_llama_top RESULT: PASS" "$dir/run/run.log"; then
-    echo "$tag  SURVIVED   -- $desc"
+    echo "$tag  SURVIVED   -- $desc"; echo "$tag SURVIVED" >> "$VERD"
   elif ! grep -aq "tb_llama_top RESULT" "$dir/run/run.log"; then
     echo "$tag  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- $desc"
+    echo "$tag KILLED(ABORT)" >> "$VERD"
   else
-    echo "$tag  KILLED     -- $desc"
+    echo "$tag  KILLED     -- $desc"; echo "$tag KILLED" >> "$VERD"
   fi
   grep -a "P14 landmarks measured" "$dir/run/run.log" \
     | head -1 | sed 's/^/        /' | cut -c1-200
@@ -205,12 +224,24 @@ S_TAG_OLD="      w_we   <= sw_we;
       wg_reg <= v_reg_d;"
 S_TAG_NEW="      w_we   <= sw_we;
       wg_reg <= aw_reg;"
-S_WSEL_OLD="    elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then"
-S_WSEL_NEW="    elsif SWG_WIDE and act_unit = U_V then"
-S_RSEL_OLD="    if SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
+# The two selector anchors carry the arm's first assignment: since A_X_WIDE (plan
+# 2026-11-17 F3) made unit A the READ mux's first client, the selector line alone occurs in
+# BOTH muxes (it matched 2 and the read one, still spelled `if`, matched 0).
+S_WSEL_OLD="    elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
+      w_we   <= sw_we;"
+S_WSEL_NEW="    elsif SWG_WIDE and act_unit = U_V then
+      w_we   <= sw_we;"
+S_RSEL_OLD="    elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
       r_en   <= swr_en;"
-S_RSEL_NEW="    if SWG_WIDE and act_unit = U_V then
+S_RSEL_NEW="    elsif SWG_WIDE and act_unit = U_V then
       r_en   <= swr_en;"
+# M15 (2026-12-01): the A drain's arm of the WRITE mux also claims the port during V_SWG, so
+# the SwiGLU write-back goes to A's idle face.  Reachable only with A_DRAIN_WIDE and SWG_WIDE
+# both on: the Jungle Cat levers card.
+S_AS_OLD="    if A_DRAIN_WIDE and act_unit = U_A then
+      w_we   <= aw_we;"
+S_AS_NEW="    if A_DRAIN_WIDE and (act_unit = U_A or (act_unit = U_V and act_vop = V_SWG)) then
+      w_we   <= aw_we;"
 S_LAST_OLD="                    if kw = ng-1 then kw := 0; st := S_DONE;"
 S_LAST_NEW="                    if kw = ng-2 then kw := 0; st := S_DONE;"
 S_ORA_OLD="                    o_ra <= std_logic_vector(to_unsigned(k*SWG_GRP, LOG2N));"
@@ -224,12 +255,12 @@ S_NG_NEW="                  ng   := n / LANES;"
 # replaced instead, so the process never runs at all.
 S_GREQ_OLD="  greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel : boolean;
+    variable a_sel, s_sel, ar_sel : boolean;
   begin
     if rising_edge(clk) then"
 S_GREQ_NEW="  greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel : boolean;
+    variable a_sel, s_sel, ar_sel : boolean;
   begin
     if false then"
 
@@ -343,4 +374,60 @@ trio M13_ng "ng computed from LANES rather than SWG_GRP" \
 quart M13_ng "ng from LANES rather than SWG_GRP" "$S_NG_OLD" "$S_NG_NEW" 1
 
 echo
+echo "--- the A drain's arm takes the SwiGLU's write-back (A_DRAIN_WIDE and SWG_WIDE) ---"
+D=$(mutate_n M15_aw_swg "$S_AS_OLD" "$S_AS_NEW" 1)
+if [ -n "$D" ]; then
+  row M15_aw_swg    "wgmux's A arm also selected during V_SWG: the write-back beats go to A's idle face" "$D" $G_SWG $WIDE $ADW $LAND
+  row M15_aw_swg_N  "  control: same mutation, SWG_WIDE FALSE (A_DRAIN_WIDE still true)" "$D" $G_SWG $NARROW $ADW $LAND
+  row M15_aw_swg_X  "  control: same mutation, wide, landmarks UNSET" "$D" $G_SWG $WIDE $ADW
+else echo "M15_aw_swg  ANCHOR FAILED"; fi
+D=$(mutate_n M15g_aw_swg "$S_AS_OLD" "$S_AS_NEW" 1 "$S_GREQ_OLD" "$S_GREQ_NEW" 1)
+if [ -n "$D" ]; then
+  row M15_aw_swg_G  "  control: same mutation, wide, landmarks UNSET, greq DISABLED WHOLE" "$D" $G_SWG $WIDE $ADW
+  row M15_aw_swg_GL "  control: same mutation, wide, landmarks PINNED, greq DISABLED WHOLE: the value gate alone" "$D" $G_SWG $WIDE $ADW $LAND
+else echo "M15_aw_swg_G  ANCHOR FAILED"; fi
+
+# ---- the verdict table ------------------------------------------------------------------
+# MEASURED 2026-12-01 (spike, A_DRAIN_WIDE on; M1-M13 equal to the September table with it
+# off).  SURVIVED rows are expected: no-ops at SWG_GRP = LANES (M2-M4, M13), unreachable
+# lanes (M1), and every _N control (the lever off cannot see a fault in the lever).  M15_G
+# SURVIVED and M15_GL KILLED: with greq off only the pinned landmarks see M15.
+declare -A EXPECT=(
+  [S0w]=SURVIVED [S0n]=SURVIVED [S0q]=SURVIVED
+  [M1_be_tail]=SURVIVED [M1_be_tail_N]=SURVIVED [M1_be_tail_X]=SURVIVED [M1_be_tail_Q]=SURVIVED
+  [M2_be_all]=SURVIVED [M2_be_all_N]=SURVIVED [M2_be_all_X]=SURVIVED [M2_be_all_Q]="KILLED(ABORT)"
+  [M3_rd_stride]=SURVIVED [M3_rd_stride_N]=SURVIVED [M3_rd_stride_X]=SURVIVED [M3_rd_stride_Q]=KILLED
+  [M4_wr_stride]=SURVIVED [M4_wr_stride_N]=SURVIVED [M4_wr_stride_X]=SURVIVED [M4_wr_stride_Q]=KILLED
+  [M5_gw_addr]=KILLED [M5_gw_addr_N]=SURVIVED [M5_gw_addr_X]=SURVIVED
+  [M6_lane_skew]="KILLED(ABORT)" [M6_lane_skew_N]=SURVIVED [M6_lane_skew_X]="KILLED(ABORT)"
+  [M7_swap_gu]=KILLED [M7_swap_gu_N]=SURVIVED [M7_swap_gu_X]=SURVIVED
+  [M8_region_tag]="KILLED(ABORT)" [M8_region_tag_N]=SURVIVED [M8_region_tag_X]="KILLED(ABORT)"
+  [M9_wmux_sel]="KILLED(ABORT)" [M9_wmux_sel_N]=SURVIVED [M9_wmux_sel_X]="KILLED(ABORT)" [M9_wmux_sel_G]="KILLED(ABORT)"
+  [M10_rmux_sel]="KILLED(ABORT)" [M10_rmux_sel_N]=SURVIVED [M10_rmux_sel_X]="KILLED(ABORT)" [M10_rmux_sel_G]="KILLED(ABORT)"
+  [M11_last_beat]=KILLED [M11_last_beat_N]=SURVIVED [M11_last_beat_X]=SURVIVED
+  [M12_ora_stride]=KILLED [M12_ora_stride_N]=SURVIVED [M12_ora_stride_X]=SURVIVED
+  [M13_ng]=SURVIVED [M13_ng_N]=SURVIVED [M13_ng_X]=SURVIVED [M13_ng_Q]=KILLED
+  [M15_aw_swg]="KILLED(ABORT)" [M15_aw_swg_N]=SURVIVED [M15_aw_swg_X]="KILLED(ABORT)"
+  [M15_aw_swg_G]=SURVIVED [M15_aw_swg_GL]=KILLED
+)
+echo
+echo "--- verdict table ---"
+nok=0; nbad=0
+for t in $(printf '%s\n' "${!EXPECT[@]}" | sort -V); do
+  if [ -n "$ONLY" ]; then
+    case " $ONLY " in *" $t "*) ;; *) continue ;; esac
+  fi
+  got=$(awk -v t="$t" '$1 == t {print $2}' "$VERD" | tail -1)
+  [ -n "$got" ] || got=NOTRUN
+  if [ "$got" = "${EXPECT[$t]}" ]; then
+    echo "MUTROW $t ${EXPECT[$t]} $got ok"; nok=$((nok + 1))
+  else
+    echo "MUTROW $t ${EXPECT[$t]} $got BAD"; nbad=$((nbad + 1))
+  fi
+done
+# a row that ran but is not in EXPECT is a table out of date, not a pass
+for t in $(awk '{print $1}' "$VERD"); do
+  [ -n "${EXPECT[$t]+x}" ] || { echo "MUTROW $t (none) $(awk -v t="$t" '$1 == t {print $2}' "$VERD" | tail -1) BAD"; nbad=$((nbad + 1)); }
+done
+if [ "$nbad" = 0 ] && [ "$nok" -gt 0 ]; then echo "MUTANTS_OK $nok"; else echo "MUTANTS_FAIL $nbad"; fi
 echo "done.  scratch: $SCRATCH"

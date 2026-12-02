@@ -128,6 +128,90 @@ proc jccard_b_lever_checks {levers nb_want text} {
   return $out
 }
 
+# ---- spec 2026-12-01-jc-swiglu-wide-design section 2 item 2: the SwiGLU on the group ports ----
+# jccard_module_params <re> <text>: one dict per elaboration of a module whose name matches
+# the anchored regexp <re> (`swiglu_mem` or `swiglu_mem__parameterized3`), holding the
+# `Parameter <N> bound to: <v>` lines that follow its `synthesizing module '<name>'` line up
+# to the next non-Parameter line.  Vivado prints a module's bind lines right under that
+# line (MEASURED, jccard_blanes2 jcc_card_0.vds: swiglu_mem N/Q/LANES/WIDE_IO at 150-154),
+# so the generic LANES -- which a dozen other modules also bind -- is read as swiglu_mem's.
+proc jccard_module_params {re text} {
+  set out {}
+  set cur -1
+  foreach line [split $text "\n"] {
+    if {[regexp {\] synthesizing module '([^']+)'} $line -> m]} {
+      if {[regexp "^(?:$re)\$" $m]} {
+        lappend out [dict create]
+        set cur [expr {[llength $out] - 1}]
+      } else {
+        set cur -1
+      }
+      continue
+    }
+    if {[regexp {^\s*Parameter (\S+) bound to: (\S+)} $line -> n v]} {
+      if {$cur >= 0} {
+        set d [lindex $out $cur]
+        dict lappend d $n $v
+        lset out $cur $d
+      }
+      continue
+    }
+    set cur -1
+  }
+  return $out
+}
+
+# jccard_swg_lever_checks <levers> <text>: {{name value ok detail} ...}.  Under
+# JC_SWG_LEVERS=1: every `Parameter SWG_WIDE bound to` is 1 and every `SWG_LANES bound to`
+# is 8 (fk33_llama_top's own bind lines, which the card wrapper's explicit generics produce),
+# AND every swiglu_mem elaboration binds LANES 8 and WIDE_IO 1 -- the instance itself, so a
+# top that took the generics but a unit that did not is refused too.  A missing line is
+# refused (an absence proves nothing).  With the lever off: SWG_WIDE / SWG_LANES absent
+# (the wrapper does not name them; MEASURED on jccard_blanes2) or 0 / 1, and every
+# swiglu_mem LANES 1, WIDE_IO 0, at least one elaboration.
+proc jccard_swg_lever_checks {levers text} {
+  set out {}
+  set want [expr {$levers ? {SWG_WIDE 1 SWG_LANES 8} : {SWG_WIDE 0 SWG_LANES 1}}]
+  foreach {g w} $want {
+    set toks [jccard_lever_tokens $g $text]
+    if {!$levers && [llength $toks] == 0} {
+      lappend out [list $g $w 1 "no bind line (lever off: allowed)"]
+      continue
+    }
+    if {$g eq "SWG_WIDE"} {
+      lassign [jccard_lever_status $g $text] st det
+      set ok [expr {$st eq ($levers ? "on" : "off")}]
+      lappend out [list $g $st $ok $det]
+    } else {
+      lassign [jccard_param_check $g $w $text] st det
+      lappend out [list $g $w [expr {$st eq "ok"}] $det]
+    }
+  }
+  set mods [jccard_module_params {swiglu_mem(?:__parameterized[0-9]+)?} $text]
+  set uw [expr {$levers ? {LANES 8 WIDE_IO 1} : {LANES 1 WIDE_IO 0}}]
+  if {[llength $mods] == 0} {
+    lappend out [list swiglu_mem none 0 "no swiglu_mem elaboration in the trace"]
+  } else {
+    set bad {}
+    foreach d $mods {
+      foreach {g w} $uw {
+        set v [expr {[dict exists $d $g] ? [dict get $d $g] : "(missing)"}]
+        if {$v ne [list $w]} { lappend bad "$g={$v}" }
+      }
+    }
+    # no lmap / string cat: Vivado 2023.2 embeds Tcl 8.5 (sim/ooc_lutdiet_ports.tcl, MEASURED)
+    set lbl {}
+    foreach {g w} $uw { lappend lbl "$g:$w" }
+    set lbl [join $lbl ,]
+    if {[llength $bad]} {
+      lappend out [list swiglu_mem $lbl 0 "[llength $mods] elaboration(s), expected $lbl in every one, got [join $bad { }]"]
+    } else {
+      lappend out [list swiglu_mem $lbl 1 "[llength $mods] elaboration(s), all $lbl"]
+    }
+  }
+  return $out
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -139,6 +223,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     if {[catch {jccard_b_nb_eng_want $lv $stamp} nw]} { puts "ERROR $nw"; exit 0 }
     set fh [open $f]; set text [read $fh]; close $fh
     foreach c [jccard_b_lever_checks $lv $nw $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
+  # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "swg_checks"} {
+    lassign $argv - lv f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_swg_lever_checks $lv $text] { puts "CHECK [join $c { }]" }
     exit 0
   }
   if {[llength $argv] == 3} {

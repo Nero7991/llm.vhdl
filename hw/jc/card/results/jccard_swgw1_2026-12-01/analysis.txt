@@ -1,0 +1,44 @@
+BRK_JITTER die A n 1 spread 3 (2 runs) n 100 spread 230 (2 runs) n 504 spread 108 (3 runs)
+BRK_IDENTITY die A tail median -2 spread 1493 (min -753 max 740) worst at n 385 dev -751; bound 460 -> FAIL
+BRK_CLOSURE die A start 34 + steps 7964621 + tail -2 = 7964653 vs control run CYCLES 7962533: diff +2120 (0.0266%) -> OK
+BRK_DUR_XCHECK die A single-run minus two-run duration: max |diff| 751
+BRKTAB die A class             n       cycles    share       mean        min        max
+BRKTAB die A A               306      3164079   39.74%      10340        472      22055
+BRKTAB die A A.win           306      2655145   33.35%       8676        177      18744
+BRKTAB die A A.ctl           306       508934    6.39%       1663        295       3506
+BRKTAB die A B_JOB            25      2645948   33.23%     105837     105804     105887
+BRKTAB die A C_JOB             8       842592   10.58%     105324     105324     105324
+BRKTAB die A VEC_NORM         66       936429   11.76%      14188      14187      14208
+BRKTAB die A VEC_RES          66        86922    1.09%       1317       1317       1317
+BRKTAB die A VEC_SWG          33       288651    3.63%       8747       8747       8747
+BRKTAB die A start             1           34    0.00%
+BRKTAB die A tail              1           -2   -0.00%
+BRKTAB die A closure           1         2120    0.03%
+BRKTAB die A TOTAL                    7962533  100.00%  (control run)
+BRKBLK die A GDN  blocks 25 mean 242378 min 242298 max 242475
+BRKBLK die A attn blocks  8 mean 238144 min 238093 max 238197
+BRK_CSV die A /mnt/storage/fk33_builds/breakdown_swgw_2026-12-02/runs/steps_A.csv
+BRK_JITTER die B n 1 spread 0 (2 runs) n 100 spread 334 (2 runs) n 488 spread 489 (3 runs)
+BRK_IDENTITY die B tail median -1 spread 1925 (min -1036 max 889) worst at n 336 dev -1035; bound 978 -> FAIL
+BRK_CLOSURE die B start 34 + steps 7764219 + tail -1 = 7764252 vs control run CYCLES 7763531: diff +721 (0.0093%) -> OK
+BRK_DUR_XCHECK die B single-run minus two-run duration: max |diff| 1035
+BRKTAB die B class             n       cycles    share       mean        min        max
+BRKTAB die B A               286      2970803   38.27%      10387        436      22056
+BRKTAB die B A.win           286      2493592   32.12%       8718        142      18746
+BRKTAB die B A.ctl           286       477211    6.15%       1668        294       3524
+BRKTAB die B A_lmhead         15       270197    3.48%      18013       7178      19390
+BRKTAB die B A_lmhead.win     15       261736    3.37%      17449       6876      18216
+BRKTAB die B A_lmhead.ctl     15         8461    0.11%        564        302       1176
+BRKTAB die B B_JOB            23      2434062   31.35%     105828     105806     105866
+BRKTAB die B C_JOB             8       842584   10.85%     105323     105323     105323
+BRKTAB die B VEC_NORM         63       893855   11.51%      14188      14186      14217
+BRKTAB die B VEC_RES          62        81592    1.05%       1316       1316       1316
+BRKTAB die B VEC_SWG          31       271126    3.49%       8746       8746       8746
+BRKTAB die B start             1           34    0.00%
+BRKTAB die B tail              1           -1   -0.00%
+BRKTAB die B closure           1          721    0.01%
+BRKTAB die B TOTAL                    7763531  100.00%  (control run)
+BRKBLK die B GDN  blocks 22 mean 242363 min 242288 max 242458
+BRKBLK die B attn blocks  8 mean 238186 min 238115 max 238275
+BRK_CSV die B /mnt/storage/fk33_builds/breakdown_swgw_2026-12-02/runs/steps_B.csv
+BRK_ANALYSIS_FAIL one or more gates failed (see above)
