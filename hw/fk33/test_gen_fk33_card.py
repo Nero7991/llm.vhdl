@@ -229,3 +229,76 @@ def test_swg_levers_attribution_control_renders(tmp_path):
     r = _gen("--check", **dict(_JC27_AB, FK33_SWG_LEVERS="1"))
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- spec 2026-12-02-jc-norm-wide-design section 2 item 7: FK33_NORM_LEVERS -------------
+# The norm lever sits on top of the SwiGLU lever.  Levers-off pins: the four renders above
+# plus the JC card with A, B and SwiGLU levers, all with FK33_NORM_LEVERS unset, hashed from
+# the generator BEFORE this change (cf1eacfc's gen_fk33_card.py, the same helper, MEASURED
+# 2026-12-02: plain d50b01c899d6fbee reproduced, jc27_abs d0e3dad6deee75ec).
+_JC27_ABS = dict(_JC27_AB, FK33_SWG_LEVERS="1")
+_NORM_OFF_SHA = dict(_SWG_OFF_SHA, jc27_abs=("d0e3dad6deee75ec", _JC27_ABS))
+
+
+def _stamped_norm(tmp_path, extra=None, **kv):
+    """_stamped, with `extra` planted after NORM_HBM=true (the norm lever's own site)."""
+    code = (_STAMPED % dict(here=HERE, repo=REPO, tmp=str(tmp_path), extra=extra or [])
+            ).replace('args.index("SWG_REAL=true")', 'args.index("NORM_HBM=true")')
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=_clean_env(**kv),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.strip().split("\n")[-1], open(str(tmp_path / "out.vhd")).read()
+
+
+@pytest.mark.parametrize("name", sorted(_NORM_OFF_SHA))
+def test_norm_levers_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _NORM_OFF_SHA[name]
+    got, text = _stamped_norm(tmp_path, **kv)
+    assert got == want, name
+    assert "NORM_WIDE" not in text and "FK33_NORM_LEVERS" not in text
+
+
+def test_norm_levers_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path):
+    # attribution control: a levers-off render that bound NORM_WIDE alone fails the pin
+    got, text = _stamped_norm(tmp_path, extra=["--generic", "NORM_WIDE=true"], **_JC27_ABS)
+    assert got != _NORM_OFF_SHA["jc27_abs"][0]
+    assert re.search(r"^\s+NORM_WIDE\s+=> true,$", text, re.M)
+
+
+def test_norm_levers_on_binds_wide_and_8_lanes_and_stamps_only_then(tmp_path):
+    (tmp_path / "on").mkdir()
+    got, on = _stamped_norm(tmp_path / "on", **dict(_JC27_ABS, FK33_NORM_LEVERS="1"))
+    _, off = _stamped_norm(tmp_path, **_JC27_ABS)
+    assert got != _NORM_OFF_SHA["jc27_abs"][0]
+    assert re.search(r"^\s+NORM_WIDE\s+=> true,$", on, re.M)
+    assert re.search(r"^\s+NORM_LANES\s+=> 8,$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_NORM_LEVERS\s*=\s*1$", on, re.M)
+    # the whole difference: two generic lines; everything else is the GENSTAMP comment block
+    # (the row, the reproduce line, and the stamp's column realigned to the longer name)
+    a, b = off.split("\n"), on.split("\n")
+    added = [l for l in b if l not in a]
+    removed = [l for l in a if l not in b]
+    code_added = [l for l in added if not l.startswith("--")]
+    assert [l for l in removed if not l.startswith("--")] == [], removed
+    assert len(code_added) == 2, code_added
+    assert sum("NORM_WIDE" in l for l in code_added) == 1
+    assert sum("NORM_LANES" in l for l in code_added) == 1
+    assert any("FK33_NORM_LEVERS=1" in l for l in added)
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(FK33_NORM_LEVERS="1"), "FK33_NORM_LEVERS=1 needs FK33_SWG_LEVERS=1"),
+    (dict(_JC27_AB, FK33_NORM_LEVERS="1"), "FK33_NORM_LEVERS=1 needs FK33_SWG_LEVERS=1"),
+    (dict(_JC27_ABS, FK33_NORM_LEVERS="2"), "FK33_NORM_LEVERS must be unset or 1"),
+], ids=["alone_9b", "without_swg", "value_2"])
+def test_norm_levers_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_norm_levers_attribution_control_renders():
+    # the control: on top of the SwiGLU lever it renders (STALE against the committed file)
+    r = _gen("--check", **dict(_JC27_ABS, FK33_NORM_LEVERS="1"))
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

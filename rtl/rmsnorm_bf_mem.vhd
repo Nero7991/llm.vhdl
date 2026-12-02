@@ -208,7 +208,14 @@ entity rmsnorm_bf_mem is
     -- The model's epsilon, as a real.  It is resolved to a normalised integer
     -- mantissa at ELABORATION (M_EPS_C / E_EPS below), so nothing about it
     -- costs fabric.  Qwen3.8-27B's f_norm_rms_eps is 1e-6.
-    EPS   : real     := 1.0e-6
+    EPS   : real     := 1.0e-6;
+    -- WIDE_IO (plan 2026-12-02-jc-norm-wide Task 5, rtl/swiglu_mem.vhd's shape): load x and
+    -- w through `x_g*` / `w_g*`, LANES elements a beat, and read the result back through
+    -- `o_gdata`, instead of the one-word `x_*` / `w_*` faces.  FALSE is the shipping unit:
+    -- the narrow write faces are what they were, and the wide ports are unread.  The two
+    -- write faces are exclusive by construction (one of two generates).  The state machine,
+    -- S_ACC's sum order, every rounding site and the `done` cycle are not touched by it.
+    WIDE_IO : boolean := false
   );
   port(
     clk    : in  std_logic;
@@ -240,6 +247,24 @@ entity rmsnorm_bf_mem is
     o_raddr : in  std_logic_vector(clog2(N)-1 downto 0);
     o_rdata : out std_logic_vector(15 downto 0);
     o_exp   : out integer;
+    -- ---- THE WIDE FACE.  WIDE_IO only.  Every port has a default so a parent built
+    -- against the narrow entity elaborates without naming them.
+    --
+    -- ONE BEAT = LANES CONSECUTIVE ELEMENTS.  `x_gaddr` / `w_gaddr` is the ELEMENT address
+    -- of lane 0 and MUST be a multiple of LANES; lane k carries element `addr + k`, which
+    -- lives in bank k at offset `addr / LANES` by the layout above.  The unit cannot refuse
+    -- a misaligned beat; the parent's elaboration pin does (`CHK_NORM_WIDE` in
+    -- rtl/llama_top.vhd), and N mod LANES = 0 is pinned here, so a 0..N-1 sweep is aligned.
+    x_gwe   : in  std_logic := '0';
+    x_gaddr : in  std_logic_vector(clog2(N)-1 downto 0) := (others => '0');
+    x_gdata : in  std_logic_vector(LANES*16-1 downto 0) := (others => '0');
+    w_gwe   : in  std_logic := '0';
+    w_gaddr : in  std_logic_vector(clog2(N)-1 downto 0) := (others => '0');
+    w_gdata : in  std_logic_vector(LANES*16-1 downto 0) := (others => '0');
+    -- The LANES `o` banks at the offset `o_raddr` selects, concatenated: lane k = element
+    -- `o_raddr - (o_raddr mod LANES) + k`.  Same one-edge latency as `o_rdata`, because it
+    -- is the same read of the same banks.  All zeros when WIDE_IO is false.
+    o_gdata : out std_logic_vector(LANES*16-1 downto 0) := (others => '0');
     -- THE DEADLINE TAP (TRACK RMSWIRE).  High on every cycle of the two
     -- element passes that read `w` (S_RAW and S_EMIT) and low everywhere
     -- else, so a parent that streams `w` concurrently with the run can name
@@ -479,6 +504,10 @@ architecture rtl of rmsnorm_bf_mem is
   signal x_bwe, w_bwe : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal x_bq, w_bq, o_bq : sl16a;
   signal o_rsel  : std_logic_vector(LB downto 0) := (others => '0');
+  -- Per-bank write address and data, from the narrow or the wide face (WIDE_IO).
+  type   slaba is array(0 to LANES-1) of std_logic_vector(AB-1 downto 0);
+  signal x_bwa, w_bwa : slaba;
+  signal x_bwd, w_bwd : sl16a;
   type s32a is array(0 to LANES-1) of signed(31 downto 0);
   signal sq      : s32a := (others => (others => '0'));
   signal idxf    : natural range 0 to NB := 0;
@@ -587,23 +616,42 @@ begin
 
   -- The banked memories.  vec_mem is the repo's existing forced-block SDP
   -- RAM, added 2026-07-27 for exactly this trade on swiglu/bfp_pack.
+  --
+  -- THE WRITE FACE (WIDE_IO, plan 2026-12-02-jc-norm-wide Task 5).  Exactly one of the two
+  -- arms below elaborates per bank, so no bank write port carries a mux in either
+  -- configuration.  The narrow arm is the decode this loop always had; the wide arm writes
+  -- one word into EVERY bank per beat at `addr(LOG2N-1 downto LB)`, the same slice the
+  -- narrow face takes (the low LB bits it drops are the lane index, zero on an aligned beat).
   gbank : for k in 0 to LANES-1 generate
-    gsel1 : if LANES = 1 generate
-      x_bwe(0) <= x_we;
-      w_bwe(0) <= w_we;
+    gnw : if not WIDE_IO generate
+      gsel1 : if LANES = 1 generate
+        x_bwe(0) <= x_we;
+        w_bwe(0) <= w_we;
+      else generate
+        x_bwe(k) <= x_we when unsigned(x_waddr(LB-1 downto 0)) = k else '0';
+        w_bwe(k) <= w_we when unsigned(w_waddr(LB-1 downto 0)) = k else '0';
+      end generate;
+      x_bwa(k) <= x_waddr(clog2(N)-1 downto LB);
+      w_bwa(k) <= w_waddr(clog2(N)-1 downto LB);
+      x_bwd(k) <= x_wdata;
+      w_bwd(k) <= w_wdata;
     else generate
-      x_bwe(k) <= x_we when unsigned(x_waddr(LB-1 downto 0)) = k else '0';
-      w_bwe(k) <= w_we when unsigned(w_waddr(LB-1 downto 0)) = k else '0';
+      x_bwe(k) <= x_gwe;
+      w_bwe(k) <= w_gwe;
+      x_bwa(k) <= x_gaddr(clog2(N)-1 downto LB);
+      w_bwa(k) <= w_gaddr(clog2(N)-1 downto LB);
+      x_bwd(k) <= x_gdata((k+1)*16-1 downto k*16);
+      w_bwd(k) <= w_gdata((k+1)*16-1 downto k*16);
     end generate;
 
     ux : entity work.vec_mem generic map(WORDS => NB, W => 16)
       port map(clk => clk, we => x_bwe(k),
-               waddr => x_waddr(clog2(N)-1 downto LB),
-               raddr => ram_ra, din => x_wdata, dout => x_bq(k));
+               waddr => x_bwa(k),
+               raddr => ram_ra, din => x_bwd(k), dout => x_bq(k));
     uw : entity work.vec_mem generic map(WORDS => NB, W => 16)
       port map(clk => clk, we => w_bwe(k),
-               waddr => w_waddr(clog2(N)-1 downto LB),
-               raddr => ram_ra, din => w_wdata, dout => w_bq(k));
+               waddr => w_bwa(k),
+               raddr => ram_ra, din => w_bwd(k), dout => w_bq(k));
     uo : entity work.vec_mem generic map(WORDS => NB, W => 16)
       port map(clk => clk, we => o_we, waddr => o_wa,
                raddr => o_raddr(clog2(N)-1 downto LB),
@@ -632,6 +680,16 @@ begin
     end if;
   end process;
   o_rdata <= o_bq(to_integer(unsigned(o_rsel)));
+
+  -- THE WIDE READ (WIDE_IO).  The `o` banks' own registered douts, concatenated: no second
+  -- read address, no second port, no select.
+  gord : if WIDE_IO generate
+    gol : for k in 0 to LANES-1 generate
+      o_gdata((k+1)*16-1 downto k*16) <= o_bq(k);
+    end generate;
+  else generate
+    o_gdata <= (others => '0');
+  end generate;
 
   -- The deadline tap.  See the port comment.  S_RAW is the FIRST cycle any
   -- `w` word is read; S_EMIT is the second pass that reads it again.

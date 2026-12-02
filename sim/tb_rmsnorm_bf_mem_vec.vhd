@@ -77,7 +77,16 @@ entity tb_rmsnorm_bf_mem_vec is
            -- Floor on how many elements entered the oracle (honest: 199,680
            -- of 204,800; 5,120 saturate by construction in case 0).
            ACC_MIN_CHECK : integer := 150000;
-           VECS  : string   := "rmsnorm_bf_vec_n5120.txt" );
+           VECS  : string   := "rmsnorm_bf_vec_n5120.txt";
+           -- WIDE_IO (plan 2026-12-02-jc-norm-wide Task 2): load x and w through the
+           -- unit's wide face, LANES elements per beat, and read the result back
+           -- through `o_gdata`, every lane checked against the same C vectors.
+           -- The narrow face is not driven at all in that configuration.
+           WIDE_IO : boolean := false;
+           -- The `done` latency, pinned when >= 0.  WIDE_IO moves the LOADS, never
+           -- the unit, so the wide rows pin the narrow rows' MEASURED latencies
+           -- (3,897 at LANES 4, 1,978 at LANES 8; spike 2026-12-02).
+           EXP_DONE : integer := -1 );
 end entity;
 
 architecture sim of tb_rmsnorm_bf_mem_vec is
@@ -97,6 +106,11 @@ architecture sim of tb_rmsnorm_bf_mem_vec is
   signal o_rd       : std_logic_vector(15 downto 0);
   signal d_oe       : integer;
   signal d_wact     : std_logic;
+  -- the wide face (WIDE_IO)
+  signal x_gwe, w_gwe   : std_logic := '0';
+  signal x_ga, w_ga     : std_logic_vector(AW-1 downto 0) := (others => '0');
+  signal x_gd, w_gd     : std_logic_vector(LANES*16-1 downto 0) := (others => '0');
+  signal o_gd           : std_logic_vector(LANES*16-1 downto 0);
 
   type i_arr is array (natural range <>) of integer;
 
@@ -124,12 +138,14 @@ begin
   clk <= '0' when done_sim else not clk after 1 ns;
 
   dut : entity work.rmsnorm_bf_mem
-    generic map(N => N, LANES => LANES, Q => Q, EPS => EPS)
+    generic map(N => N, LANES => LANES, Q => Q, EPS => EPS, WIDE_IO => WIDE_IO)
     port map(clk=>clk, rst=>rst, start=>start,
              x_we=>x_we, x_waddr=>x_wa, x_wdata=>x_wd, x_exp=>xe,
              w_we=>w_we, w_waddr=>w_wa, w_wdata=>w_wd, w_exp=>we,
+             x_gwe=>x_gwe, x_gaddr=>x_ga, x_gdata=>x_gd,
+             w_gwe=>w_gwe, w_gaddr=>w_ga, w_gdata=>w_gd,
              done=>d_done,
-             o_raddr=>o_ra, o_rdata=>o_rd, o_exp=>d_oe,
+             o_raddr=>o_ra, o_rdata=>o_rd, o_gdata=>o_gd, o_exp=>d_oe,
              w_active=>d_wact);
 
   drive : process
@@ -182,6 +198,7 @@ begin
       readline(fh, ln); for i in 0 to N-1 loop read(ln, vw(i)); end loop;
       readline(fh, ln); for i in 0 to N-1 loop read(ln, vo(i)); end loop;
 
+      if not WIDE_IO then
       -- load x then w, one word per edge, through the unit's write ports
       for i in 0 to N-1 loop
         x_we <= '1';
@@ -197,6 +214,21 @@ begin
         wait until rising_edge(clk);
       end loop;
       w_we <= '0';
+      else
+      -- WIDE_IO: LANES consecutive elements per beat, lane k = element g*LANES + k,
+      -- x and w on the same beat (the two faces are independent banks)
+      for g in 0 to N/LANES-1 loop
+        x_gwe <= '1'; w_gwe <= '1';
+        x_ga <= std_logic_vector(to_unsigned(g*LANES, AW));
+        w_ga <= std_logic_vector(to_unsigned(g*LANES, AW));
+        for k in 0 to LANES-1 loop
+          x_gd((k+1)*16-1 downto k*16) <= std_logic_vector(to_signed(vx(g*LANES+k), 16));
+          w_gd((k+1)*16-1 downto k*16) <= std_logic_vector(to_signed(vw(g*LANES+k), 16));
+        end loop;
+        wait until rising_edge(clk);
+      end loop;
+      x_gwe <= '0'; w_gwe <= '0';
+      end if;
       xe <= vxe; we <= vwe;
       wait until rising_edge(clk);
       start <= '1';
@@ -219,6 +251,16 @@ begin
         nfail := nfail + 1;
       end if;
 
+      if c = 0 and EXP_DONE >= 0 then
+        ncheck := ncheck + 1;
+        if cyc /= EXP_DONE then
+          report "tb_rmsnorm_bf_mem_vec BAD: done latency " & integer'image(cyc)
+               & ", pinned " & integer'image(EXP_DONE) severity error;
+          nfail := nfail + 1;
+        end if;
+      end if;
+
+      if not WIDE_IO then
       -- read out: o_raddr at edge k gives o_rdata at edge k+1
       for i in 0 to N-1 loop
         o_ra <= std_logic_vector(to_unsigned(i, AW));
@@ -226,6 +268,17 @@ begin
         wait for 1 ns;
         got(i) := to_integer(signed(o_rd));
       end loop;
+      else
+      -- WIDE_IO: o_raddr = g*LANES gives all LANES words on o_gdata one edge later
+      for g in 0 to N/LANES-1 loop
+        o_ra <= std_logic_vector(to_unsigned(g*LANES, AW));
+        wait until rising_edge(clk);
+        wait for 1 ns;
+        for k in 0 to LANES-1 loop
+          got(g*LANES+k) := to_integer(signed(o_gd((k+1)*16-1 downto k*16)));
+        end loop;
+      end loop;
+      end if;
 
       -- ---- CHECK 1: bit-exact against the C
       bad := 0;

@@ -358,3 +358,103 @@ def test_swg_real_shaped_on_trace_with_done_lines_passes_on_and_is_refused_off(t
     # and the unanchored mutant refuses the on trace too (the review's "every real log")
     c = _swg_with(tmp_path, open(TCL).read().replace(_ANCHORED, _UNANCHORED), 1, on)
     assert not c["swiglu_mem"][1], c
+
+
+# ---- spec 2026-12-02-jc-norm-wide-design section 2 item 7: the norm on the group ports -----
+def _norm(tmp_path, levers, text, tcl=None):
+    f = tmp_path / "n.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", tcl or TCL, "norm_checks", str(levers), str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    return out
+
+
+_REAL_NORM_OFF = os.path.join(DATA, "vds_jccard_swgw1_norm_off.txt")
+
+
+def _real_norm_on(text):
+    """The real swgw1 trace with the norm lever's bind lines: NORM_WIDE / NORM_LANES under
+    fk33_llama_top (after NORM_HBM, where gen_fk33_card.py puts them) and rmsnorm_bf_mem at
+    LANES 8 with WIDE_IO 1.  attn_block's own NORM_LANES 1 and every done line verbatim."""
+    hbm = "\tParameter NORM_HBM bound to: 1 - type: bool \n"
+    assert text.count(hbm) == 1
+    text = text.replace(hbm, hbm + "\tParameter NORM_WIDE bound to: 1 - type: bool \n"
+                        "\tParameter NORM_LANES bound to: 8 - type: integer \n")
+    unit = ("\tParameter N bound to: 5120 - type: integer \n"
+            "\tParameter LANES bound to: 4 - type: integer \n"
+            "\tParameter Q bound to: 12 - type: integer \n")
+    assert text.count(unit) == 1
+    return text.replace(unit, "\tParameter N bound to: 5120 - type: integer \n"
+                              "\tParameter LANES bound to: 8 - type: integer \n"
+                              "\tParameter Q bound to: 12 - type: integer \n"
+                              "\tParameter WIDE_IO bound to: 1 - type: bool \n")
+
+
+def test_norm_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_NORM_OFF).read()
+    assert "done synthesizing module 'rmsnorm_bf_mem'" in text
+    assert "\tParameter NORM_LANES bound to: 1" in text      # attn_block's, the trap
+    c = _norm(tmp_path, 0, text)
+    assert all(v[1] for v in c.values()), c
+    assert c["rmsnorm_bf_mem"][:2] == ("LANES:4,WIDE_IO:0", True), c
+    c = _norm(tmp_path, 1, text)
+    assert not c["NORM_WIDE"][1] and not c["NORM_LANES"][1] and not c["rmsnorm_bf_mem"][1], c
+
+
+def test_norm_real_shaped_on_trace_passes_on_and_is_refused_off(tmp_path):
+    on = _real_norm_on(open(_REAL_NORM_OFF).read())
+    c = _norm(tmp_path, 1, on)
+    assert all(v[1] for v in c.values()), c
+    assert c["rmsnorm_bf_mem"][:2] == ("LANES:8,WIDE_IO:1", True), c
+    c = _norm(tmp_path, 0, on)
+    assert not c["NORM_WIDE"][1] and not c["NORM_LANES"][1] and not c["rmsnorm_bf_mem"][1], c
+
+
+def test_norm_teeth_a_global_norm_lanes_read_refuses_the_real_on_trace(tmp_path):
+    # attribution control for the scoping: the SWG check's global form (every bind line of
+    # the name, jccard_param_check) sees attn_block's NORM_LANES 1 and refuses a correct trace
+    on = _real_norm_on(open(_REAL_NORM_OFF).read())
+    f = tmp_path / "g.txt"
+    f.write_text(on)
+    r = subprocess.run(["tclsh", TCL, "NORM_LANES", str(f), "8"], capture_output=True, text=True)
+    assert "STATUS" in r.stdout, r.stdout
+    assert "STATUS ok" not in r.stdout, r.stdout
+
+
+def test_norm_teeth_each_wrong_line_is_refused_on(tmp_path):
+    on = _real_norm_on(open(_REAL_NORM_OFF).read())
+    for old, new, key in (
+            ("NORM_LANES bound to: 8", "NORM_LANES bound to: 4", "NORM_LANES"),
+            ("NORM_WIDE bound to: 1", "NORM_WIDE bound to: 0", "NORM_WIDE"),
+            ("\tParameter WIDE_IO bound to: 1 - type: bool \n", "", "rmsnorm_bf_mem"),
+            ("\tParameter LANES bound to: 8 - type: integer \n\tParameter Q",
+             "\tParameter LANES bound to: 4 - type: integer \n\tParameter Q", "rmsnorm_bf_mem")):
+        assert on.count(old) == 1, old
+        c = _norm(tmp_path, 1, on.replace(old, new))
+        assert not c[key][1], (old, c)
+        assert all(v[1] for k, v in c.items() if k != key), (old, c)
+
+
+def test_norm_levers_missing_lines_are_refused_on(tmp_path):
+    on = _real_norm_on(open(_REAL_NORM_OFF).read())
+    c = _norm(tmp_path, 1, on.replace("\tParameter NORM_WIDE bound to: 1 - type: bool \n", "")
+                             .replace("\tParameter NORM_LANES bound to: 8 - type: integer \n", ""))
+    assert not c["NORM_WIDE"][1] and not c["NORM_LANES"][1], c
+    no_unit = "\n".join(l for l in on.split("\n") if "rmsnorm_bf_mem" not in l)
+    c = _norm(tmp_path, 1, no_unit)
+    assert c["rmsnorm_bf_mem"][:2] == ("none", False), c
+
+
+def test_norm_teeth_the_unanchored_regex_refuses_the_real_off_trace(tmp_path):
+    # the 0c6646b6 trap, on this check: rmsnorm_bf_mem's `done synthesizing module` line
+    src = open(TCL).read()
+    assert src.count(_ANCHORED) == 1
+    t = tmp_path / "lv.tcl"
+    t.write_text(src.replace(_ANCHORED, _UNANCHORED))
+    c = _norm(tmp_path, 0, open(_REAL_NORM_OFF).read(), tcl=str(t))
+    assert not c["rmsnorm_bf_mem"][1] and "2 elaboration(s)" in c["rmsnorm_bf_mem"][2], c

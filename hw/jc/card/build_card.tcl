@@ -543,9 +543,33 @@ foreach chk [jccard_swg_lever_checks $_slv $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+# spec 2026-12-02-jc-norm-wide-design section 2 item 7: JC_NORM_LEVERS, read from the same
+# GENSTAMP, stamped only when set (an absent line is the lever off).  Under the lever every
+# fk33_llama_top elaboration binds NORM_WIDE 1 / NORM_LANES 8 and every rmsnorm_bf_mem
+# LANES 8 / WIDE_IO 1 (jccard_norm_lever_checks: the top's own lines, because attn_block
+# binds a NORM_LANES of its own); off, NORM_WIDE / NORM_LANES absent or 0 / 4 and
+# rmsnorm_bf_mem LANES 4 with WIDE_IO 0.  Missing lines are refused under the lever.
+set _nlv 0
+if {[regexp -line {^#\s+env\s+JC_NORM_LEVERS\s*=\s*(\S+)} $_bdlev -> _nlv_t]} {
+  if {$_nlv_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_NORM_LEVERS='$_nlv_t', not 0/1" }
+  set _nlv [expr {$_nlv_t eq "1"}]
+}
+puts "JCCARD_NORM_LEVERS_STAMP $_nlv"
+if {$_nlv && !$_slv} { jcc_fail "JC_NORM_LEVERS=1 on a BD without JC_SWG_LEVERS=1: the norm lever is built on top of the SwiGLU lever" }
+set norm_ok {}
+foreach chk [jccard_norm_lever_checks $_nlv $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend norm_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
+puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 
 # ---- clocks and CDC -----------------------------------------------------------------
 source $repo/hw/jc/loader/jc_loader_timing.tcl

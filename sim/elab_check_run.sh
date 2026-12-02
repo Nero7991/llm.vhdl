@@ -122,7 +122,7 @@ row_top() {
     g_h27) echo gdn_block;;
     b_x27) echo gdn_bsplit_x27;;
     a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled) echo matvec_int4_desc_axi;;
-    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0) echo fk33_llama_top;;
+    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0|d_nhbm|d_normw8|d_normw_nohbm) echo fk33_llama_top;;
     *) return 1;;
   esac
 }
@@ -185,6 +185,13 @@ row_gen() {
     d_swgw1)  echo "$DCARD SWG_WIDE=true SWG_LANES=1";;
     d_swgw8)  echo "$DCARD SWG_WIDE=true SWG_LANES=8";;
     d_normanchor) echo "$DCARD NORM_ANCHOR=true";;
+    # plan 2026-12-02-jc-norm-wide: the norm on the group ports (NORM_WIDE, L8) beside the
+    # other group-port clients (SwiGLU wide, A's wide drain) with the HBM gain (d_normw8);
+    # d_nhbm is its control (NORM_WIDE off, same clients); d_normw_nohbm must FAIL
+    # (CHK_NORM_WIDE: NORM_WIDE needs NORM_HBM, the teeth of the pin).
+    d_nhbm)   echo "$DCARD NORM_HBM=true SWG_WIDE=true SWG_LANES=8 A_DRAIN_WIDE=true";;
+    d_normw8) echo "$DCARD NORM_HBM=true SWG_WIDE=true SWG_LANES=8 A_DRAIN_WIDE=true NORM_WIDE=true NORM_LANES=8";;
+    d_normw_nohbm) echo "$DCARD NORM_WIDE=true NORM_LANES=8";;
     *) return 1;;
   esac
 }
@@ -192,10 +199,10 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm) echo fail;; *) echo pass;; esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27}"
+ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm}"
 
 vivado_present() {
   local p e

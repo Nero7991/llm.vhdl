@@ -1,0 +1,27 @@
+      -- NORMW SPIKE PROBE (scratch snapshot only, never committed)
+      nprobe : process(clk) is
+        variable cyc : natural := 0;
+        variable t_tk, t_rd, t_wb, t_go, t_rdn, t_dn : natural := 0;
+        variable wb_d : std_logic := '0';
+        variable dn_d : std_logic := '0';
+      begin
+        if rising_edge(clk) then
+          cyc := cyc + 1;
+          if tk = '1' then t_tk := cyc; end if;
+          if p_pub = '1' then t_rd := cyc; end if;
+          if wb_d = '1' and wbusy = '0' then t_wb := cyc; end if;
+          if r_go = '1' then t_go := cyc; end if;
+          if r_done = '1' then t_rdn := cyc; end if;
+          if dn = '1' and dn_d = '0' then
+            t_dn := cyc;
+            report "NORMPROBE N " & integer'image(NN) & " L " & integer'image(NORM_LANES)
+              & " rd_end " & integer'image(t_rd - t_tk)
+              & " wbusy_fall " & integer'image(t_wb - t_tk)
+              & " go " & integer'image(t_go - t_tk)
+              & " unit " & integer'image(t_rdn - t_go)
+              & " wr " & integer'image(t_dn - t_rdn)
+              & " tk_to_dn " & integer'image(t_dn - t_tk) severity note;
+          end if;
+          wb_d := wbusy; dn_d := dn;
+        end if;
+      end process;

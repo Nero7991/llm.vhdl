@@ -1,0 +1,32 @@
+normw spike, 2026-12-02 (spec docs/superpowers/specs/2026-12-02-jc-norm-wide-design.md)
+
+Snapshot: git archive fc780146 -> /mnt/storage/fk33_builds/scratch/normw/snap, GHDL 1.0.0 mcode,
+ulimit -s unlimited, regress.sh --jobs 1 --suite sim --only <row> --keep, at most two GHDL at once.
+
+1. Cycle structure of the norm op (MEASURED). nprobe.vhd.txt (this directory) was inserted after
+   gvr.nproc in the SNAPSHOT's rtl/llama_top.vhd only (passive: reads tk, p_pub, wbusy, r_go,
+   r_done, dn). Row tb_llama_top_normhbm: OVERALL PASS 1 (landmarks pinned, so the probe moved
+   nothing). 18 norm ops (2 runs x 9), all identical:
+     18 NORMPROBE N 64 L 4 rd_end 66 wbusy_fall 71 go 72 unit 102 wr 68 tk_to_dn 242
+   rd_end = N+2 (S_RD); wbusy_fall = F+N with F = 7 in this bench's bst model (the gain fetch drains
+   one element per cycle, rtl/llama_top.vhd gwh); go = wbusy_fall + 1; unit = 3N/4 + 54;
+   wr = N + 4.
+
+2. Unit at N = 5120 (MEASURED), tb_rmsnorm_bf_mem_vec (bit-exact vs ref/rmsnorm_bf_vec_n5120.c,
+   40 cases, 204,840 checks, both PASS):
+     LANES 4: done latency 3897 cycles   (OVERALL PASS 1, row tb_rmsnorm_bf_mem_vec)
+     LANES 8: done latency 1978 cycles   (OVERALL PASS 1, scratch wrapper tb_rmsnorm_bf_mem_vec_l8,
+              generic map(N => 5120, LANES => 8, VECS => "rmsnorm_bf_vec_n5120.txt"))
+   Trap: the first L8 wrapper without the VECS literal failed "cannot open file
+   rmsnorm_bf_vec_n5120.txt": regress.sh stages vectors from literals in the bench source.
+   Trap: tb_rmsnorm_bf_mem at N = 5120 fails at elaboration (its rmsnorm_bf reference requires a
+   power-of-two N); the _vec bench is the 27B oracle.
+
+3. Silicon closure (DERIVED). Model at N = 5120, L = 4: (F+5120) + 1 + 3894 + 5124 = 14,139 + F.
+   Silicon VEC_NORM mean 14,188 (breakdown_swgw_2026-12-02), so F + overhead = 49: one point, one
+   fitted constant. Structural evidence: VEC_NORM min..max 14,187..14,208 (A), 14,186..14,217 (B);
+   VEC_RES 1,316..1,317 and VEC_SWG 8,746..8,747. Only the norm has an HBM read, and only the norm
+   has spread.
+
+4. Predicted VEC_NORM (DERIVED): adapter-only 10,348; NORM_WIDE L4 6,508; NORM_WIDE L8 3,309.
+   Pair tok/s 7.95 -> 8.21 / 8.48 / 8.73 (125e6 / (A + B), 66 norms die A, 63 die B).

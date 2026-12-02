@@ -1352,6 +1352,26 @@ def _refuse_card_levers_mismatch(env=None):
                  "FK33_B_LEVERS=1 FK33_SWG_LEVERS=%s python3 hw/fk33/gen_fk33_card.py"
                  % (card_s or "(unset)", env_s or "(unset)", env_s or "(unset)"))
     print("FK33_SWG_LEVERS %s (card stamp agrees)" % (card_s or "(unset)"))
+    # spec 2026-12-02-jc-norm-wide-design section 2 item 7: FK33_NORM_LEVERS (the norm on the
+    # group ports, NORM_WIDE + NORM_LANES 8) is the Jungle Cat's only, exactly as
+    # FK33_SWG_LEVERS is.  gen_fk33_card.py stamps it only when set, so an absent row is unset.
+    card_n = genstamp.value(rows, "env", "FK33_NORM_LEVERS", default=None)
+    env_n = env.get("FK33_NORM_LEVERS") or None
+    if "1" in (card_n, env_n) and (env.get(JC_IMPORT_MARKER) or None) != "1":
+        sys.exit("ABORT: FK33_NORM_LEVERS=1 (card stamp %s, this environment %s) outside "
+                 "hw/jc/card/gen_jc_card.py's own import (%s unset).  The norm on the "
+                 "group ports (NORM_WIDE, NORM_LANES 8) is built for the Jungle Cat card only "
+                 "(JC_NORM_LEVERS=1); the plain FK33 card must never set it.  Unset it and "
+                 "regenerate:  python3 hw/fk33/gen_fk33_card.py"
+                 % (card_n or "(unset)", env_n or "(unset)", JC_IMPORT_MARKER))
+    if (card_n == "1") != (env_n == "1"):
+        sys.exit("ABORT: hw/fk33/rtl/fk33_card.vhd's GENSTAMP has FK33_NORM_LEVERS=%s, but "
+                 "this import's environment has FK33_NORM_LEVERS=%s.  gen_jc_card.py sets "
+                 "both from JC_NORM_LEVERS; regenerate the card with the same value:  "
+                 "FK33_B_LEVERS=1 FK33_SWG_LEVERS=1 FK33_NORM_LEVERS=%s "
+                 "python3 hw/fk33/gen_fk33_card.py"
+                 % (card_n or "(unset)", env_n or "(unset)", env_n or "(unset)"))
+    print("FK33_NORM_LEVERS %s (card stamp agrees)" % (card_n or "(unset)"))
 
 # Listed explicitly, in dependency order, and NOT globbed.  A glob would pull
 # in whichever half-edited file another track has open; sim/ooc_fk33_a.tcl
@@ -5264,6 +5284,78 @@ def swg_levers_teeth():
     print("SWGLEVERSTEETH control: the JC import with FK33_SWG_LEVERS=1 agreeing passes")
 
 
+def norm_levers_teeth():
+    """spec 2026-12-02-jc-norm-wide-design: FK33_NORM_LEVERS=1 is refused on the plain FK33
+    path -- in this import's environment over an unset card stamp, and with a card wrapper
+    stamped 1 and the environment agreeing but no JC import marker -- and passes with the
+    marker set and the two agreeing (gen_jc_card.py's own import).  swg_levers_teeth's shape;
+    the stamped wrapper needs FK33_B_LEVERS=1 and FK33_SWG_LEVERS=1 as well."""
+    import shutil
+    import subprocess
+    import tempfile
+    me = os.path.abspath(__file__)
+    base = {"FK33_CARD": "1", "FK33_CB_STYLE": "distributed", "FK33_ENG_CORE_MHZ": "75"}
+
+    def _clean():
+        e = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
+        for k in ("FK33_A_LEVERS", "FK33_B_LEVERS", "FK33_SWG_LEVERS", "FK33_NORM_LEVERS",
+                  JC_IMPORT_MARKER):
+            e.pop(k, None)
+        return e
+
+    tmp = tempfile.mkdtemp(prefix="normleversteeth_")
+    r = subprocess.run([sys.executable, me, "--emit-to", tmp],
+                       env=dict(_clean(), FK33_NORM_LEVERS="1", **base),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode == 0 or "FK33_NORM_LEVERS=1" not in out or "own import" not in out:
+        sys.exit("SELFTEST FAIL: FK33_NORM_LEVERS=1 in a plain import's environment was not "
+                 "refused (rc=%d):\n%s" % (r.returncode, out[-800:]))
+    print("NORMLEVERSTEETH refused FK33_NORM_LEVERS=1 in a plain import's environment")
+
+    root = tempfile.mkdtemp(prefix="normleversteeth_tree_")
+    for rel in ("tools", "rtl"):
+        shutil.copytree(os.path.join(REPO, rel), os.path.join(root, rel))
+    os.makedirs(os.path.join(root, "sim"))
+    shutil.copy(os.path.join(REPO, "sim", "check_bd_ports.py"),
+                os.path.join(root, "sim", "check_bd_ports.py"))
+    shutil.copytree(os.path.join(REPO, "hw", "fk33"), os.path.join(root, "hw", "fk33"),
+                    ignore=shutil.ignore_patterns("results", "__pycache__"))
+    lv = {"FK33_B_LEVERS": "1", "FK33_SWG_LEVERS": "1", "FK33_NORM_LEVERS": "1"}
+    r = subprocess.run([sys.executable, os.path.join(root, "hw", "fk33", "gen_fk33_card.py")],
+                       cwd=root, env=dict(_clean(), **lv),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode != 0:
+        sys.exit("SELFTEST FAIL: norm_levers_teeth's scratch gen_fk33_card.py run failed "
+                 "(rc=%d):\n%s" % (r.returncode, r.stdout.decode("utf-8", "replace")[-1200:]))
+    card = os.path.join(root, "hw", "fk33", "rtl", "fk33_card.vhd")
+    if genstamp.value(genstamp.read_inputs(card), "env", "FK33_NORM_LEVERS", default=None) != "1":
+        sys.exit("SELFTEST FAIL: the scratch card's GENSTAMP does not show FK33_NORM_LEVERS=1")
+    ctext = open(card).read()
+    if not re.search(r"NORM_WIDE\s+=> true", ctext) or not re.search(r"NORM_LANES\s+=> 8", ctext):
+        sys.exit("SELFTEST FAIL: the scratch card stamped FK33_NORM_LEVERS=1 does not bind "
+                 "NORM_WIDE => true and NORM_LANES => 8")
+    gp = os.path.join(root, "hw", "fk33", "gen_pcieep.py")
+    out_dir = os.path.join(root, "outtmp")
+    os.makedirs(out_dir)
+    r = subprocess.run([sys.executable, gp, "--emit-to", out_dir], cwd=root,
+                       env=dict(_clean(), **lv, **base),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode == 0 or "own import" not in out:
+        sys.exit("SELFTEST FAIL: a card stamped FK33_NORM_LEVERS=1 with the plain import's "
+                 "environment agreeing (no JC marker) was not refused (rc=%d):\n%s"
+                 % (r.returncode, out[-800:]))
+    print("NORMLEVERSTEETH refused FK33_NORM_LEVERS=1 agreeing on the plain (non-JC) path")
+    r = subprocess.run([sys.executable, gp, "--emit-to", out_dir], cwd=root,
+                       env=dict(_clean(), **lv, **{JC_IMPORT_MARKER: "1"}, **base),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0 or "FK33_NORM_LEVERS 1 (card stamp agrees)" not in out:
+        sys.exit("SELFTEST FAIL: the JC import (marker set, stamp and environment agreeing "
+                 "on FK33_NORM_LEVERS=1) was refused (rc=%d):\n%s" % (r.returncode, out[-800:]))
+    print("NORMLEVERSTEETH control: the JC import with FK33_NORM_LEVERS=1 agreeing passes")
+
 def genstamp_teeth():
     """Two properties, each with its mutant built from the THING.
 
@@ -5586,6 +5678,7 @@ def selftest():
     i1_teeth()
     b_levers_teeth()
     swg_levers_teeth()
+    norm_levers_teeth()
 
     print("SELFTEST PASS")
 

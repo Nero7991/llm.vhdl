@@ -242,8 +242,18 @@ S_AS_OLD="    if A_DRAIN_WIDE and act_unit = U_A then
       w_we   <= aw_we;"
 S_AS_NEW="    if A_DRAIN_WIDE and (act_unit = U_A or (act_unit = U_V and act_vop = V_SWG)) then
       w_we   <= aw_we;"
-S_LAST_OLD="                    if kw = ng-1 then kw := 0; st := S_DONE;"
-S_LAST_NEW="                    if kw = ng-2 then kw := 0; st := S_DONE;"
+# Carries the SwiGLU arm's own last lines: since NORM_WIDE (plan 2026-12-02-jc-norm-wide) the
+# norm adapter's wide S_WR has the same `if kw = ng-1` line, so the bare line matched 2.
+S_LAST_OLD="                        sw_data((i+1)*MANT_W-1 downto i*MANT_W)
+                          <= (others => '0');
+                      end if;
+                    end loop;
+                    if kw = ng-1 then kw := 0; st := S_DONE;"
+S_LAST_NEW="                        sw_data((i+1)*MANT_W-1 downto i*MANT_W)
+                          <= (others => '0');
+                      end if;
+                    end loop;
+                    if kw = ng-2 then kw := 0; st := S_DONE;"
 S_ORA_OLD="                    o_ra <= std_logic_vector(to_unsigned(k*SWG_GRP, LOG2N));"
 S_ORA_NEW="                    o_ra <= std_logic_vector(to_unsigned(k, LOG2N));"
 S_NG_OLD="                  ng   := n / SWG_GRP;"
@@ -255,12 +265,12 @@ S_NG_NEW="                  ng   := n / LANES;"
 # replaced instead, so the process never runs at all.
 S_GREQ_OLD="  greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel, ar_sel : boolean;
+    variable a_sel, s_sel, ar_sel, n_sel : boolean;
   begin
     if rising_edge(clk) then"
 S_GREQ_NEW="  greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel, ar_sel : boolean;
+    variable a_sel, s_sel, ar_sel, n_sel : boolean;
   begin
     if false then"
 

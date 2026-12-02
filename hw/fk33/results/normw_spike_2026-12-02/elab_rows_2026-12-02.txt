@@ -1,0 +1,5 @@
+ELABCLASS_ENV host=Oren-Dell-Ubuntu root=/mnt/storage/fk33_builds/scratch/normw/elab/root out=/mnt/storage/fk33_builds/scratch/normw/elab/out cap=11G
+ELABCLASS_ROW row=d_nhbm top=fk33_llama_top verdict=PASS expect=pass wall_s=274 cgroup_peak_mb=11264 at_cap=YES cgroup_swap_peak_mb=6388 rc=0
+ELABCLASS_ROW row=d_normw8 top=fk33_llama_top verdict=PASS expect=pass wall_s=267 cgroup_peak_mb=11264 at_cap=YES cgroup_swap_peak_mb=7793 rc=0
+ELABCLASS_ROW row=d_normw_nohbm top=fk33_llama_top verdict=FAIL expect=fail wall_s=369 cgroup_peak_mb=11264 at_cap=YES cgroup_swap_peak_mb=21561 rc=1
+ERROR line of d_normw_nohbm: ERROR: [Synth 8-11323] assigned value '-1' out of range [rtl/fk33_llama_top.vhd:1502]

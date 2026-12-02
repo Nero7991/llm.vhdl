@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -323,6 +323,16 @@ fi
 if [ "${JC_SWG_LEVERS:-0}" = 1 ]; then
   echo "JCCARD_SWG_PLAN generics=SWG_WIDE:1,SWG_LANES:8 check=every_occurrence(refuse) swiglu_mem=LANES:8,WIDE_IO:1"
 fi
+# spec 2026-12-02-jc-norm-wide-design: the norm on the group ports (FK33_NORM_LEVERS=1 for
+# gen_fk33_card.py: NORM_WIDE=true, NORM_LANES=8); built on top of the SwiGLU lever
+[ "$RESUME" = 1 ] || echo "JCCARD_NORM_LEVERS JC_NORM_LEVERS=${JC_NORM_LEVERS:-(unset)}"
+case "${JC_NORM_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_NORM_LEVERS=${JC_NORM_LEVERS} is 0 or 1" ;; esac
+if [ "${JC_NORM_LEVERS:-0}" = 1 ] && [ "${JC_SWG_LEVERS:-0}" != 1 ]; then
+  jccard_fail "JC_NORM_LEVERS=1 needs JC_SWG_LEVERS=1 (the norm lever is built on top of the SwiGLU lever)"
+fi
+if [ "${JC_NORM_LEVERS:-0}" = 1 ]; then
+  echo "JCCARD_NORM_PLAN generics=NORM_WIDE:1,NORM_LANES:8 check=every_occurrence(refuse) rmsnorm_bf_mem=LANES:8,WIDE_IO:1"
+fi
 # aclk_a / bclk (spec rev 4 section 2.8): 400/200 under JC_B_LEVERS=1, 450/225 otherwise;
 # read from gen_jc_card.py (aclk_a_mhz, bclk_mhz), the one place they are set
 ACLK_A_MHZ_EFF=; BCLK_MHZ_EFF=
@@ -419,6 +429,7 @@ else
     echo "jc_b_levers=${JC_B_LEVERS:-(unset)}"
     echo "jc_b_nb_eng=${JC_B_NB_ENG_EFF:-(unset)}"
     echo "jc_swg_levers=${JC_SWG_LEVERS:-(unset)}"
+    echo "jc_norm_levers=${JC_NORM_LEVERS:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
     echo "overconstrain_ns=$OC"
@@ -446,17 +457,20 @@ FK33_B_LEVERS_SET=()
 # JC_SWG_LEVERS=1 adds FK33_SWG_LEVERS=1 (gen_jc_card.py's jc_card_env())
 FK33_SWG_LEVERS_SET=()
 [ "${JC_SWG_LEVERS:-0}" = 1 ] && FK33_SWG_LEVERS_SET=(FK33_SWG_LEVERS=1)
+# JC_NORM_LEVERS=1 adds FK33_NORM_LEVERS=1 (gen_jc_card.py's jc_card_env())
+FK33_NORM_LEVERS_SET=()
+[ "${JC_NORM_LEVERS:-0}" = 1 ] && FK33_NORM_LEVERS_SET=(FK33_NORM_LEVERS=1)
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
   -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG \
-  -u FK33_SWG_LEVERS \
+  -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS \
   FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B "${FK33_A_LEVERS_SET[@]}" \
-  "${FK33_B_LEVERS_SET[@]}" "${FK33_SWG_LEVERS_SET[@]}" \
+  "${FK33_B_LEVERS_SET[@]}" "${FK33_SWG_LEVERS_SET[@]}" "${FK33_NORM_LEVERS_SET[@]}" \
   python3 hw/fk33/gen_fk33_card.py)
 GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS \
   -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
-  -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS \
+  -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS \
   JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"

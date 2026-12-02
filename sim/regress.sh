@@ -1488,6 +1488,7 @@ SLOW_TBS="sim:tb_gdn_block sim:tb_gdn_block_vec sim:tb_gdn_emit_chain
           sim:tb_llama_top_seq sim:tb_llama_top_real sim:tb_llama_top_normw
           sim:tb_llama_top_bconst sim:tb_llama_top_qkn
           sim:tb_llama_top_swg sim:tb_swiglu_mem_9b sim:tb_swiglu_mem_w8_27b
+          sim:tb_rmsnorm_bf_mem_vec_l8
           sim:mutrms sim:mutbfm
           sim:seamgate_real sim:seamgate_stub sim:seamgate_seq
           sim:seamgate_bconst sim:seamgate_qkn sim:seamgate_swg

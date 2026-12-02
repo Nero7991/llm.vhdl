@@ -638,6 +638,26 @@ if SWG_LEVERS_ENV == "1":
     ARGS[_i + 1:_i + 1] = ["--generic", "SWG_WIDE=true",
                            "--generic", "SWG_LANES=8"]
 
+# THE NORM LEVER (spec docs/superpowers/specs/2026-12-02-jc-norm-wide-design.md, section 2
+# item 7): FK33_NORM_LEVERS=1 binds NORM_WIDE => true and NORM_LANES => 8 on the card top, so
+# OP_VEC_NORM's load, write-back and HBM gain drain move onto LANES-wide faces and
+# rmsnorm_bf_mem runs eight lanes.  Values are bit-identical (sim/tb_llama_top_normwide.vhd,
+# sim/tb_llama_top_normw_jc.vhd); only the cycles move (14,188 -> ~3,309 DERIVED at N = 5120).
+# Built on the Jungle Cat levers card only, on top of the SwiGLU lever (JC_NORM_LEVERS=1
+# needs JC_SWG_LEVERS=1), so it needs FK33_SWG_LEVERS=1 here; gen_pcieep.py refuses it on
+# the plain FK33 path.  STAMPED ONLY WHEN SET, for FK33_SWG_LEVERS's reason.
+NORM_LEVERS_ENV = os.environ.get("FK33_NORM_LEVERS") or None
+if NORM_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_NORM_LEVERS must be unset or 1, got %r" % NORM_LEVERS_ENV)
+if NORM_LEVERS_ENV == "1" and SWG_LEVERS_ENV != "1":
+    sys.exit("FK33_NORM_LEVERS=1 needs FK33_SWG_LEVERS=1: the norm lever is built on the "
+             "Jungle Cat levers card only, on top of the SwiGLU lever (JC_NORM_LEVERS=1 "
+             "needs JC_SWG_LEVERS=1)")
+if NORM_LEVERS_ENV == "1":
+    _i = ARGS.index("NORM_HBM=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "NORM_WIDE=true",
+                           "--generic", "NORM_LANES=8"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -658,6 +678,8 @@ STAMP_INPUTS = ([("env", "FK33_MODEL", MODEL_ENV)]
                    ("env", "FK33_B_NB_ENG", B_NB_ENG_ENV)])
 if SWG_LEVERS_ENV == "1":                     # stamped only when set: see the lever above
     STAMP_INPUTS.append(("env", "FK33_SWG_LEVERS", SWG_LEVERS_ENV))
+if NORM_LEVERS_ENV == "1":                    # stamped only when set: see the lever above
+    STAMP_INPUTS.append(("env", "FK33_NORM_LEVERS", NORM_LEVERS_ENV))
 
 
 def stamp_cmd(inputs):

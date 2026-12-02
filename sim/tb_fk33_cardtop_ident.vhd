@@ -395,6 +395,16 @@ entity tb_fk33_cardtop_ident is
     -- passing for a wrong-but-consistent implementation (the `m7 mutant`).
     SWG_LANES   : positive := 1;
     SWG_WIDE    : boolean := false;
+    -- THE NORM ON THE GROUP PORTS (plan 2026-12-02-jc-norm-wide).  `NORM_LANES` is
+    -- llama_top's (rmsnorm_bf_mem's LANES, default 4 there and here) and `NORM_WIDE` moves
+    -- the `gvr` adapter's load, write-back and HBM gain drain onto LANES-wide faces.
+    -- Defaults are llama_top's, so a row that does not set them is the row it was.
+    NORM_LANES  : positive := 4;
+    NORM_WIDE   : boolean := false;
+    -- The `bst_*` slave's read latency, AR accept to first R beat, PIPELINED (up to four
+    -- ARs in flight).  0 is the original slave, statement for statement.  A nonzero value
+    -- moves cycles, never values, so a row that sets it carries its parent's landmarks.
+    BST_RD_LAT  : natural := 0;
     -- ==================================================================
     -- SUBSYSTEM B'S RECURRENT STATE, TIERED.  See `B_STATE_AXI` in
     -- rtl/llama_top.vhd.  false keeps `stmem`/`semem`, every layer on chip.
@@ -1607,6 +1617,7 @@ begin
       NORM_HBM => NORM_HBM,
       SWG_REAL => SWG_REAL,
       SWG_LANES => SWG_LANES, SWG_WIDE => SWG_WIDE,
+      NORM_LANES => NORM_LANES, NORM_WIDE => NORM_WIDE,
       C_REAL => C_REAL, B_STATE_AXI => B_STATE_AXI,
       A_DESC => A_DESC, A_N_JOBS => A_N_JOBS, B_NB_ENG => B_NB_ENG,
       B_CLK_SPLIT => B_CLK_SPLIT, B_RECUR_LANES => B_RECUR_LANES, B_NWIDE => B_NWIDE,
@@ -1696,22 +1707,74 @@ begin
     variable rbeat, rleft, ridx : natural := 0;
     variable wbeat, widx : natural := 0;
     variable rbusy, wbusy : boolean := false;
+    type lq_nat is array (0 to 3) of natural;
+    variable lq_i, lq_l, lq_t : lq_nat := (others => 0);
+    variable lq_n : natural range 0 to 4 := 0;
+    variable lcyc : natural := 0;
     variable a, l : natural;
   begin
     if rising_edge(clk) then
       if rst = '1' then
-        rbusy := false; wbusy := false;
+        rbusy := false; wbusy := false; lq_n := 0;
         bst_arready <= '1'; bst_rvalid <= '0'; bst_rlast <= '0';
         bst_awready <= '1'; bst_wready <= '0'; bst_bvalid <= '0';
       else
         -- ---- READ ------------------------------------------------------
-        if not rbusy then
-          bst_rvalid <= '0'; bst_rlast <= '0';
+        if BST_RD_LAT = 0 then
+          if not rbusy then
+            bst_rvalid <= '0'; bst_rlast <= '0';
+            if bst_arvalid = '1' and bst_arready = '1' then
+              a := to_integer(unsigned(bst_araddr));
+              l := to_integer(unsigned(bst_arlen)) + 1;
+              -- The FK33's HBM slave is AXI3: ARLEN is 4 bits, so a 17-beat
+              -- burst does not fail, it silently becomes a 1-beat burst.
+              if l > 16 then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read burst of " & integer'image(l)
+                     & " beats exceeds the AXI3 cap of 16" severity error;
+              end if;
+              if a mod BST_BEAT_B /= 0 then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read address " & integer'image(a)
+                     & " is not beat aligned" severity error;
+              end if;
+              if (a mod 4096) + l*BST_BEAT_B > 4096 then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read burst at " & integer'image(a)
+                     & " crosses a 4 KB boundary" severity error;
+              end if;
+              if a/BST_BEAT_B + l > BST_BEATS then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read at " & integer'image(a)
+                     & " runs past the modelled state memory" severity error;
+              else
+                ridx := a / BST_BEAT_B; rleft := l; rbeat := 0;
+                rbusy := true; bst_arready <= '0';
+              end if;
+            end if;
+          else
+            if bst_rvalid = '0' or bst_rready = '1' then
+              if rbeat < rleft then
+                bst_rdata  <= mem(ridx + rbeat);
+                bst_rvalid <= '1';
+                if rbeat = rleft - 1 then bst_rlast <= '1';
+                else                      bst_rlast <= '0'; end if;
+                rbeat := rbeat + 1;
+              else
+                bst_rvalid <= '0'; bst_rlast <= '0';
+                rbusy := false; bst_arready <= '1';
+              end if;
+            end if;
+          end if;
+        else
+          -- BST_RD_LAT > 0 (plan 2026-12-02-jc-norm-wide Task 3): a PIPELINED read
+          -- latency.  Up to four accepted ARs wait in a queue, each released
+          -- BST_RD_LAT cycles after its accept, so back-to-back bursts overlap their
+          -- latency as an HBM pseudo-channel does.  Same four refusals as above.
+          lcyc := lcyc + 1;
           if bst_arvalid = '1' and bst_arready = '1' then
             a := to_integer(unsigned(bst_araddr));
             l := to_integer(unsigned(bst_arlen)) + 1;
-            -- The FK33's HBM slave is AXI3: ARLEN is 4 bits, so a 17-beat
-            -- burst does not fail, it silently becomes a 1-beat burst.
             if l > 16 then
               bst_bad <= bst_bad + 1;
               report "tb_llama_top: bst read burst of " & integer'image(l)
@@ -1732,23 +1795,35 @@ begin
               report "tb_llama_top: bst read at " & integer'image(a)
                    & " runs past the modelled state memory" severity error;
             else
-              ridx := a / BST_BEAT_B; rleft := l; rbeat := 0;
-              rbusy := true; bst_arready <= '0';
+              lq_i(lq_n) := a / BST_BEAT_B; lq_l(lq_n) := l;
+              lq_t(lq_n) := lcyc + BST_RD_LAT;
+              lq_n := lq_n + 1;
             end if;
           end if;
-        else
-          if bst_rvalid = '0' or bst_rready = '1' then
-            if rbeat < rleft then
-              bst_rdata  <= mem(ridx + rbeat);
-              bst_rvalid <= '1';
-              if rbeat = rleft - 1 then bst_rlast <= '1';
-              else                      bst_rlast <= '0'; end if;
-              rbeat := rbeat + 1;
-            else
-              bst_rvalid <= '0'; bst_rlast <= '0';
-              rbusy := false; bst_arready <= '1';
+          if not rbusy then
+            bst_rvalid <= '0'; bst_rlast <= '0';
+            if lq_n > 0 and lcyc >= lq_t(0) then
+              ridx := lq_i(0); rleft := lq_l(0); rbeat := 0; rbusy := true;
+              for q in 0 to 2 loop
+                lq_i(q) := lq_i(q+1); lq_l(q) := lq_l(q+1); lq_t(q) := lq_t(q+1);
+              end loop;
+              lq_n := lq_n - 1;
+            end if;
+          else
+            if bst_rvalid = '0' or bst_rready = '1' then
+              if rbeat < rleft then
+                bst_rdata  <= mem(ridx + rbeat);
+                bst_rvalid <= '1';
+                if rbeat = rleft - 1 then bst_rlast <= '1';
+                else                      bst_rlast <= '0'; end if;
+                rbeat := rbeat + 1;
+              else
+                bst_rvalid <= '0'; bst_rlast <= '0';
+                rbusy := false;
+              end if;
             end if;
           end if;
+          if lq_n < 4 then bst_arready <= '1'; else bst_arready <= '0'; end if;
         end if;
 
         -- ---- WRITE -----------------------------------------------------
@@ -1804,22 +1879,74 @@ begin
     variable rbeat, rleft, ridx : natural := 0;
     variable wbeat, widx : natural := 0;
     variable rbusy, wbusy : boolean := false;
+    type lq_nat is array (0 to 3) of natural;
+    variable lq_i, lq_l, lq_t : lq_nat := (others => 0);
+    variable lq_n : natural range 0 to 4 := 0;
+    variable lcyc : natural := 0;
     variable a, l : natural;
   begin
     if rising_edge(b_aclk) then
       if rst = '1' then
-        rbusy := false; wbusy := false;
+        rbusy := false; wbusy := false; lq_n := 0;
         bst_arready <= '1'; bst_rvalid <= '0'; bst_rlast <= '0';
         bst_awready <= '1'; bst_wready <= '0'; bst_bvalid <= '0';
       else
         -- ---- READ ------------------------------------------------------
-        if not rbusy then
-          bst_rvalid <= '0'; bst_rlast <= '0';
+        if BST_RD_LAT = 0 then
+          if not rbusy then
+            bst_rvalid <= '0'; bst_rlast <= '0';
+            if bst_arvalid = '1' and bst_arready = '1' then
+              a := to_integer(unsigned(bst_araddr));
+              l := to_integer(unsigned(bst_arlen)) + 1;
+              -- The FK33's HBM slave is AXI3: ARLEN is 4 bits, so a 17-beat
+              -- burst does not fail, it silently becomes a 1-beat burst.
+              if l > 16 then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read burst of " & integer'image(l)
+                     & " beats exceeds the AXI3 cap of 16" severity error;
+              end if;
+              if a mod BST_BEAT_B /= 0 then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read address " & integer'image(a)
+                     & " is not beat aligned" severity error;
+              end if;
+              if (a mod 4096) + l*BST_BEAT_B > 4096 then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read burst at " & integer'image(a)
+                     & " crosses a 4 KB boundary" severity error;
+              end if;
+              if a/BST_BEAT_B + l > BST_BEATS then
+                bst_bad <= bst_bad + 1;
+                report "tb_llama_top: bst read at " & integer'image(a)
+                     & " runs past the modelled state memory" severity error;
+              else
+                ridx := a / BST_BEAT_B; rleft := l; rbeat := 0;
+                rbusy := true; bst_arready <= '0';
+              end if;
+            end if;
+          else
+            if bst_rvalid = '0' or bst_rready = '1' then
+              if rbeat < rleft then
+                bst_rdata  <= mem(ridx + rbeat);
+                bst_rvalid <= '1';
+                if rbeat = rleft - 1 then bst_rlast <= '1';
+                else                      bst_rlast <= '0'; end if;
+                rbeat := rbeat + 1;
+              else
+                bst_rvalid <= '0'; bst_rlast <= '0';
+                rbusy := false; bst_arready <= '1';
+              end if;
+            end if;
+          end if;
+        else
+          -- BST_RD_LAT > 0 (plan 2026-12-02-jc-norm-wide Task 3): a PIPELINED read
+          -- latency.  Up to four accepted ARs wait in a queue, each released
+          -- BST_RD_LAT cycles after its accept, so back-to-back bursts overlap their
+          -- latency as an HBM pseudo-channel does.  Same four refusals as above.
+          lcyc := lcyc + 1;
           if bst_arvalid = '1' and bst_arready = '1' then
             a := to_integer(unsigned(bst_araddr));
             l := to_integer(unsigned(bst_arlen)) + 1;
-            -- The FK33's HBM slave is AXI3: ARLEN is 4 bits, so a 17-beat
-            -- burst does not fail, it silently becomes a 1-beat burst.
             if l > 16 then
               bst_bad <= bst_bad + 1;
               report "tb_llama_top: bst read burst of " & integer'image(l)
@@ -1840,23 +1967,35 @@ begin
               report "tb_llama_top: bst read at " & integer'image(a)
                    & " runs past the modelled state memory" severity error;
             else
-              ridx := a / BST_BEAT_B; rleft := l; rbeat := 0;
-              rbusy := true; bst_arready <= '0';
+              lq_i(lq_n) := a / BST_BEAT_B; lq_l(lq_n) := l;
+              lq_t(lq_n) := lcyc + BST_RD_LAT;
+              lq_n := lq_n + 1;
             end if;
           end if;
-        else
-          if bst_rvalid = '0' or bst_rready = '1' then
-            if rbeat < rleft then
-              bst_rdata  <= mem(ridx + rbeat);
-              bst_rvalid <= '1';
-              if rbeat = rleft - 1 then bst_rlast <= '1';
-              else                      bst_rlast <= '0'; end if;
-              rbeat := rbeat + 1;
-            else
-              bst_rvalid <= '0'; bst_rlast <= '0';
-              rbusy := false; bst_arready <= '1';
+          if not rbusy then
+            bst_rvalid <= '0'; bst_rlast <= '0';
+            if lq_n > 0 and lcyc >= lq_t(0) then
+              ridx := lq_i(0); rleft := lq_l(0); rbeat := 0; rbusy := true;
+              for q in 0 to 2 loop
+                lq_i(q) := lq_i(q+1); lq_l(q) := lq_l(q+1); lq_t(q) := lq_t(q+1);
+              end loop;
+              lq_n := lq_n - 1;
+            end if;
+          else
+            if bst_rvalid = '0' or bst_rready = '1' then
+              if rbeat < rleft then
+                bst_rdata  <= mem(ridx + rbeat);
+                bst_rvalid <= '1';
+                if rbeat = rleft - 1 then bst_rlast <= '1';
+                else                      bst_rlast <= '0'; end if;
+                rbeat := rbeat + 1;
+              else
+                bst_rvalid <= '0'; bst_rlast <= '0';
+                rbusy := false;
+              end if;
             end if;
           end if;
+          if lq_n < 4 then bst_arready <= '1'; else bst_arready <= '0'; end if;
         end if;
 
         -- ---- WRITE -----------------------------------------------------

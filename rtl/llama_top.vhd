@@ -377,6 +377,17 @@ entity llama_top is
     -- loop restores the scale EXCEPT a real norm.  See PART 6.
     NORM_REAL  : boolean  := false;
     NORM_LANES : positive := 4;      -- must divide SHAPE.hidden
+    -- THE NORM ON THE GROUP PORTS (spec 2026-12-02-jc-norm-wide-design, plan Tasks 6-9).
+    -- With NORM_WIDE the `gvr` adapter loads x through the region file's LANES-wide group
+    -- READ port and writes the result back through the group WRITE port, NORM_LANES
+    -- elements a beat, and the HBM gain fetch (`gwh`) drains NORM_LANES elements a cycle
+    -- into rmsnorm_bf_mem's wide face (WIDE_IO).  MEASURED in the spike: the narrow op is
+    -- max(N+2, F+N) + 1 + (3N/L+54) + (N+4) cycles, and the gain drain, not the region
+    -- read, sets the first phase, so both had to move.  Values are untouched: the unit's
+    -- state machine and sum order do not see the generic.  Requires NORM_REAL, NORM_HBM,
+    -- `LANES mod NORM_LANES = 0` and `16 mod NORM_LANES = 0` (CHK_NORM_WIDE).  FALSE
+    -- elaborates what the file did before it existed.
+    NORM_WIDE  : boolean  := false;
     -- The norm unit's internal Q, left at ITS OWN default.  Do not raise it
     -- to move the P6 count: measured above, it moves the count and does not
     -- remove the mechanism.  Since 2026-09-19 the unit is rmsnorm_bf_mem,
@@ -1324,6 +1335,28 @@ architecture rtl of llama_top is
   -- per-lane write enables, none of which are the unit's business.
   constant SWG_GRP : positive := SWG_LANES;
 
+  -- THE NORM LEVER'S ELABORATION PIN (plan 2026-12-02-jc-norm-wide Task 6), written against
+  -- the configuration ASKED FOR, like CHK_SWG_WIDE.  Negative -- an elaboration error in
+  -- GHDL and Vivado -- when NORM_WIDE is set and any of:
+  --   * NORM_REAL is false (no rmsnorm_bf_mem to load; the `gv` stand-in has no wide face);
+  --   * NORM_HBM is false (the table loader `gwl` drains one element a cycle and is not
+  --     widened; the card is NORM_HBM);
+  --   * NORM_LANES does not divide LANES (a beat must fill whole group-port lanes);
+  --   * NORM_LANES does not divide 16 (the gain drain splits a 16-element HBM beat into
+  --     whole groups);
+  --   * SHAPE.hidden is not a multiple of LANES (the group address is element / LANES).
+  -- Elements per beat on the norm adapter's faces: NORM_LANES wide, 1 narrow.
+  function norm_grp(w : boolean) return positive is
+  begin
+    if w then return NORM_LANES; end if;
+    return 1;
+  end function;
+  constant CHK_NORM_WIDE : natural :=
+    0 - boolean'pos(NORM_WIDE)
+        * (boolean'pos(not NORM_REAL) + boolean'pos(not NORM_HBM)
+           + (LANES mod NORM_LANES) + (16 mod NORM_LANES)
+           + (SHAPE.hidden mod LANES));
+
   -- ---- D core ----------------------------------------------------------
   signal go_walk    : std_logic;
   -- `tok_done` is a PORT and this file has to act on it, so the driver is an
@@ -1547,6 +1580,16 @@ architecture rtl of llama_top is
   signal sw_addr  : unsigned(GA_W-1 downto 0) := (others => '0');
   signal sw_be    : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal sw_data  : std_logic_vector(LANES*MANT_W-1 downto 0)
+                  := (others => '0');
+  -- The norm adapter's group READ and WRITE faces (NORM_WIDE), driven by `gvr`'s S_RD and
+  -- S_WR.  Declared here for the reason `swr_*`/`sw_*` are (the muxes cannot see into a
+  -- generate) and tied off so every other configuration presents a constant to the muxes.
+  signal nrr_en   : std_logic := '0';
+  signal nrr_addr : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal nrw_we   : std_logic := '0';
+  signal nrw_addr : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal nrw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
+  signal nrw_data : std_logic_vector(LANES*MANT_W-1 downto 0)
                   := (others => '0');
   signal vres_exp : signed(EXP_W-1 downto 0);
 
@@ -1979,7 +2022,8 @@ begin
   -- name, which is why TRACK WIDEDRAIN had to introduce `wg_reg` at all.
   wgmux : process(act_unit, act_vop, aw_we, aw_reg, aw_addr, aw_be, aw_data,
                   vw_we, vw_addr, vw_be, vw_data, v_reg_d,
-                  sw_we, sw_addr, sw_be, sw_data) is
+                  sw_we, sw_addr, sw_be, sw_data,
+                  nrw_we, nrw_addr, nrw_be, nrw_data) is
   begin
     if A_DRAIN_WIDE and act_unit = U_A then
       w_we   <= aw_we;
@@ -1993,6 +2037,15 @@ begin
       w_addr <= sw_addr;
       w_be   <= sw_be;
       w_data <= sw_data;
+    -- THE NORM ADAPTER, FOURTH CLIENT (NORM_WIDE, plan 2026-12-02-jc-norm-wide Task 7).
+    -- Selected on the same (act_unit, act_vop) pair as the SwiGLU arm, so the residual
+    -- keeps the port on its own ops; `gvr` writes the D-vec destination, `v_reg_d`.
+    elsif NORM_WIDE and act_unit = U_V and act_vop = V_NORM then
+      w_we   <= nrw_we;
+      wg_reg <= v_reg_d;
+      w_addr <= nrw_addr;
+      w_be   <= nrw_be;
+      w_data <= nrw_data;
     else
       w_we   <= vw_we;
       wg_reg <= v_reg_d;
@@ -2009,7 +2062,7 @@ begin
   -- false this process reduces to two wires -- textually what the file had.
   -- ----------------------------------------------------------------------
   rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr,
-                  ar_en, ar_addr) is
+                  ar_en, ar_addr, nrr_en, nrr_addr) is
   begin
     if A_X_WIDE and act_unit = U_A then
       r_en   <= ar_en;
@@ -2017,6 +2070,9 @@ begin
     elsif SWG_WIDE and act_unit = U_V and act_vop = V_SWG then
       r_en   <= swr_en;
       r_addr <= swr_addr;
+    elsif NORM_WIDE and act_unit = U_V and act_vop = V_NORM then
+      r_en   <= nrr_en;
+      r_addr <= nrr_addr;
     else
       r_en   <= vrd_en;
       r_addr <= vrd_addr;
@@ -2065,7 +2121,7 @@ begin
   -- ----------------------------------------------------------------------
   greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel, ar_sel : boolean;
+    variable a_sel, s_sel, ar_sel, n_sel : boolean;
   begin
     if rising_edge(clk) then
       a_sel := A_DRAIN_WIDE and act_unit = U_A;
@@ -2075,10 +2131,12 @@ begin
              & "pointing elsewhere.  A's x copy reads another client's address."
         severity failure;
       s_sel := SWG_WIDE and act_unit = U_V and act_vop = V_SWG;
+      n_sel := NORM_WIDE and act_unit = U_V and act_vop = V_NORM;
       nw := 0;
       if aw_we = '1' then nw := nw + 1; end if;
       if vw_we = '1' then nw := nw + 1; end if;
       if sw_we = '1' then nw := nw + 1; end if;
+      if nrw_we = '1' then nw := nw + 1; end if;
       assert nw <= 1
         report "llama_top: two clients requested the group WRITE port in "
              & "the same cycle.  The mux honours one of them and the other "
@@ -2093,7 +2151,21 @@ begin
              & "port while the mux was pointing elsewhere.  Its write-back "
              & "beat was DROPPED."
         severity failure;
-      assert not (vw_we = '1' and (a_sel or s_sel))
+      assert not (nrw_we = '1' and not n_sel)
+        report "llama_top: the norm adapter requested the group WRITE port "
+             & "while the mux was pointing elsewhere.  Its write-back beat "
+             & "was DROPPED."
+        severity failure;
+      assert not (nrr_en = '1' and not n_sel)
+        report "llama_top: the norm adapter requested the group READ port "
+             & "while the mux was pointing elsewhere.  It will consume "
+             & "whatever the other client's address returned."
+        severity failure;
+      assert not (vrd_en = '1' and n_sel)
+        report "llama_top: seq_vec_res requested the group READ port while "
+             & "the mux was pointing at the norm adapter."
+        severity failure;
+      assert not (vw_we = '1' and (a_sel or s_sel or n_sel))
         report "llama_top: seq_vec_res requested the group WRITE port while "
              & "the mux was pointing at another client.  A residual beat "
              & "was DROPPED, and the residual is the block spine."
@@ -2131,6 +2203,13 @@ begin
                  & "requesting the group WRITE port and the port is not "
                  & "carrying its beat.  The mux honoured somebody else."
             severity failure;
+        elsif nrw_we = '1' then
+          assert w_we = '1' and wg_reg = v_reg_d and w_addr = nrw_addr
+                 and w_be = nrw_be and w_data = nrw_data
+            report "llama_top: the norm adapter was the only client "
+                 & "requesting the group WRITE port and the port is not "
+                 & "carrying its beat.  The mux honoured somebody else."
+            severity failure;
         elsif vw_we = '1' then
           assert w_we = '1' and wg_reg = v_reg_d and w_addr = vw_addr
                  and w_be = vw_be and w_data = vw_data
@@ -2153,6 +2232,12 @@ begin
         elsif swr_en = '1' then
           assert r_en = '1' and r_addr = swr_addr
             report "llama_top: the SwiGLU adapter was the only client "
+                 & "requesting the group READ port and the port is not "
+                 & "carrying its address."
+            severity failure;
+        elsif nrr_en = '1' then
+          assert r_en = '1' and r_addr = nrr_addr
+            report "llama_top: the norm adapter was the only client "
                  & "requesting the group READ port and the port is not "
                  & "carrying its address."
             severity failure;
@@ -3215,6 +3300,15 @@ begin
       signal o_rd   : std_logic_vector(MANT_W-1 downto 0);
       signal rav    : std_logic := '0';   -- an o_ra is being presented
       signal rav_d  : std_logic := '0';   -- ... and its datum is due now
+      -- NORM_WIDE: the unit's wide faces.  `xg_*` from S_RD, `nwg_*` from the HBM gain drain
+      -- (`gwh`), `o_gd` read by S_WR.  Unused (constant) when NORM_WIDE is false.
+      signal xg_we  : std_logic := '0';
+      signal xg_wa  : std_logic_vector(LOG2N-1 downto 0) := (others => '0');
+      signal xg_wd  : std_logic_vector(NORM_LANES*MANT_W-1 downto 0) := (others => '0');
+      signal nwg_we : std_logic := '0';
+      signal nwg_wa : std_logic_vector(LOG2N-1 downto 0) := (others => '0');
+      signal nwg_wd : std_logic_vector(NORM_LANES*MANT_W-1 downto 0) := (others => '0');
+      signal o_gd   : std_logic_vector(NORM_LANES*MANT_W-1 downto 0);
 
       -- THE GAIN-LOAD INTERLOCK, PROMOTED OUT OF THE LOADER.
       --
@@ -3399,14 +3493,16 @@ begin
       -- what licenses comparing the two rows.  DSP-neutral, BRAM-neutral,
       -- timing-identical at this period; +3.5% LUT.
       u_rms : entity work.rmsnorm_bf_mem
-        generic map(N => NN, LANES => NORM_LANES, Q => NORM_Q)
+        generic map(N => NN, LANES => NORM_LANES, Q => NORM_Q, WIDE_IO => NORM_WIDE)
         port map(
           clk => clk, rst => rst, start => r_go,
           x_we => x_we, x_waddr => x_wa, x_wdata => x_wd, x_exp => r_xe,
           w_we => nw_we, w_waddr => nw_wa, w_wdata => nw_wd,
           w_exp => NORM_W_EXP,
+          x_gwe => xg_we, x_gaddr => xg_wa, x_gdata => xg_wd,
+          w_gwe => nwg_we, w_gaddr => nwg_wa, w_gdata => nwg_wd,
           done => r_done,
-          o_raddr => o_ra, o_rdata => o_rd, o_exp => r_oe,
+          o_raddr => o_ra, o_rdata => o_rd, o_gdata => o_gd, o_exp => r_oe,
           w_active => r_wact);
 
       -- THE DEADLINE CHECK, AT THE INSTANT THE DEADLINE ACTUALLY IS.
@@ -4059,10 +4155,27 @@ begin
         constant bad_norm_hbm_nn_not_16_multiple : natural := 0 - (NN mod 16);
         constant bad_norm_hbm_without_norm_real : natural
                := 0 - boolean'pos(not NORM_REAL);
+        -- NORM_WIDE (plan 2026-12-02-jc-norm-wide Task 9).  SB = sub-beats per 256-bit
+        -- beat (16 elements / NORM_LANES per cycle); 16 when narrow, so every count below
+        -- is what it was.  NF_OUT = bursts outstanding: 2 narrow (unchanged), 4 wide,
+        -- because a 16-beat burst drains in 16*SB cycles, 32 at NORM_LANES 8, close to
+        -- the first-beat latency.
+        function sb_of(w : boolean) return positive is
+        begin
+          if w then return 16 / NORM_LANES; end if;
+          return 16;
+        end function;
+        function nfo_of(w : boolean) return positive is
+        begin
+          if w then return 4; end if;
+          return 2;
+        end function;
+        constant SB     : positive := sb_of(NORM_WIDE);
+        constant NF_OUT : positive := nfo_of(NORM_WIDE);
         signal fa    : unsigned(32 downto 0) := (others => '0');
         signal rem_b : natural range 0 to NBEAT := 0;   -- beats not yet requested
         signal blen  : natural range 1 to 16 := 16;     -- the burst being requested
-        signal outst : natural range 0 to 3 := 0;
+        signal outst : natural range 0 to NF_OUT+1 := 0;
         signal arv   : std_logic := '0';
         signal want  : std_logic := '0';
         signal hb    : std_logic_vector(255 downto 0) := (others => '0');
@@ -4072,10 +4185,17 @@ begin
         signal wa_r  : natural range 0 to NN-1 := 0;
         signal wd_r  : std_logic_vector(MANT_W-1 downto 0) := (others => '0');
         signal rrdy  : std_logic;
+        -- the wide drain's registered face into rmsnorm_bf_mem's `w_g*` (NORM_WIDE)
+        signal gwe_r : std_logic := '0';
+        signal gwa_r : natural range 0 to NN-1 := 0;
+        signal gwd_r : std_logic_vector(NORM_LANES*MANT_W-1 downto 0) := (others => '0');
       begin
         nw_we <= we_r;
         nw_wa <= std_logic_vector(to_unsigned(wa_r, LOG2N));
         nw_wd <= wd_r;
+        nwg_we <= gwe_r;
+        nwg_wa <= std_logic_vector(to_unsigned(gwa_r, LOG2N));
+        nwg_wd <= gwd_r;
         nf_arvalid <= arv;
         nf_araddr  <= std_logic_vector(fa);
         nf_arlen   <= std_logic_vector(to_unsigned(blen - 1, 8));
@@ -4091,7 +4211,11 @@ begin
         begin
           if rising_edge(clk) then
             we_r <= '0';
+            gwe_r <= '0';
             if we_r = '1' and wa_r = NN-1 then
+              wbusy <= '0';
+            end if;
+            if gwe_r = '1' and gwa_r = NN-NORM_LANES then
               wbusy <= '0';
             end if;
             if rst = '1' then
@@ -4114,7 +4238,7 @@ begin
                   rem_b <= rem_b - blen;
                   o     := o + 1;
                 end if;
-              elsif want = '1' and nf_own = '1' and rem_b > 0 and outst < 2 then
+              elsif want = '1' and nf_own = '1' and rem_b > 0 and outst < NF_OUT then
                 to4k := (4096 - to_integer(fa(11 downto 0))) / 32;
                 l := 16;
                 if rem_b < l then l := rem_b; end if;
@@ -4123,7 +4247,16 @@ begin
                 arv  <= '1';
               end if;
               -- Drain the holding register, one element per cycle.
-              if hcnt > 0 then
+              if hcnt > 0 and NORM_WIDE then
+                -- NORM_WIDE: NORM_LANES elements a cycle, element `el` in lane 0.
+                gwe_r <= '1';
+                gwa_r <= el;
+                gwd_r <= hb(NORM_LANES*MANT_W-1 downto 0);
+                hb    <= std_logic_vector(to_unsigned(0, NORM_LANES*MANT_W))
+                         & hb(255 downto NORM_LANES*MANT_W);
+                el    <= el + NORM_LANES;
+                hcnt  <= hcnt - 1;
+              elsif hcnt > 0 then
                 we_r <= '1';
                 wa_r <= el;
                 wd_r <= hb(MANT_W-1 downto 0);
@@ -4134,7 +4267,7 @@ begin
               -- R: a new beat overrides the shift above.
               if nf_rvalid = '1' and rrdy = '1' then
                 hb   <= nf_rdata;
-                hcnt <= 16;
+                hcnt <= SB;
                 if nf_rlast = '1' then o := o - 1; end if;
                 if nf_rresp /= "00" then nerr <= '1'; end if;
               end if;
@@ -4166,12 +4299,21 @@ begin
         variable oe : integer := 0;
         variable ssq : unsigned(63 downto 0) := (others => '0');
         variable sqp : signed(2*MANT_W-1 downto 0);
+        -- NORM_WIDE: beats per pass, and the beat's first lane inside the group port.
+        variable ng    : natural range 0 to NN := 0;
+        variable lane0 : natural range 0 to LANES-1 := 0;
+        variable xs    : signed(MANT_W-1 downto 0);
       begin
         if rising_edge(clk) then
           tk    <= '0';
           p_pub <= '0';
           r_go <= '0';
           x_we <= '0';
+          if NORM_WIDE then
+            xg_we  <= '0';
+            nrr_en <= '0';
+            nrw_we <= '0';
+          end if;
           ur_en(NUNIT+vi) <= '0';
           uw_en(NUNIT+vi) <= '0';
           if rst = '1' then
@@ -4210,12 +4352,45 @@ begin
                   end if;
                   k    := 0;
                   ssq  := (others => '0');
+                  ng   := n / NORM_LANES;
                   st   := S_RD;
                 end if;
 
               -- Two edges of read latency, and the loop runs to n+1 so the
               -- pipeline drains.  See READ_LATENCY in the region-file header.
               when S_RD =>
+                -- NORM_WIDE (plan 2026-12-02-jc-norm-wide Task 8): `gsr`'s wide S_RD.
+                -- Beat k reads the group READ port at `(k*NORM_LANES)/LANES`, region
+                -- `v_reg_a` (cm_rega), and two edges later writes NORM_LANES words of
+                -- `x_rdata` into every bank of the unit's `x` at element (k-2)*NORM_LANES.
+                -- The magnitude tap adds the beat's NORM_LANES squares: an exact integer
+                -- sum, so its order is immaterial, and it is observation only.
+                if NORM_WIDE then
+                  if k < ng then
+                    nrr_en   <= '1';
+                    nrr_addr <= to_unsigned((k*NORM_LANES)/LANES, GA_W);
+                  end if;
+                  if k >= 2 then
+                    lane0 := ((k-2)*NORM_LANES) mod LANES;
+                    xg_we <= '1';
+                    xg_wa <= std_logic_vector(to_unsigned((k-2)*NORM_LANES, LOG2N));
+                    for i in 0 to NORM_LANES-1 loop
+                      xs := signed(x_rdata((lane0+i+1)*MANT_W-1 downto (lane0+i)*MANT_W));
+                      xg_wd((i+1)*MANT_W-1 downto i*MANT_W) <= std_logic_vector(xs);
+                      sqp := xs * xs;
+                      ssq := ssq + unsigned(resize(sqp, 64));
+                    end loop;
+                  end if;
+                  if k = ng+1 then
+                    k := 0;
+                    p_pub <= '1';
+                    p_ssq <= ssq;
+                    p_n   <= to_unsigned(n, 16);
+                    st := S_GO;
+                  else
+                    k := k + 1;
+                  end if;
+                else
                 if k < n then
                   ur_en(NUNIT+vi)   <= '1';
                   ur_reg(NUNIT+vi)  <= to_integer(unsigned(v_reg_a(6 downto 0)));
@@ -4249,6 +4424,7 @@ begin
                   st := S_GO;
                 else
                   k := k + 1;
+                end if;
                 end if;
 
               -- One cycle of `start`, AND THE GAIN-LOAD INTERLOCK.
@@ -4309,6 +4485,37 @@ begin
               -- means the word beside it is the one `kw` wants.  The unit is
               -- idle across this whole pass, so nothing is moving underneath.
               when S_WR =>
+                -- NORM_WIDE: `gsr`'s wide S_WR.  `o_ra = k*NORM_LANES` puts every `o` bank
+                -- at that offset on `o_gd` two cycles later (rav -> rav_d, as below), and
+                -- the beat goes out on the group WRITE port with NORM_LANES byte-lanes
+                -- enabled at lane0, to the D-vec destination `v_reg_d`.
+                if NORM_WIDE then
+                  if k < ng then
+                    o_ra <= std_logic_vector(to_unsigned(k*NORM_LANES, LOG2N));
+                    rav  <= '1';
+                    k    := k + 1;
+                  else
+                    rav  <= '0';
+                  end if;
+                  rav_d <= rav;
+                  if rav_d = '1' then
+                    lane0    := (kw*NORM_LANES) mod LANES;
+                    nrw_we   <= '1';
+                    nrw_addr <= to_unsigned((kw*NORM_LANES)/LANES, GA_W);
+                    for i in 0 to LANES-1 loop
+                      if i >= lane0 and i < lane0 + NORM_LANES then
+                        nrw_be(i) <= '1';
+                        nrw_data((i+1)*MANT_W-1 downto i*MANT_W)
+                          <= o_gd((i-lane0+1)*MANT_W-1 downto (i-lane0)*MANT_W);
+                      else
+                        nrw_be(i) <= '0';
+                        nrw_data((i+1)*MANT_W-1 downto i*MANT_W) <= (others => '0');
+                      end if;
+                    end loop;
+                    if kw = ng-1 then kw := 0; st := S_DONE;
+                    else kw := kw + 1; end if;
+                  end if;
+                else
                 if k < n then
                   o_ra <= std_logic_vector(to_unsigned(k, LOG2N));
                   rav  <= '1';
@@ -4325,6 +4532,7 @@ begin
                   if kw = n-1 then kw := 0; st := S_DONE;
                   else kw := kw + 1; end if;
                 end if;
+                end if;
 
               when S_DONE =>
                 dn   <= '1';
@@ -4338,6 +4546,93 @@ begin
           end if;
         end if;
       end process;
+
+      -- THE NORM'S CYCLE CHECK (plan 2026-12-02-jc-norm-wide Task 10).  SIMULATION ONLY
+      -- (translate_off): it drives nothing.  NORM_WIDE moves cycles and must not move a
+      -- value, so the value rows cannot see a wide arm that silently fell back to one element
+      -- a cycle, or a gain drain with bubbles: they would pass, slow.  This names each phase
+      -- of every norm op and refuses the phases the spec's model fixes exactly:
+      --   rd_end   = NB + 2     (S_RD, NB = NN or NN/NORM_LANES beats)
+      --   wr       = NB + 4     (S_WR, r_done to dn)
+      --   drain    <= NB + DRAIN_SLACK, from the first gain beat to `wbusy` falling: the
+      --              drain moves NN/NB elements a cycle, plus at most one cycle per HBM
+      --              beat of refill gap (DRAIN_SLACK = NN/16).  A one-element-a-cycle drain
+      --              under NORM_WIDE takes NN and fails it at every NORM_LANES >= 2.
+      --   gain     = NB writes into the unit's `w` bank between the accept and `r_go`
+      --              (NORM_HBM): `wbusy` falling early lets the run start with the gain
+      --              short, and S_GO's interlock cannot see it because it reads `wbusy`
+      --              itself (sim/mutate_norm_wide.sh M12, which survived without this).
+      -- One NORMW_CYC line per op: the spike's NORMPROBE, kept.
+      -- pragma translate_off
+      ncyc : process(clk) is
+        constant NB          : positive := NN / norm_grp(NORM_WIDE);
+        constant DRAIN_SLACK : natural  := NN / 16;
+        variable cyc : natural := 0;
+        variable t_tk, t_f, t_rd, t_wb, t_go, t_rdn : natural := 0;
+        variable seen_f : boolean := false;
+        variable wb_d, dn_d : std_logic := '0';
+        variable gw_n : natural := 0;
+        -- the HBM first-beat time means nothing without NORM_HBM (the table loader)
+        function nw_img(h : boolean; v : integer) return string is
+        begin
+          if h then return integer'image(v); end if;
+          return "n/a";
+        end function;
+      begin
+        if rising_edge(clk) then
+          cyc := cyc + 1;
+          if rst = '1' then
+            seen_f := false; wb_d := '0'; dn_d := '0';
+          else
+            if tk = '1' then t_tk := cyc; seen_f := false; gw_n := 0; end if;
+            if (NORM_WIDE and nwg_we = '1') or (not NORM_WIDE and nw_we = '1') then
+              gw_n := gw_n + 1;
+            end if;
+            if NORM_HBM and not seen_f and nf_rvalid = '1' and nf_rready = '1' then
+              t_f := cyc; seen_f := true;
+            end if;
+            if p_pub = '1' then t_rd := cyc; end if;
+            if wb_d = '1' and wbusy = '0' then t_wb := cyc; end if;
+            if r_go = '1' then
+              t_go := cyc;
+              assert not NORM_HBM or gw_n = NB
+                report "llama_top: the norm unit started with " & integer'image(gw_n)
+                     & " of its " & integer'image(NB) & " gain writes landed."
+                severity failure;
+            end if;
+            if r_done = '1' then t_rdn := cyc; end if;
+            if dn = '1' and dn_d = '0' then
+              report "llama_top: NORMW_CYC N " & integer'image(NN)
+                   & " L " & integer'image(NORM_LANES)
+                   & " wide " & boolean'image(NORM_WIDE)
+                   & " rd_end " & integer'image(t_rd - t_tk)
+                   & " first_gain " & nw_img(NORM_HBM, t_f - t_tk)
+                   & " wbusy_fall " & integer'image(t_wb - t_tk)
+                   & " go " & integer'image(t_go - t_tk)
+                   & " unit " & integer'image(t_rdn - t_go)
+                   & " wr " & integer'image(cyc - t_rdn)
+                   & " tk_to_dn " & integer'image(cyc - t_tk)
+                severity note;
+              assert t_rd - t_tk = NB + 2
+                report "llama_top: the norm's read phase took "
+                     & integer'image(t_rd - t_tk) & " cycles, the model says "
+                     & integer'image(NB + 2) & "." severity failure;
+              assert cyc - t_rdn = NB + 4
+                report "llama_top: the norm's write-back took "
+                     & integer'image(cyc - t_rdn) & " cycles, the model says "
+                     & integer'image(NB + 4) & "." severity failure;
+              assert not NORM_HBM or t_wb - t_f <= NB + DRAIN_SLACK
+                report "llama_top: the norm's HBM gain drain took "
+                     & integer'image(t_wb - t_f) & " cycles from its first beat, "
+                     & "the bound is " & integer'image(NB + DRAIN_SLACK)
+                     & ".  It is draining narrower than NORM_LANES, or starving."
+                severity failure;
+            end if;
+            wb_d := wbusy; dn_d := dn;
+          end if;
+        end if;
+      end process;
+      -- pragma translate_on
     end generate;
 
     -- ====================================================================

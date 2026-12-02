@@ -1146,3 +1146,60 @@ def test_swg_build_card_checks_the_trace_before_levers_ok():
     i = t.index("jccard_swg_lever_checks $_slv $logtxt")
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
     assert i < j < t.index('puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv')
+
+
+# ---- spec 2026-12-02-jc-norm-wide-design section 2 item 7: JC_NORM_LEVERS ---------------
+_NORM_SWG = dict(_SWG_BLV, JC_SWG_LEVERS="1")
+
+
+def _dry_norm(root, env):
+    e = dict(env)
+    e.setdefault("JC_SWG_LEVERS", "")
+    e.setdefault("JC_NORM_LEVERS", "")
+    return _dry_env(root, e)
+
+
+def test_norm_levers_reach_gen_fk33_card_with_their_plan_line(tmp_path):
+    r = _dry_norm(str(tmp_path / "a"), dict(_NORM_SWG, JC_NORM_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_NORM_LEVERS JC_NORM_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_NORM_PLAN generics=NORM_WIDE:1,NORM_LANES:8 "
+                     r"check=every_occurrence\(refuse\) rmsnorm_bf_mem=LANES:8,WIDE_IO:1$",
+                     r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_MODEL=QWEN38_27B FK33_B_LEVERS=1 FK33_B_NB_ENG=1 FK33_SWG_LEVERS=1 "
+                     r"FK33_NORM_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    # the control: the SwiGLU lever alone passes nothing for the norm and prints no plan
+    r = _dry_norm(str(tmp_path / "b"), _NORM_SWG)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_NORM_LEVERS JC_NORM_LEVERS=\(unset\)$", r.stdout, re.M), r.stdout
+    assert "FK33_NORM_LEVERS=1" not in r.stdout and "JCCARD_NORM_PLAN" not in r.stdout, r.stdout
+    assert re.search(r"FK33_SWG_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+
+
+def test_norm_levers_refusals(tmp_path):
+    for i, (env, msg) in enumerate((
+            (dict(_SWG_BLV, JC_NORM_LEVERS="1"), "JC_NORM_LEVERS=1 needs JC_SWG_LEVERS=1"),
+            ({"JC_NORM_LEVERS": "1"}, "JC_NORM_LEVERS=1 needs JC_SWG_LEVERS=1"),
+            (dict(_NORM_SWG, JC_NORM_LEVERS="2"), "JC_NORM_LEVERS=2 is 0 or 1"))):
+        r = _dry_norm(str(tmp_path / ("r%d" % i)), env)
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout, re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+
+
+def test_norm_levers_unset_in_both_generator_commands_and_recorded(tmp_path):
+    r = _dry_norm(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_NORM_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+    assert re.search(r"-u FK33_NORM_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout), r.stdout
+    t = _run_card_text()
+    assert 'echo "jc_norm_levers=${JC_NORM_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_NORM_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t), "resume must refuse it"
+
+
+def test_norm_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    assert re.search(r"regexp -line \{\^#\\s\+env\\s\+JC_NORM_LEVERS", t)
+    i = t.index("jccard_norm_lever_checks $_nlv $logtxt")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv')

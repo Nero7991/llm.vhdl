@@ -212,6 +212,63 @@ proc jccard_swg_lever_checks {levers text} {
   return $out
 }
 
+# ---- spec 2026-12-02-jc-norm-wide-design section 2 item 7: the norm on the group ports ------
+# jccard_norm_lever_checks <levers> <text>: {{name value ok detail} ...}.  NORM_WIDE and
+# NORM_LANES are read from fk33_llama_top's OWN elaborations (jccard_module_params), not from
+# every bind line in the trace: attn_block binds a generic also named NORM_LANES, at 1
+# (MEASURED, jccard_swgw1 jcc_card_0.vds line 578), so a global "every NORM_LANES is 8" would
+# refuse every real log.  Under JC_NORM_LEVERS=1 every fk33_llama_top elaboration binds
+# NORM_WIDE 1 and NORM_LANES 8, and every rmsnorm_bf_mem elaboration LANES 8 and WIDE_IO 1;
+# a missing line is refused.  With the lever off: the top's NORM_WIDE absent or 0 and
+# NORM_LANES absent or 4 (the wrapper does not name them), and every rmsnorm_bf_mem LANES 4
+# with WIDE_IO 0 or absent (absent: a tree before the generic existed, jccard_swgw1).
+proc jccard_norm_lever_checks {levers text} {
+  set out {}
+  set tops [jccard_module_params {fk33_llama_top(?:__parameterized[0-9]+)?} $text]
+  set tw [expr {$levers ? {NORM_WIDE 1 NORM_LANES 8} : {NORM_WIDE 0 NORM_LANES 4}}]
+  if {[llength $tops] == 0} {
+    lappend out [list fk33_llama_top none 0 "no fk33_llama_top elaboration in the trace"]
+  }
+  foreach {g w} $tw {
+    if {[llength $tops] == 0} { continue }
+    set vals {}
+    foreach d $tops {
+      lappend vals [expr {[dict exists $d $g] ? [dict get $d $g] : "(missing)"}]
+    }
+    set bad 0
+    foreach v $vals {
+      if {$v eq [list $w]} { continue }
+      if {!$levers && $v eq "(missing)"} { continue }
+      set bad 1
+    }
+    lappend out [list $g $w [expr {!$bad}] "fk33_llama_top x[llength $tops]: {[join $vals { }]}"]
+  }
+  set mods [jccard_module_params {rmsnorm_bf_mem(?:__parameterized[0-9]+)?} $text]
+  set uw [expr {$levers ? {LANES 8 WIDE_IO 1} : {LANES 4 WIDE_IO 0}}]
+  set lbl {}
+  foreach {g w} $uw { lappend lbl "$g:$w" }
+  set lbl [join $lbl ,]
+  if {[llength $mods] == 0} {
+    lappend out [list rmsnorm_bf_mem none 0 "no rmsnorm_bf_mem elaboration in the trace"]
+  } else {
+    set bad {}
+    foreach d $mods {
+      foreach {g w} $uw {
+        set v [expr {[dict exists $d $g] ? [dict get $d $g] : "(missing)"}]
+        if {$v eq [list $w]} { continue }
+        if {!$levers && $g eq "WIDE_IO" && $v eq "(missing)"} { continue }
+        lappend bad "$g={$v}"
+      }
+    }
+    if {[llength $bad]} {
+      lappend out [list rmsnorm_bf_mem $lbl 0 "[llength $mods] elaboration(s), expected $lbl in every one, got [join $bad { }]"]
+    } else {
+      lappend out [list rmsnorm_bf_mem $lbl 1 "[llength $mods] elaboration(s), all $lbl"]
+    }
+  }
+  return $out
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -226,6 +283,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     exit 0
   }
   # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl norm_checks <levers 0|1> <file>`: one CHECK line per check
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "norm_checks"} {
+    lassign $argv - lv f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_norm_lever_checks $lv $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
   if {[llength $argv] == 3 && [lindex $argv 0] eq "swg_checks"} {
     lassign $argv - lv f
     set fh [open $f]; set text [read $fh]; close $fh

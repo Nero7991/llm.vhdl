@@ -148,6 +148,8 @@ def stamp_inputs(env=None):
     # are pinned byte-identical (test_gen_jc_card.py, swg_ tests).  An absent row is unset:
     # build_card.tcl reads it that way.
     swg = [("env", SWG_LEVERS_ENV, "1")] if swg_levers(env) else []
+    # JC_NORM_LEVERS the same way (spec 2026-12-02-jc-norm-wide-design section 2 item 7).
+    swg += [("env", NORM_LEVERS_ENV, "1")] if norm_levers(env) else []
     return swg + [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
             ("env", B_LEVERS_ENV, env.get(B_LEVERS_ENV) or None),
             ("env", B_NB_ENG_ENV, env.get(B_NB_ENG_ENV) or None),
@@ -445,6 +447,23 @@ def swg_levers(env=None):
     return lv
 
 
+NORM_LEVERS_ENV = "JC_NORM_LEVERS"
+
+
+def norm_levers(env=None):
+    """JC_NORM_LEVERS=1 (spec 2026-12-02-jc-norm-wide-design): OP_VEC_NORM's load, write-back
+    and HBM gain drain on the region file's group ports with rmsnorm_bf_mem at eight lanes
+    (FK33_NORM_LEVERS=1 for gen_fk33_card.py: NORM_WIDE=true, NORM_LANES=8 on the card top).
+    Needs JC_SWG_LEVERS=1: it is built on top of the SwiGLU lever, whose wgmux/rgmux arms it
+    shares (sim/tb_llama_top_normw_jc.vhd)."""
+    env = os.environ if env is None else env
+    lv = _flag(env, NORM_LEVERS_ENV)
+    if lv and not swg_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the norm lever is built on top of the SwiGLU lever"
+                 % (NORM_LEVERS_ENV, SWG_LEVERS_ENV))
+    return lv
+
+
 # lever H's head engine count on the card (plan 2026-11-23-b-lanes-nwide R31, P4).  The 27B
 # shape admits 1 or 3 (VAL_HEADS 48, KEY_HEADS 16, R19), but spec rev 4 section 2.8
 # (2026-11-30) retires NB_ENG 3 for this card: the levers card is NB_ENG 1, B in SLR0, at
@@ -541,6 +560,8 @@ def jc_card_env(env=None):
     # compares equal on a levers-off card exactly as before
     if swg_levers(env):
         want["FK33_SWG_LEVERS"] = "1"
+    if norm_levers(env):
+        want["FK33_NORM_LEVERS"] = "1"
     return want
 
 
@@ -1662,7 +1683,8 @@ def load_pcieep(mhz):
     # without the marker, and refuses a card stamp that disagrees with it).
     os.environ.pop(JC_IMPORT_MARKER, None)
     for name, on in (("FK33_A_LEVERS", a_levers()), ("FK33_B_LEVERS", b_levers()),
-                     ("FK33_SWG_LEVERS", swg_levers())):
+                     ("FK33_SWG_LEVERS", swg_levers()),
+                     ("FK33_NORM_LEVERS", norm_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

@@ -1,0 +1,57 @@
+# verbatim excerpt of /mnt/storage/fk33_builds/jccard_swgw1/proj/jc_card.runs/jcc_card_0_synth_1/jcc_card_0.vds
+# (jccard_swgw1, 2026-12-01, the levers card with JC_SWG_LEVERS=1 and no norm lever): lines 30-63 (fk33_llama_top's bind lines), 143-151 (rmsnorm_bf_mem, its done line included), 567-578 (attn_block, which binds a generic also named NORM_LANES, at 1: the reason the norm check reads fk33_llama_top's own lines)
+INFO: [Synth 8-6157] synthesizing module 'jcc_card_0' [/mnt/storage/fk33_builds/jccard_swgw1/proj/jc_card.gen/sources_1/bd/jcc/ip/jcc_card_0/synth/jcc_card_0.v:53]
+INFO: [Synth 8-638] synthesizing module 'fk33_card' [/mnt/storage/fk33_builds/jccard_swgw1/src/hw/fk33/rtl/fk33_card.vhd:200]
+INFO: [Synth 8-638] synthesizing module 'fk33_llama_top' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/fk33_llama_top.vhd:1354]
+	Parameter WDOG_LIMIT bound to: 4000000 - type: integer 
+	Parameter B_SRC_REAL bound to: 1 - type: bool 
+	Parameter NORM_REAL bound to: 1 - type: bool 
+	Parameter NORM_HBM bound to: 1 - type: bool 
+	Parameter SWG_REAL bound to: 1 - type: bool 
+	Parameter SWG_LANES bound to: 8 - type: integer 
+	Parameter SWG_WIDE bound to: 1 - type: bool 
+	Parameter C_REAL bound to: 1 - type: bool 
+	Parameter C_KV_BLOCK bound to: 16 - type: integer 
+	Parameter C_N_ROT bound to: 64 - type: integer 
+	Parameter C_MAXPOS bound to: 16384 - type: integer 
+	Parameter C_KV_AXI bound to: 1 - type: bool 
+	Parameter C_CTXLEN bound to: 16384 - type: integer 
+	Parameter C_K_BASE_CH bound to: 282672640 - type: integer 
+	Parameter C_V_BASE_CH bound to: 318324224 - type: integer 
+	Parameter C_KV_ADDR_W bound to: 33 - type: integer 
+	Parameter C_QKN_IMAGE bound to: /mnt/storage/fk33_builds/jccard_swgw1/src/hw/fk33/gen/qkn_27b.hex - type: string 
+	Parameter SMP_EN bound to: 1 - type: bool 
+	Parameter A_ROWS_IF bound to: 48 - type: integer 
+	Parameter A_JOB_STRIDE bound to: 262144 - type: integer 
+	Parameter A_DRAIN_WIDE bound to: 1 - type: bool 
+	Parameter A_X_WIDE bound to: 1 - type: bool 
+	Parameter B_RECUR_LANES bound to: 16 - type: integer 
+	Parameter B_NWIDE bound to: 1 - type: bool 
+	Parameter B_NB_ENG bound to: 1 - type: integer 
+	Parameter B_CLK_SPLIT bound to: 1 - type: bool 
+	Parameter B_CONST_HBM bound to: 1 - type: bool 
+	Parameter B_STATE_AXI bound to: 1 - type: bool 
+	Parameter HOST_WINDOW bound to: 0 - type: bool 
+	Parameter A_DESC bound to: 1 - type: bool 
+	Parameter A_X_KEEP bound to: 1 - type: bool 
+INFO: [Synth 8-638] synthesizing module 'rmsnorm_bf_mem' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/rmsnorm_bf_mem.vhd:254]
+	Parameter N bound to: 5120 - type: integer 
+	Parameter LANES bound to: 4 - type: integer 
+	Parameter Q bound to: 12 - type: integer 
+INFO: [Synth 8-638] synthesizing module 'vec_mem' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/vec_mem.vhd:29]
+	Parameter WORDS bound to: 1280 - type: integer 
+	Parameter W bound to: 16 - type: integer 
+INFO: [Synth 8-256] done synthesizing module 'vec_mem' (0#1) [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/vec_mem.vhd:29]
+INFO: [Synth 8-256] done synthesizing module 'rmsnorm_bf_mem' (0#1) [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/rmsnorm_bf_mem.vhd:254]
+INFO: [Synth 8-638] synthesizing module 'attn_block' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/attn_block.vhd:486]
+	Parameter HEAD_DIM bound to: 256 - type: integer 
+	Parameter N_QH bound to: 24 - type: integer 
+	Parameter N_KVH bound to: 4 - type: integer 
+	Parameter KV_BLOCK bound to: 16 - type: integer 
+	Parameter N_ROT bound to: 64 - type: integer 
+	Parameter LAYERS bound to: 16 - type: integer 
+	Parameter POS_W bound to: 15 - type: integer 
+	Parameter MANT_W bound to: 16 - type: integer 
+	Parameter CM_W bound to: 8 - type: integer 
+	Parameter EXP_W bound to: 8 - type: integer 
+	Parameter NORM_LANES bound to: 1 - type: integer 

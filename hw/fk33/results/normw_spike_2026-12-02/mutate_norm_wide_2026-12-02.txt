@@ -1,0 +1,271 @@
+=== teeth for the norm on the group ports (NORM_WIDE) ===
+scratch: /mnt/storage/fk33_builds/scratch/normw/mut2
+base library analysed
+
+--- controls: the clean design must PASS on every configuration ---
+S0w  SURVIVED   -- CONTROL: clean, NORM_LANES 8 NORM_WIDE true,  landmarks pinned
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+S0n  SURVIVED   -- CONTROL: clean, NORM_LANES 8 NORM_WIDE false, landmarks pinned
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+S0q  SURVIVED   -- CONTROL: clean, NORM_LANES 4 NORM_WIDE true,  landmarks pinned
+        cycles(last run) 50885 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 4 wide true rd_end 18 first_gain 5 wbusy_fall 23 go 24 unit 102 wr 20 tk_to_dn 146
+S0l  SURVIVED   -- CONTROL: clean, NORM_LANES 8 NORM_WIDE true, bst latency 40, landmarks pinned
+        cycles(last run) 50903 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 45 wbusy_fall 55 go 56 unit 79 wr 12 tk_to_dn 147
+S0j  SURVIVED   -- CONTROL: clean, the JC combination (SwiGLU wide, A drain wide), NORM_WIDE true
+        cycles(last run) 43459 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+
+--- the group addresses ---
+M1_rd_stride  SURVIVED   -- the group READ address drops the NORM_LANES/LANES stride
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M1_rd_stride_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M1_rd_stride_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M1_rd_stride_Q  KILLED     --   NORM_LANES = 4 (sub-group): the group READ address drops the stride
+        cycles(last run) 50885 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 4 wide true rd_end 18 first_gain 5 wbusy_fall 23 go 24 unit 102 wr 20 tk_to_dn 146
+M2_wr_stride  SURVIVED   -- the group WRITE address drops the NORM_LANES/LANES stride
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M2_wr_stride_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M2_wr_stride_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M2_wr_stride_Q  KILLED     --   NORM_LANES = 4 (sub-group): the group WRITE address drops the stride
+        cycles(last run) 50885 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 4 wide true rd_end 18 first_gain 5 wbusy_fall 23 go 24 unit 102 wr 20 tk_to_dn 146
+
+--- the lane slice out of the group read ---
+M3_lane0  SURVIVED   -- lane0 computed one beat late: the slice is the next group's half
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M3_lane0_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M3_lane0_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M3_lane0_Q  KILLED     --   NORM_LANES = 4 (sub-group): lane0 one beat late
+        cycles(last run) 50885 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 4 wide true rd_end 18 first_gain 5 wbusy_fall 23 go 24 unit 102 wr 20 tk_to_dn 146
+M4_lane_rev  KILLED     -- the beat's lanes loaded in reverse order
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M4_lane_rev_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M4_lane_rev_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+
+--- the write-back lane enables ---
+M5_be_high  SURVIVED   -- nrw_be enables every lane from lane0 up (upper bound dropped)
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M5_be_high_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M5_be_high_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M5_be_high_Q  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   NORM_LANES = 4 (sub-group): upper lane bound dropped
+
+--- the unit's bank offsets and the read-back ---
+M6_xg_addr  KILLED     -- xg_wa drops the NORM_LANES factor: every beat writes bank offset k-2
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M6_xg_addr_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M6_xg_addr_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M7_ora  KILLED     -- o_ra drops the NORM_LANES factor on the read-back
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M7_ora_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M7_ora_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M8_last_beat  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the write-back ends one beat early (kw = ng-2)
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 11 tk_to_dn 106
+        CYCLE: /mnt/storage/fk33_builds/scratch/normw/mut2/M8_last_beat_src/llama_top.vhd:4620:15:@477500ps:(assertion failure): llama_top: the norm's write-bac
+M8_last_beat_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M8_last_beat_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 11 tk_to_dn 106
+        CYCLE: /mnt/storage/fk33_builds/scratch/normw/mut2/M8_last_beat_src/llama_top.vhd:4620:15:@477500ps:(assertion failure): llama_top: the norm's write-bac
+M9_rd_latency  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the wide read consumes x_rdata one edge early (k >= 1)
+M9_rd_latency_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M9_rd_latency_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+
+--- the HBM gain drain ---
+M10_drain_sb  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the drain counts 16 sub-beats per HBM beat instead of 16/NORM_LANES
+M10_drain_sb_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M10_drain_sb_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+M11_drain_narrow  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the wide drain disabled: the narrow drain feeds the unit's unused narrow w port
+M11_drain_narrow_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M11_drain_narrow_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+M12_wbusy_early  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- wbusy falls four groups early
+M12_wbusy_early_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M12_wbusy_early_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+M12_wbusy_early_C  SURVIVED   --   control: same mutation, wide, landmarks PINNED, the cycle check (ncyc) DISABLED
+        cycles(last run) 50129 cycles elapsed, KV records written 0, KV beats re
+M13_nf_out1  SURVIVED   -- one HBM burst outstanding under NORM_WIDE (NF_OUT 1)
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M13_nf_out1_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M13_nf_out1_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M13_nf_out1_L  SURVIVED   --   bst read latency 40: one HBM burst outstanding under NORM_WIDE (NF_OUT 1)
+        cycles(last run) 50903 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 45 wbusy_fall 55 go 56 unit 79 wr 12 tk_to_dn 147
+M13_nf_out1_LC  SURVIVED   --   control: latency 40, the cycle check (ncyc) DISABLED
+        cycles(last run) 50903 cycles elapsed, KV records written 0, KV beats re
+
+--- the magnitude tap (observation only) ---
+M14_ssq  SURVIVED   -- the wide arm's sum-of-squares tap dropped
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M14_ssq_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE, NORM_LANES still 8
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M14_ssq_X  SURVIVED   --   control: same mutation, wide, landmarks UNSET
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+
+--- the mux selectors: the DROPPED-REQUEST class greq was written for ---
+M15_wmux_sel  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the group WRITE mux's norm arm selects on act_unit alone, dropping act_vop
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M15_wmux_sel_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M15_wmux_sel_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M15_wmux_sel_G  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET, greq DISABLED WHOLE
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M15_wmux_sel_GL  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks PINNED, greq DISABLED WHOLE: the value gate alone
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M16_rmux_sel  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the group READ mux's norm arm selects on act_unit alone, dropping act_vop
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M16_rmux_sel_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE
+        cycles(last run) 52199 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M16_rmux_sel_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M16_rmux_sel_G  SURVIVED   --   control: same mutation, wide, landmarks UNSET, greq DISABLED WHOLE
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M16_rmux_sel_GL  KILLED     --   control: same mutation, wide, landmarks PINNED, greq DISABLED WHOLE: the value gate alone
+        cycles(last run) 50183 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M17_swg_arm  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the SwiGLU's WRITE arm also claims V_NORM: the norm write-back is dropped (JC combination)
+M17_swg_arm_N  SURVIVED   --   control: same mutation, NORM_WIDE FALSE
+        cycles(last run) 45475 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide false rd_end 66 first_gain 5 wbusy_fall 71 go 72 unit 79 wr 68 tk_to_dn 219
+M17_swg_arm_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, wide, landmarks UNSET
+M17_swg_arm_G  KILLED     --   control: same mutation, wide, landmarks UNSET, greq DISABLED WHOLE
+        cycles(last run) 43459 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+M17_swg_arm_GL  KILLED     --   control: same mutation, wide, landmarks PINNED, greq DISABLED WHOLE: the value gate alone
+        cycles(last run) 43459 cycles elapsed, KV records written 0, KV beats re
+        NORMW_CYC N 64 L 8 wide true rd_end 10 first_gain 5 wbusy_fall 15 go 16 unit 79 wr 12 tk_to_dn 107
+
+--- verdict table ---
+MUTROW M1_rd_stride SURVIVED SURVIVED ok
+MUTROW M1_rd_stride_N SURVIVED SURVIVED ok
+MUTROW M1_rd_stride_Q KILLED KILLED ok
+MUTROW M1_rd_stride_X SURVIVED SURVIVED ok
+MUTROW M2_wr_stride SURVIVED SURVIVED ok
+MUTROW M2_wr_stride_N SURVIVED SURVIVED ok
+MUTROW M2_wr_stride_Q KILLED KILLED ok
+MUTROW M2_wr_stride_X SURVIVED SURVIVED ok
+MUTROW M3_lane0 SURVIVED SURVIVED ok
+MUTROW M3_lane0_N SURVIVED SURVIVED ok
+MUTROW M3_lane0_Q KILLED KILLED ok
+MUTROW M3_lane0_X SURVIVED SURVIVED ok
+MUTROW M4_lane_rev KILLED KILLED ok
+MUTROW M4_lane_rev_N SURVIVED SURVIVED ok
+MUTROW M4_lane_rev_X SURVIVED SURVIVED ok
+MUTROW M5_be_high SURVIVED SURVIVED ok
+MUTROW M5_be_high_N SURVIVED SURVIVED ok
+MUTROW M5_be_high_Q KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M5_be_high_X SURVIVED SURVIVED ok
+MUTROW M6_xg_addr KILLED KILLED ok
+MUTROW M6_xg_addr_N SURVIVED SURVIVED ok
+MUTROW M6_xg_addr_X SURVIVED SURVIVED ok
+MUTROW M7_ora KILLED KILLED ok
+MUTROW M7_ora_N SURVIVED SURVIVED ok
+MUTROW M7_ora_X SURVIVED SURVIVED ok
+MUTROW M8_last_beat KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M8_last_beat_N SURVIVED SURVIVED ok
+MUTROW M8_last_beat_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M9_rd_latency KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M9_rd_latency_N SURVIVED SURVIVED ok
+MUTROW M9_rd_latency_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M10_drain_sb KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M10_drain_sb_N SURVIVED SURVIVED ok
+MUTROW M10_drain_sb_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M11_drain_narrow KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M11_drain_narrow_N SURVIVED SURVIVED ok
+MUTROW M11_drain_narrow_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M12_wbusy_early KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M12_wbusy_early_C SURVIVED SURVIVED ok
+MUTROW M12_wbusy_early_N SURVIVED SURVIVED ok
+MUTROW M12_wbusy_early_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M13_nf_out1 SURVIVED SURVIVED ok
+MUTROW M13_nf_out1_L SURVIVED SURVIVED ok
+MUTROW M13_nf_out1_LC SURVIVED SURVIVED ok
+MUTROW M13_nf_out1_N SURVIVED SURVIVED ok
+MUTROW M13_nf_out1_X SURVIVED SURVIVED ok
+MUTROW M14_ssq SURVIVED SURVIVED ok
+MUTROW M14_ssq_N SURVIVED SURVIVED ok
+MUTROW M14_ssq_X SURVIVED SURVIVED ok
+MUTROW M15_wmux_sel KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M15_wmux_sel_G KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M15_wmux_sel_GL KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M15_wmux_sel_N SURVIVED SURVIVED ok
+MUTROW M15_wmux_sel_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M16_rmux_sel KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M16_rmux_sel_G SURVIVED SURVIVED ok
+MUTROW M16_rmux_sel_GL KILLED KILLED ok
+MUTROW M16_rmux_sel_N SURVIVED SURVIVED ok
+MUTROW M16_rmux_sel_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M17_swg_arm KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M17_swg_arm_G KILLED KILLED ok
+MUTROW M17_swg_arm_GL KILLED KILLED ok
+MUTROW M17_swg_arm_N SURVIVED SURVIVED ok
+MUTROW M17_swg_arm_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW S0j SURVIVED SURVIVED ok
+MUTROW S0l SURVIVED SURVIVED ok
+MUTROW S0n SURVIVED SURVIVED ok
+MUTROW S0q SURVIVED SURVIVED ok
+MUTROW S0w SURVIVED SURVIVED ok
+MUTANTS_OK 69
+done.  scratch: /mnt/storage/fk33_builds/scratch/normw/mut2
