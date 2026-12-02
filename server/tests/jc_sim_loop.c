@@ -32,6 +32,16 @@ struct jc_loop {
   unsigned long drop_nth, sent_total;
   unsigned long drop_every, sent_all;   /* jc_loop_drop_every: corrupt every Kth frame, resends included */
   uint32_t last_arg, link_downs;        /* TL_LAST_ARGMAX (0x070), TL_LINK_DOWNS (0x094) */
+  /* link-downs (2026-12-02, docs/debugging/2026-12-02_jc-lane-linkdown-analysis.md). `down` is
+   * jc_link_rx's sticky down flag: set by a chan_up fall, cleared by the next good frame, and
+   * (with bad) it is LS_PAUSED whatever the FSM waits for. jc_loop_down_every (on B): a
+   * chan_up fall right after every Kth good frame B commits, nothing lost (the silicon case:
+   * the lane drops between frames). jc_loop_swallow_every (on A): every Kth frame A sends,
+   * resends included, is lost to a chan_up fall (B counts the down, no CRC fail).
+   * jc_loop_lose_silent (on A): A's Nth frame (1-based, resends included) is lost with NO
+   * counter moving, as a frame that lands while B's RX is still down from a fall already counted. */
+  int down;
+  unsigned long down_every, swallow_every, lose_nth;
   uint32_t tmo_link;               /* TL_TMO_LINK (0x030): stored, read back; the model never times out */
   uint32_t fail_pos, fail_reason;  /* jc_loop_fail_at: stop with fail_reason on reaching fail_pos */
   int fail_on;                     /* reason 0: drop to IDLE there instead (a die reset mid-run) */
@@ -61,6 +71,9 @@ jc_loop *jc_loop_new(fk33_transport *t, unsigned n_embd)
 void jc_loop_pair(jc_loop *a, jc_loop *b) { a->peer = b; }
 void jc_loop_drop(jc_loop *a, unsigned long nth) { a->drop_nth = nth; }
 void jc_loop_drop_every(jc_loop *a, unsigned long k) { a->drop_every = k; }
+void jc_loop_down_every(jc_loop *b, unsigned long k) { b->down_every = k; }
+void jc_loop_swallow_every(jc_loop *a, unsigned long k) { a->swallow_every = k; }
+void jc_loop_lose_silent(jc_loop *a, unsigned long nth) { a->lose_nth = nth; }
 void jc_loop_fail_at(jc_loop *L, uint32_t pos, uint32_t reason) { L->fail_pos = pos; L->fail_reason = reason; L->fail_on = 1; }
 int jc_loop_owns_seam(const jc_loop *L) { return L->owns; }
 
@@ -71,11 +84,14 @@ static void deliver(jc_loop *a, const frame *f)
   if (!b) return;
   if (a->drop_nth && a->sent_total == a->drop_nth) { b->crc_fails++; return; }   /* corrupted */
   if (a->drop_every && a->sent_all % a->drop_every == 0) { b->crc_fails++; return; }
+  if (a->swallow_every && a->sent_all % a->swallow_every == 0) { b->link_downs++; b->down = 1; return; }
+  if (a->lose_nth && a->frames_sent == a->lose_nth) { a->lose_nth = 0; return; }        /* silent */
   if (f->pos != b->consumed + (uint32_t)b->qn) { b->seqpos_bad++; return; }     /* stale (rx verdict order) */
   if (b->qn >= 2) { b->overruns++; return; }
   b->q[b->qn].pos = f->pos; b->q[b->qn].exp = f->exp;
   memcpy(b->q[b->qn].m, f->m, b->n * sizeof(uint16_t));
-  b->qn++; b->frames_good++;
+  b->qn++; b->frames_good++; b->down = 0;
+  if (b->down_every && b->frames_good % b->down_every == 0) { b->link_downs++; b->down = 1; }
 }
 
 static int start(jc_loop *L)
@@ -84,6 +100,7 @@ static int start(jc_loop *L)
   L->pos = 0; L->n_gen = 0; L->reason = 0; L->out_ack = 0; L->next_v = 0; L->qn = 0;
   L->has_held = 0; L->consumed = 0; L->frames_sent = L->frames_good = L->crc_fails = L->resends = 0;
   L->cleared = 0; L->seqpos_bad = 0; L->overruns = 0; L->last_arg = 0; L->link_downs = 0; L->sent_all = 0;
+  L->down = 0;
   L->credit = 0;                   /* tok_loop_regs.vhd:111 clears LINK_CREDIT on a START that takes */
   /* tok_loop_fsm latches the configuration at START; a write mid-run is not used until the
    * next one (tb_tok_loop_faults F12), so a running die ignores a new client's setup */
@@ -180,6 +197,7 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
     if (L->wait == W_ROW) s |= 1u << 2;
     if (L->wait == W_TOKEN) s |= 1u << 3;
     if (L->crc_fails > L->cleared && L->wait == W_LINK) s |= (1u << 4) | (1u << 5);
+    if (L->down) s |= 1u << 4;
     if (L->wait == W_OUT) s |= 1u << 7;
     if (L->wait == W_CREDIT) s |= 1u << 17;
     if (L->wait == W_LINK) s |= 1u << 18;
@@ -203,6 +221,7 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   case 0x080:                      /* LS_TX_UP, LS_RX_UP, locks; LS_PAUSED (8) and LS_BAD (9) as STATUS 4, 5 */
     *v = 3u | (1u << 2) | (1u << 3);
     if (L->crc_fails > L->cleared && L->wait == W_LINK) *v |= (1u << 8) | (1u << 9);
+    if (L->down) *v |= (1u << 8) | (1u << 10);                        /* LS_PAUSED, LS_DOWN */
     break;
   case 0x094: *v = L->link_downs; break;
   case 0x0A0: *v = (uint32_t)L->emb_base; break;

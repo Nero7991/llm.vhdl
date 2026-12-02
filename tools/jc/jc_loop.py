@@ -8,6 +8,7 @@ between the dies (spec 1b.5 phase 1, plan D3), resends on a paused link, and dra
                [--timeout-s 3600] [--dump-xout PATH] [--dump-xout2 PATH] [--fault-polarity-at N]
                [--row-src host|gather (--emb-base ADDR | --emb-manifest M)]
                [--relay legacy|fast] [--phase-log PATH]
+               [--resend-policy always|needed [--resend-hold-s S]]
 
 --relay fast (2026-12-02, spec 2026-12-02-jc-host-relay-design.md; pair only, default legacy):
 the decode loop polls die B with ONE bulk read per iteration (OUT_COUNT..RESENDS, 0x060-0x098)
@@ -21,6 +22,22 @@ more between seeing an id and relaying it (~40 ms/token on the BMC path, DERIVED
 --phase-log PATH (off by default, either relay): one JSON line per broker call (monotonic t,
 duration, die, op, offset, value) and per loop event (tok_seen, next_tok, pause_seen, resend,
 housekeep); tools/jc/phase_report.py turns it into the per-token host breakdown.
+
+--resend-policy needed (2026-12-02, docs/debugging/2026-12-02_jc-lane-linkdown-analysis.md;
+--relay fast only; default `always`, today's behaviour): die B's lane falls about once per
+token on silicon, nearly always between frames, and each fall pauses B and used to cost a
+RESEND that re-sent a frame B already held (SEQPOS_BAD). A CRC fail is still answered at once.
+A pause on LINK_DOWNS alone is answered only if B may lack a frame: die A can have sent at
+most min(LINK_CREDIT written + 1, prompt length + ids relayed) frames (tok_loop_fsm fills
+frame p only when LINK_CREDIT >= p, and a decode position needs its relayed id), so when B's
+FRAMES_GOOD has reached that bound the RESEND would be a duplicate and is skipped. Below the
+bound it is sent, as before. A stall watchdog also RESENDs when B's FRAMES_GOOD is below the
+bound and neither FRAMES_GOOD nor the bound has moved for --resend-hold-s (default 1.0 s, above
+die A's ~60 ms per position plus the relay): a frame lost with no counter moving (it landed
+while B's RX was still down from a fall already handled) otherwise waits for the next fall, or
+forever. The watchdog does not look at the paused flag (it stays set exactly when a frame is
+lost). FRAMES_GOOD counts only committed frames (rtl/jc_link_rx.vhd: a SEQPOS_BAD refusal
+does not move it), so FRAMES_GOOD >= bound proves B holds every frame A can have sent.
 
 --row-src gather (2026-12-02, spec 2026-12-02-jc-embedding-in-hbm-design.md): die A's rows come
 from rtl/embed_gather.vhd reading the table tools/emb_gather_place.py placed in its HBM; the
@@ -400,7 +417,7 @@ def decode(a, A, B, prompt, stream=None):
     t0 = time.time()
     fast = B is not None and getattr(a, "relay", "legacy") == "fast"
     if fast:
-        r = relay_fast(a, A, B, stream, row_of, n)
+        r = relay_fast(a, A, B, stream, row_of, n, len(prompt))
         if isinstance(r, tuple):
             return r
         ids = r
@@ -488,7 +505,7 @@ LS_PAUSED = 1 << 8                        # rtl/tok_loop_pkg.vhd LS_PAUSED: LINK
 HK_SECS = 0.25                            # --relay fast: both dies' STATUS at least this often while idle
 
 
-def relay_fast(a, A, B, stream, row_of=None, n_embd=0):
+def relay_fast(a, A, B, stream, row_of=None, n_embd=0, plen=0):
     """--relay fast's decode loop (spec 2026-12-02-jc-host-relay-design.md). Returns the drained
     ids on a clean finish (both dies STOPPED MAX_NEW/STOP_ID), or (line, False) on a failure.
 
@@ -499,7 +516,14 @@ def relay_fast(a, A, B, stream, row_of=None, n_embd=0):
     does every iteration (both dies' STATUS, A's OUT_ACK, B's drain and OUT_ACK), after a relay
     or every HK_SECS, off the critical path. The drained ids must equal the relayed ones.
     With host rows (row_of set) die A's STATUS is also read every iteration for NEED_ROW: that
-    costs a die switch per poll, so the fast path proper is --row-src gather."""
+    costs a die switch per poll, so the fast path proper is --row-src gather.
+
+    --resend-policy needed: see the module docstring. `bound` is the most frames die A can
+    have sent; a LINK_DOWNS-only pause with FRAMES_GOOD >= bound is skipped (resend_skip)."""
+    needed = getattr(a, "resend_policy", "always") == "needed"
+    hold = float(getattr(a, "resend_hold_s", 1.0))
+    handled_crc = 0                       # CRC_FAILS at the last answered pause (needed policy)
+    wd_key, wd_t = None, time.time()      # watchdog: (FRAMES_GOOD, bound) and when it last moved
     relayed, sent = 0, []                 # ids written to A's NEXT_TOKEN, in order
     ids = []                              # ids drained from B's OUT ring (drain() is the only writer)
     credit = handled = 0
@@ -522,18 +546,39 @@ def relay_fast(a, A, B, stream, row_of=None, n_embd=0):
             A.wr("NEXT_TOKEN", tok); relayed += 1; sent.append(tok)
             A.br.event("next_tok", n=relayed)
             hk = True
+        good = v[BI["FRAMES_GOOD"]]
+        bound = min(credit + 1, plen + relayed)       # frames die A can have sent so far
+        if needed:
+            key = (good, bound)                       # restarts on a new frame or a relay/credit
+            if key != wd_key:
+                wd_key, wd_t = key, time.time()
+            elif good < bound and time.time() - wd_t >= hold:
+                A.br.event("resend_watchdog", frames_good=good, bound=bound)
+                resend_fast(A)
+                A.br.event("resend", pos=consumed)
+                print("jc_loop: die %s holds %d frames of %d with no counter moving for %.1f s, RESEND on %s"
+                      % (B.name, good, bound, hold, A.name))
+                wd_t = time.time()
         if fails > handled and lstat & LS_PAUSED:
             handled = fails
             c = (v[BI["CRC_FAILS"]], v[BI["LINK_DOWNS"]], v[BI["SEQPOS_BAD"]], v[BI["FRAMES_GOOD"]])
             A.br.event("pause_seen", fails=fails, crc=c[0], downs=c[1], seqpos_bad=c[2], frames_good=c[3])
-            resend_fast(A)
-            A.br.event("resend", pos=consumed)
+            crc_rose = c[0] > handled_crc
+            handled_crc = c[0]
             d = [x - y for x, y in zip(c, prev_c)]
             prev_c = c
-            # the counter deltas since the last pause settle whether drops hit the frame in flight
-            # (spec section 3): SEQPOS_BAD rising after a RESEND means it re-sent a frame B had
-            print("jc_loop: die %s paused at position %d, RESEND on %s (crc_fails +%d link_downs +%d "
-                  "seqpos_bad +%d frames_good +%d)" % (B.name, consumed, A.name, d[0], d[1], d[2], d[3]))
+            if needed and not crc_rose and good >= bound:
+                A.br.event("resend_skip", frames_good=good, bound=bound)
+                print("jc_loop: die %s paused at position %d on a link-down with every frame held (%d of %d), "
+                      "no RESEND (crc_fails +%d link_downs +%d seqpos_bad +%d frames_good +%d)"
+                      % (B.name, consumed, good, bound, d[0], d[1], d[2], d[3]))
+            else:
+                resend_fast(A)
+                A.br.event("resend", pos=consumed)
+                # the counter deltas since the last pause settle whether drops hit the frame in flight
+                # (spec section 3): SEQPOS_BAD rising after a RESEND means it re-sent a frame B had
+                print("jc_loop: die %s paused at position %d, RESEND on %s (crc_fails +%d link_downs +%d "
+                      "seqpos_bad +%d frames_good +%d)" % (B.name, consumed, A.name, d[0], d[1], d[2], d[3]))
         if consumed != credit:
             credit = consumed; A.wr("LINK_CREDIT", consumed)
         if row_of is not None and A.rd("STATUS") & 4:   # after the relay: off its critical path
@@ -664,9 +709,18 @@ def main(argv=None):
     # and relays B's id to A before any other register traffic. Off by default until silicon.
     ap.add_argument("--relay", choices=("legacy", "fast"), default="legacy")
     ap.add_argument("--phase-log", help="per-call and per-event timestamps, JSON lines (off by default)")
+    # 2026-12-02 (docs/debugging/2026-12-02_jc-lane-linkdown-analysis.md): `needed` skips the RESEND
+    # on a LINK_DOWNS-only pause when B already holds every frame A can have sent, and adds a
+    # stall watchdog. Off by default until silicon.
+    ap.add_argument("--resend-policy", choices=("always", "needed"), default="always")
+    ap.add_argument("--resend-hold-s", type=float, default=1.0)
     a = ap.parse_args(argv)
     if a.relay == "fast" and not a.die2:
         ap.error("--relay fast needs --die2 (it is the B-to-A relay)")
+    if a.resend_policy == "needed" and a.relay != "fast":
+        ap.error("--resend-policy needed runs on --relay fast only")
+    if a.resend_hold_s <= 0:
+        ap.error("--resend-hold-s must be > 0")
     if a.relay == "fast" and a.fault_polarity_at:
         ap.error("--fault-polarity-at runs on --relay legacy only")
     if a.fault_polarity_at and not a.die2:

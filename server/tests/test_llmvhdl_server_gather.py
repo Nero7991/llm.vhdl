@@ -45,3 +45,12 @@ def test_fast_relay_and_phase_log_are_passed_when_asked():
                             jc_loop_phase_log=True), [1, 2], 5, 7)
     assert ('--ids-stream /dev/fd/3 --row-src gather --emb-base 0x10fca8000 --relay fast '
             '--phase-log "$DIR/ui_phase.jsonl"\n') in s, s
+
+
+def test_resend_policy_is_passed_only_when_needed():
+    """2026-12-02 (docs/debugging/2026-12-02_jc-lane-linkdown-analysis.md)."""
+    assert "--resend-policy" not in S.jc_loop_script(ns(jc_loop_relay="fast"), [1], 1, -1)
+    assert "--resend-policy" not in S.jc_loop_script(ns(jc_loop_relay="fast", jc_loop_resend_policy="always"),
+                                                     [1], 1, -1)
+    s = S.jc_loop_script(ns(jc_loop_relay="fast", jc_loop_resend_policy="needed"), [1], 1, -1)
+    assert "--ids-stream /dev/fd/3 --relay fast --resend-policy needed\n" in s, s

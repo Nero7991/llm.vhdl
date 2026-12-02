@@ -226,7 +226,9 @@ def test_mutant_no_cross_check_still_fails_on_ids():
 def test_mutant_resend_skipped_on_pause_hangs_out():
     """The fast loop must answer a drop: with its RESEND removed the run cannot finish."""
     with tempfile.TemporaryDirectory(dir=SCRATCH) as w:
-        p = mutant(w, "            resend_fast(A)\n", "            pass\n")
+        # the pause path's pulse (2026-12-02: the --resend-policy watchdog has its own, unused here)
+        p = mutant(w, "                resend_fast(A)\n                A.br.event(\"resend\", pos=consumed)\n                # the",
+                   "                pass\n                A.br.event(\"resend\", pos=consumed)\n                # the")
         o = run(PROMPT, MAXN, ["--loop-drop-every", "3"], FAST + ["--timeout-s", "5"], script=p)
         assert not o.last.startswith("JCLOOP_DONE"), o.stdout
 

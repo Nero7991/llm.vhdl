@@ -315,7 +315,8 @@ def jc_loop_script(a, ids, max_new, stop_id):
            ((" --row-src gather --emb-base %#x" % a.jc_emb_base)
             if getattr(a, "jc_loop_row_src", "host") == "gather" else "")
            + (" --relay fast" if getattr(a, "jc_loop_relay", "legacy") == "fast" else "")
-           + (" --phase-log \"$DIR/ui_phase.jsonl\"" if getattr(a, "jc_loop_phase_log", False) else "")),
+           + (" --phase-log \"$DIR/ui_phase.jsonl\"" if getattr(a, "jc_loop_phase_log", False) else "")
+           + (" --resend-policy needed" if getattr(a, "jc_loop_resend_policy", "always") == "needed" else "")),
     ]
     return "\n".join(lines) + "\n"
 
@@ -879,9 +880,16 @@ def main():
     ap.add_argument("--jc-loop-phase-log", action="store_true",
                     help="loop mode: jc_loop.py --phase-log to $DIR/ui_phase.jsonl on the remote host "
                          "(overwritten by each request; tools/jc/phase_report.py reads it)")
+    ap.add_argument("--jc-loop-resend-policy", choices=("always", "needed"), default="always",
+                    help="loop mode, with --jc-loop-relay fast: jc_loop.py --resend-policy (default "
+                         "always). `needed` skips the RESEND on a die-B link-down when B already holds "
+                         "every frame die A can have sent, and adds a stall watchdog "
+                         "(docs/debugging/2026-12-02_jc-lane-linkdown-analysis.md)")
     ap.add_argument("--jc-loop-ssh-cmd", default="ssh -o BatchMode=yes",
                     help=argparse.SUPPRESS)  # tests point this at a local fake ssh
     a = ap.parse_args()
+    if a.jc_loop_resend_policy == "needed" and a.jc_loop_relay != "fast":
+        raise SystemExit("llmvhdl_server: --jc-loop-resend-policy needed needs --jc-loop-relay fast")
     if a.n_ctx is None:
         a.n_ctx = JC_N_CTX_DEFAULT if a.mode == "jc" else 65536
     if not os.path.isfile(a.lib):

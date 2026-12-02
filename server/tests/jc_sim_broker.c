@@ -4,7 +4,8 @@
  *   jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B]
  *                 [--fail-rd DIE:OFF:NTH:MODE[:TIMES]]
  *                 [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]]
- *                 [--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K]]
+ *                 [--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K]
+ *                 [--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N]]
  *                  [--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]
  *                  [--loop-gather DIE:MV4I:BASE]]
  *                 [--shape 27b] [--step-model DIE:FILE]
@@ -64,7 +65,10 @@
  * frames (its R_X row and exponent per position) to B; --loop-drop N corrupts A's
  * Nth frame (B counts a CRC fail and pauses until A's RESEND); --loop-drop-every K (K >= 2)
  * corrupts every Kth frame A sends, resends included (a lane that drops on a share of
- * positions, as jccard_swgw1's does). rdn over the loop window reads the model item by item
+ * positions, as jccard_swgw1's does). --loop-down-every K: B counts a link-down (sticky
+ * down flag, paused) right after every Kth good frame, nothing lost; --loop-swallow-every K
+ * (K >= 2): every Kth frame A sends is lost to a link-down; --loop-lose-silent N: A's Nth frame
+ * is lost with no counter moving (2026-12-02, the lane link-down analysis). rdn over the loop window reads the model item by item
  * with its read side effects (OUT_DATA advances OUT_ADDR), then runs the models.  Not an oracle for the
  * RTL (the GHDL benches are): it lets tools/jc/jc_loop.py be tested without hardware.
  * --loop-fail DIE:POS:REASON stops DIE's model with REASON (rtl/tok_loop_pkg.vhd's number,
@@ -437,6 +441,7 @@ int main(int argc, char **argv)
     char lg_die[16] = "", lg_path[512] = "";
     long long lg_base = 0;
     unsigned long loop_drop = 0, loop_drop_every = 0;
+    unsigned long loop_down_every = 0, loop_swallow_every = 0, loop_lose_silent = 0;
     char lf_die[16] = "";
     unsigned long lf_pos = 0, lf_reason = 0;
     int shape27 = 0, n_sm = 0;
@@ -444,7 +449,8 @@ int main(int argc, char **argv)
     if (argc < 3) {
         fprintf(stderr, "usage: jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B] "
                 "[--fail-rd DIE:OFF:NTH:MODE[:TIMES]] [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]] "
-                "[--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K]] "
+                "[--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K] "
+                "[--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N]] "
                 "[--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]] "
                 "[--shape 27b] [--step-model DIE:FILE]\n");
         return 2;
@@ -495,6 +501,9 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--loop-drop")) loop_drop = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-drop-every")) loop_drop_every = strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--loop-down-every")) loop_down_every = strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--loop-swallow-every")) loop_swallow_every = strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--loop-lose-silent")) loop_lose_silent = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-fail")) {
             if (sscanf(argv[i + 1], "%15[^:]:%lu:%lu", lf_die, &lf_pos, &lf_reason) != 3
                 || lf_reason > 12) {
@@ -551,6 +560,13 @@ int main(int argc, char **argv)
     if (loop_drop_every && !loop_pair) {
         fprintf(stderr, "jc_sim_broker: --loop-drop-every needs --loop-pair\n"); return 2;
     }
+    if (loop_swallow_every == 1) {
+        fprintf(stderr, "jc_sim_broker: --loop-swallow-every needs K >= 2 (every resend would be lost too)\n"); return 2;
+    }
+    if ((loop_down_every || loop_swallow_every || loop_lose_silent) && !loop_pair) {
+        fprintf(stderr, "jc_sim_broker: --loop-down-every/--loop-swallow-every/--loop-lose-silent need --loop-pair\n");
+        return 2;
+    }
     if ((loop_pair || loop_drop) && !loop_on) {
         fprintf(stderr, "jc_sim_broker: --loop-pair/--loop-drop need --loop\n"); return 2;
     }
@@ -581,6 +597,9 @@ int main(int argc, char **argv)
             jc_loop_pair(g_loop[ia], g_loop[ib]);
             if (loop_drop) jc_loop_drop(g_loop[ia], loop_drop);
             if (loop_drop_every) jc_loop_drop_every(g_loop[ia], loop_drop_every);
+            if (loop_down_every) jc_loop_down_every(g_loop[ib], loop_down_every);
+            if (loop_swallow_every) jc_loop_swallow_every(g_loop[ia], loop_swallow_every);
+            if (loop_lose_silent) jc_loop_lose_silent(g_loop[ia], loop_lose_silent);
         }
         if (lg_die[0]) {
             int k, hit = 0;

@@ -20,6 +20,9 @@ void jc_loop_tick(jc_loop *L);                              /* run until blocked
 void jc_loop_pair(jc_loop *a, jc_loop *b);                  /* a's frames go to b */
 void jc_loop_drop(jc_loop *a, unsigned long nth);           /* corrupt a's nth frame (1-based) */
 void jc_loop_drop_every(jc_loop *a, unsigned long k);       /* corrupt every kth frame a sends, resends included */
+void jc_loop_down_every(jc_loop *b, unsigned long k);       /* b: a link-down after every kth good frame, nothing lost */
+void jc_loop_swallow_every(jc_loop *a, unsigned long k);    /* every kth frame a sends is lost to a link-down */
+void jc_loop_lose_silent(jc_loop *a, unsigned long nth);    /* a's nth frame is lost, no counter moves */
 void jc_loop_fail_at(jc_loop *L, uint32_t pos, uint32_t reason); /* stop with reason at pos */
 /* the gather (2026-12-02): CAPS shows HAS_GATHER; ROW_SRC 0 serves pl_embed_mv4i rows from MV4I,
  * but only while EMB_BASE (0x0A0/0x0A4) equals BASE, else GATHER_ERR. Returns 0 or -1. */
