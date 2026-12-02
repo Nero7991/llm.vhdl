@@ -5,7 +5,8 @@
  *                 [--fail-rd DIE:OFF:NTH:MODE[:TIMES]]
  *                 [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]]
  *                 [--trace FILE] [--loop [--loop-pair A,B [--loop-drop N]]
- *                  [--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]]
+ *                  [--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]
+ *                  [--loop-gather DIE:MV4I:BASE]]
  *                 [--shape 27b] [--step-model DIE:FILE]
  *
  * Serves the broker's JSON-lines protocol (the subset fk33_transport_jc.c
@@ -88,6 +89,11 @@
  * with ISS0 = 40 and TAIL = 25 (constants a correct analysis recovers without being told).
  * The rd32 log line is the usual one.  It is a model of the CONTRACT the sweep relies on
  * (single-issue, additive steps), not of the card's timing.
+ *
+ * THE GATHER (--loop-gather DIE:MV4I:BASE, 2026-12-02). DIE's loop model reports HAS_GATHER in
+ * CAPS and accepts ROW_SRC 0: each position's row is server/embed_mv4i.c's pl_embed_mv4i of
+ * that position's token, served only while the host-written EMB_BASE equals BASE (a wrong
+ * base stops the model with GATHER_ERR). Lets tools/jc/jc_loop.py --row-src gather be tested.
  *
  * Prints `JCSIMBROKER_READY <sock>` on stdout once listening.  Serves one
  * client at a time, keeps the dies' state across clients (a card does), and
@@ -416,6 +422,8 @@ int main(int argc, char **argv)
     int ls, i;
     int loop_on = 0;
     const char *loop_pair = NULL;
+    char lg_die[16] = "", lg_path[512] = "";
+    long long lg_base = 0;
     unsigned long loop_drop = 0;
     char lf_die[16] = "";
     unsigned long lf_pos = 0, lf_reason = 0;
@@ -468,6 +476,11 @@ int main(int argc, char **argv)
             if (!g_trace) { perror(argv[i + 1]); return 2; }
         }
         else if (!strcmp(argv[i], "--loop-pair")) loop_pair = argv[i + 1];
+        else if (!strcmp(argv[i], "--loop-gather")) {
+            if (sscanf(argv[i + 1], "%15[^:]:%511[^:]:%lli", lg_die, lg_path, &lg_base) != 3) {
+                fprintf(stderr, "jc_sim_broker: --loop-gather DIE:MV4I:BASE\n"); return 2;
+            }
+        }
         else if (!strcmp(argv[i], "--loop-drop")) loop_drop = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-fail")) {
             if (sscanf(argv[i + 1], "%15[^:]:%lu:%lu", lf_die, &lf_pos, &lf_reason) != 3
@@ -548,6 +561,19 @@ int main(int argc, char **argv)
             }
             jc_loop_pair(g_loop[ia], g_loop[ib]);
             if (loop_drop) jc_loop_drop(g_loop[ia], loop_drop);
+        }
+        if (lg_die[0]) {
+            int k, hit = 0;
+            for (k = 0; k < g_ndies; k++)
+                if (!strcmp(g_name[k], lg_die)) {
+                    if (jc_loop_gather(g_loop[k], lg_path, (uint64_t)lg_base)) {
+                        fprintf(stderr, "jc_sim_broker: --loop-gather: cannot open %s at n_embd %d\n",
+                                lg_path, shape27 ? 5120 : 4096);
+                        return 2;
+                    }
+                    hit = 1;
+                }
+            if (!hit) { fprintf(stderr, "jc_sim_broker: --loop-gather names an unknown die\n"); return 2; }
         }
         if (lf_die[0]) {
             int k, hit = 0;

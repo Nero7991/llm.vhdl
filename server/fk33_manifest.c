@@ -25,7 +25,7 @@
 #define MAX_MANIFEST_BYTES (64u * 1024u * 1024u)
 
 typedef struct { const char *name; uint64_t *slot; int seen; int optional; } field;
-#define NFIELD 15
+#define NFIELD 16
 
 static int fail(const char *path, const char *what)
 {
@@ -59,7 +59,7 @@ int fk33_manifest_read(const char *path, fk33_manifest *m)
     char *buf = NULL;
     long n = 0, i, hbm_depth = -1;
     int depth = 0, rc = -1, k;
-    field f[NFIELD];  /* f[0..12] required as of 2026-08-29; see the header */
+    field f[NFIELD];  /* f[0..12] required as of 2026-08-29; 13..15 optional; see the header */
 
     if (!path || !m) return -1;
     memset(m, 0, sizeof *m);
@@ -88,6 +88,8 @@ int fk33_manifest_read(const char *path, fk33_manifest *m)
      * alone may be absent.  Absent reads as 0 and pl_open() reports it. */
     f[13].name = "gdn_const_base";    f[13].slot = &m->gdn_const_base;
     f[14].name = "gdn_const_bytes";   f[14].slot = &m->gdn_const_bytes;
+    /* The KV ceiling, optional (2026-12-02): see the header. */
+    f[15].name = "kv_ceiling";        f[15].slot = &m->kv_ceiling;
     for (k = 0; k < NFIELD; k++) { f[k].seen = 0; f[k].optional = (k >= 13); }
 
     fp = fopen(path, "rb");
@@ -214,6 +216,17 @@ int fk33_manifest_read(const char *path, fk33_manifest *m)
                               "arena");
     }
 
+    if (m->kv_ceiling) {
+        uint64_t top = m->gdn_const_bytes ? m->gdn_const_base : m->desc_arena_base;
+        if (m->kv_ceiling % 4096ull)
+            return fail(path, "hbm.kv_ceiling is not 4 KB aligned");
+        if (m->kv_ceiling <= m->kv_base)
+            return fail(path, "hbm.kv_ceiling is not above kv_base");
+        if (m->kv_ceiling > top)
+            return fail(path, "hbm.kv_ceiling is above the GDN constant image / "
+                              "descriptor arena it is meant to lower");
+    }
+
     m->reserved_end = m->weights_end;
     if (m->gdn_state_base + m->gdn_state_bytes > m->reserved_end)
         m->reserved_end = m->gdn_state_base + m->gdn_state_bytes;
@@ -229,7 +242,8 @@ const char *fk33_manifest_describe(const fk33_manifest *m, char *buf, size_t n)
     snprintf(buf, n,
              "manifest %s: hbm %llu B, weights_end 0x%llX, gdn 0x%llX+%llu, "
              "kv_base 0x%llX, %llu B/token, max_ctx %llu, reserved_end 0x%llX, "
-             "A arena 0x%llX+%llu, host_max_chunk %llu, B consts 0x%llX+%llu",
+             "A arena 0x%llX+%llu, host_max_chunk %llu, B consts 0x%llX+%llu, "
+             "kv_ceiling 0x%llX",
              m->path, (unsigned long long)m->size,
              (unsigned long long)m->weights_end,
              (unsigned long long)m->gdn_state_base,
@@ -242,6 +256,7 @@ const char *fk33_manifest_describe(const fk33_manifest *m, char *buf, size_t n)
              (unsigned long long)m->desc_arena_bytes,
              (unsigned long long)m->host_max_chunk,
              (unsigned long long)m->gdn_const_base,
-             (unsigned long long)m->gdn_const_bytes);
+             (unsigned long long)m->gdn_const_bytes,
+             (unsigned long long)m->kv_ceiling);
     return buf;
 }

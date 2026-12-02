@@ -114,7 +114,7 @@ def scratch():
     shutil.rmtree(d, ignore_errors=True)
 
 
-def _exec_remote(tmp_path, verify_ok):
+def _exec_remote(tmp_path, verify_ok, load_body=None, verify_body=None):
     """Run the rezero remote script under bash with python3 replaced by a stub that logs its
     argv, so the ORDER and the GATES are exercised, not just printed."""
     repo = tmp_path / "repo"; (repo / "tools/jc").mkdir(parents=True)
@@ -131,7 +131,11 @@ case "$1 $2" in
   "tools/jc/coe_load.py verify") %s ;;
   "tools/jc/jc_broker.py serve") echo "JCBROKER_READY sock" ;;
 esac
-""" % (log, 'echo "JCVERIFY_PASS 2 pieces, 0 bad"' if verify_ok else 'echo "JCVERIFY_FAIL 2 pieces, 1 bad"'))
+""" % (log, verify_body or ('echo "JCVERIFY_PASS 2 pieces, 0 bad"' if verify_ok
+                             else 'echo "JCVERIFY_FAIL 2 pieces, 1 bad"')))
+    if load_body:
+        txt = (bindir / "python3").read_text().replace('echo "JCLOAD_DONE last=1 committed=1"', load_body)
+        (bindir / "python3").write_text(txt)
     p = run(["rezero", "--dry-run"], JC_BC_REPO=str(repo), JC_BCW=str(w))
     assert p.returncode == 0, p.stderr
     script = remote_of(p.stdout)
@@ -157,3 +161,44 @@ def test_remote_rezero_stops_before_the_broker_on_a_bad_verify(scratch):
     assert re.search(r"^JCLANE_FAIL GDN zero verify on die A", q.stdout, re.M), q.stdout
     assert not re.search(r"^JCLANE_DONE", q.stdout, re.M)
     assert not any("jc_broker.py" in c for c in calls), calls
+
+
+# The BMC drops CoE connections every ~290 s; a rezero that lost its link once must rerun the
+# load (an append cannot --resume) or the verify, not fail the context test (2026-12-02)
+_LOST = 'echo "JCLOAD_ABORT connection lost (TimeoutError: timed out)"'
+
+
+def _once_then(n, tmp, first, then):
+    """A stub body that prints `first` on the first call of counter `n`, `then` afterwards."""
+    c = "%s/%s.count" % (tmp, n)
+    return ('k=$(cat %s 2>/dev/null || echo 0); echo $((k+1)) > %s; '
+            'if [ "$k" = 0 ]; then %s; else %s; fi' % (c, c, first, then))
+
+
+def _kinds(calls):
+    return [" ".join(c.split()[:2]) + " " + c.split()[c.split().index("--die") + 1]
+            if "--die" in c.split() else " ".join(c.split()[:2]) for c in calls]
+
+
+def test_remote_rezero_retries_a_lost_link(scratch):
+    q, calls = _exec_remote(scratch, True,
+                            load_body=_once_then("load", scratch, _LOST, 'echo "JCLOAD_DONE last=1 committed=1"'),
+                            verify_body=_once_then("ver", scratch, _LOST, 'echo "JCVERIFY_PASS 2 pieces, 0 bad"'))
+    assert re.search(r"^JCLANE_DONE rezero$", q.stdout, re.M), q.stdout + q.stderr
+    assert _kinds(calls) == ["tools/jc/coe_load.py load A", "tools/jc/coe_load.py load A",
+                             "tools/jc/coe_load.py verify A", "tools/jc/coe_load.py verify A",
+                             "tools/jc/coe_load.py load B", "tools/jc/coe_load.py verify B",
+                             "tools/jc/jc_broker.py serve"], _kinds(calls)
+
+
+def test_remote_rezero_gives_up_after_three_lost_links(scratch):
+    q, calls = _exec_remote(scratch, True, load_body=_LOST)
+    assert re.search(r"^JCLANE_FAIL GDN zero load on die A", q.stdout, re.M), q.stdout
+    assert _kinds(calls) == ["tools/jc/coe_load.py load A"] * 3, _kinds(calls)
+    assert not any("jc_broker.py" in c for c in calls), calls
+
+
+def test_remote_rezero_does_not_retry_other_aborts(scratch):
+    q, calls = _exec_remote(scratch, True, load_body='echo "JCLOAD_ABORT the die is not responding"')
+    assert re.search(r"^JCLANE_FAIL GDN zero load on die A", q.stdout, re.M), q.stdout
+    assert _kinds(calls) == ["tools/jc/coe_load.py load A"], _kinds(calls)

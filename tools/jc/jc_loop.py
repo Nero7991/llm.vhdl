@@ -6,6 +6,12 @@ between the dies (spec 1b.5 phase 1, plan D3), resends on a paused link, and dra
     jc_loop.py --sock S --die A [--die2 B] --prompt FILE --max-new N --stop ID
                (--mv4i PATH | --synthetic) --ids-out FILE [--ids-stream PATH] [--base 0x20000]
                [--timeout-s 3600] [--dump-xout PATH] [--dump-xout2 PATH] [--fault-polarity-at N]
+               [--row-src host|gather (--emb-base ADDR | --emb-manifest M)]
+
+--row-src gather (2026-12-02, spec 2026-12-02-jc-embedding-in-hbm-design.md): die A's rows come
+from rtl/embed_gather.vhd reading the table tools/emb_gather_place.py placed in its HBM; the
+host writes EMB_BASE (checked by read-back, CAPS must show HAS_GATHER) and never sees NEED_ROW.
+--mv4i/--synthetic are then not needed (and ignored if given). The default stays `host`.
 
 --ids-stream PATH (the llmvhdl_server.py loop-mode caller): each id is also written to PATH,
 one decimal per line, flushed, as soon as drain() pulls it off OUT -- never twice, since
@@ -60,13 +66,14 @@ REG = dict(ID=0x000, CAPS=0x008, CTRL=0x00C, STATUS=0x010, POS=0x014, N_GEN=0x01
            PROMPT_ADDR=0x058, PROMPT_DATA=0x05C, OUT_COUNT=0x060, OUT_ACK=0x064, OUT_ADDR=0x068,
            OUT_DATA=0x06C, LINK_CREDIT=0x074, LINK_CONSUMED=0x078, CRC_FAILS=0x08C,
            LINK_DOWNS=0x094, RESENDS=0x098, STOP_ID0=0x0C0,
-           LINK_CTRL=0x07C, LINK_STATUS=0x080, FRAMES_SENT=0x084, FRAMES_GOOD=0x088, SEQPOS_BAD=0x090)
+           LINK_CTRL=0x07C, LINK_STATUS=0x080, FRAMES_SENT=0x084, FRAMES_GOOD=0x088, SEQPOS_BAD=0x090,
+           EMB_BASE_LO=0x0A0, EMB_BASE_HI=0x0A4)
 SEAM = 0xE000                             # server/fk33_seam.h:227
 S_WIN_SEL, S_WIN_ADDR, S_WIN_DATA, S_XEXP_OUT = 0x58, 0x5C, 0x60, 0xA4
 # registers whose write is an absolute value: a WindowUnknown write is simply written again
 ABSOLUTE = frozenset(["PROMPT_LEN", "MAX_NEW", "ROW_SRC", "ROLE", "TMO_LINK", "RESEND_CAP",
                       "ROW_EXP", "ROW_ADDR", "PROMPT_ADDR", "OUT_ACK", "OUT_ADDR", "LINK_CREDIT",
-                      "STOP_ID0", "LINK_CTRL"])
+                      "STOP_ID0", "LINK_CTRL", "EMB_BASE_LO", "EMB_BASE_HI"])
 CTRL_BITS = dict(START=1, ABORT=2, RESEND=4, ROW_READY=8, CLEAR=16)
 REASONS = ["none", "MAX_NEW", "STOP_ID", "MAXPOS", "ABORT", "ENGINE_ERR", "ENGINE_TIMEOUT",
            "SEAM_ERR", "LINK_TIMEOUT", "LINK_RETRY_EXHAUSTED", "BAD_CONFIG", "SEQ_RESET_FAIL",
@@ -75,6 +82,8 @@ OK_REASONS = {1, 2}                       # MAX_NEW, STOP_ID
 S_IDLE, S_RUN, S_STOPPED = 0, 1, 2
 ID_MAGIC = 0x544C5031
 TMO_LINK_MAX = 0xFFFFFFFF                 # rtl/tok_loop_pkg.vhd TMO_LINK_DEFAULT
+SRC_GATHER, SRC_HOST, SRC_LINK = 0, 1, 2  # rtl/tok_loop_pkg.vhd
+CAPS_HAS_GATHER = 1 << 16                 # rtl/tok_loop.vhd CAPS: HAS_LINK 17, HAS_GATHER 16, N_EMBD 15:0
 
 
 class WindowUnknown(RuntimeError):
@@ -167,7 +176,40 @@ def abort_and_wait(d, wait_s=5.0):
         time.sleep(0.05)
 
 
+def emb_base_of(a):
+    """The gather's table base: --emb-base, or hbm.emb_gather.base of --emb-manifest (the die-A
+    image tools/emb_gather_place.py wrote). 4 KB aligned and inside the 33-bit HBM map, as
+    rtl/embed_gather.vhd requires (a misaligned base is its err_code 1)."""
+    if a.emb_manifest:
+        g = (json.load(open(a.emb_manifest)).get("hbm") or {}).get("emb_gather")
+        if not g:
+            raise ValueError("%s has no hbm.emb_gather: not an image with the table placed" % a.emb_manifest)
+        base = int(g["base"])
+    else:
+        base = a.emb_base
+    if base % 4096 or not 0 <= base < 1 << 33:
+        raise ValueError("EMB_BASE %#x is not a 4 KB-aligned 33-bit HBM address" % base)
+    return base
+
+
+def setup_gather(d, base):
+    """Die A on the on-card gather (spec 2026-12-02 option E2): the bitstream must have it, and
+    EMB_BASE must read back what was written before START latches the run."""
+    caps = d.rd("CAPS")
+    if not caps & CAPS_HAS_GATHER:
+        raise RuntimeError("die %s: CAPS %#x has no HAS_GATHER; this bitstream cannot gather rows"
+                           % (d.name, caps))
+    d.wr("EMB_BASE_LO", base & 0xFFFFFFFF); d.wr("EMB_BASE_HI", base >> 32)
+    got = d.rd("EMB_BASE_LO") | ((d.rd("EMB_BASE_HI") & 1) << 32)
+    if got != base:
+        raise RuntimeError("die %s: EMB_BASE reads back %#x, wrote %#x" % (d.name, got, base))
+    print("jc_loop: die %s row source gather, EMB_BASE %#x" % (d.name, base))
+
+
 def row_source(a):
+    # getattr: other callers (tools/jc/jc_link_soak.py) build their own Namespace without it
+    if getattr(a, "row_src", "host") == "gather":
+        return None
     if a.synthetic:
         import tok_loop_model as M
         return lambda tok, n: M.synth_row(tok, n)
@@ -289,12 +331,15 @@ def decode(a, A, B, prompt, stream=None):
         if st & 3 == S_RUN:
             print("jc_loop: die %s was running (position %d); ABORT and wait" % (d.name, d.rd("POS")))
             abort_and_wait(d)
+    src_a = SRC_GATHER if getattr(a, "row_src", "host") == "gather" else SRC_HOST
+    if src_a == SRC_GATHER:
+        setup_gather(A, emb_base_of(a))
     if B:
-        setup(A, prompt, a.max_new, a.stop, 1, 1, a.resend_max)
-        setup(B, prompt, a.max_new, a.stop, 2, 2, a.resend_max)
+        setup(A, prompt, a.max_new, a.stop, 1, src_a, a.resend_max)
+        setup(B, prompt, a.max_new, a.stop, 2, SRC_LINK, a.resend_max)
         start(B)
     else:
-        setup(A, prompt, a.max_new, a.stop, 0, 1, a.resend_max)
+        setup(A, prompt, a.max_new, a.stop, 0, src_a, a.resend_max)
     start(A)
     out, ids = (B or A), []
     relayed = credit = handled = 0
@@ -316,6 +361,8 @@ def decode(a, A, B, prompt, stream=None):
             return ("JCLOOP_FAIL %s; reason A=%s B=%s ids=%d"
                     % ("; ".join(bad), reason_name(ra), reason_name(rb) if B else "-", len(ids))), False
         if sa & 4:
+            if row_of is None:
+                raise RuntimeError("die %s raised NEED_ROW under --row-src gather" % A.name)
             send_row(A, row_of, n)
         drain(out, ids, stream)
         if B:
@@ -414,9 +461,16 @@ def main(argv=None):
     ap.add_argument("--prompt", required=True)
     ap.add_argument("--max-new", type=int, required=True)
     ap.add_argument("--stop", type=int, default=-1)
-    g = ap.add_mutually_exclusive_group(required=True)
+    g = ap.add_mutually_exclusive_group()
     g.add_argument("--mv4i")
     g.add_argument("--synthetic", action="store_true")
+    # 2026-12-02: die A's row source. `host` (the default until silicon proves the gather) answers
+    # NEED_ROW from --mv4i/--synthetic; `gather` has rtl/embed_gather.vhd read the table that
+    # tools/emb_gather_place.py placed in die A's HBM, at --emb-base or the manifest's base.
+    ap.add_argument("--row-src", choices=("host", "gather"), default="host")
+    eg = ap.add_mutually_exclusive_group()
+    eg.add_argument("--emb-base", type=lambda s: int(s, 0))
+    eg.add_argument("--emb-manifest")
     ap.add_argument("--ids-out", required=True)
     ap.add_argument("--ids-stream")
     ap.add_argument("--base", type=lambda s: int(s, 0), default=0x20000)
@@ -428,6 +482,12 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.fault_polarity_at and not a.die2:
         ap.error("--fault-polarity-at needs --die2 (a pair)")
+    if a.row_src == "host" and not (a.mv4i or a.synthetic):
+        ap.error("--row-src host needs --mv4i or --synthetic")
+    if a.row_src == "host" and (a.emb_base is not None or a.emb_manifest):
+        ap.error("--emb-base/--emb-manifest belong to --row-src gather")
+    if a.row_src == "gather" and a.emb_base is None and not a.emb_manifest:
+        ap.error("--row-src gather needs --emb-base or --emb-manifest")
 
     signal.signal(signal.SIGTERM, _raise_on_signal)
     signal.signal(signal.SIGHUP, _raise_on_signal)

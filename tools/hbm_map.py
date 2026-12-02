@@ -592,10 +592,38 @@ def check_arenas(mani, ncards=1):
             "rtl/model_cfg_pkg.vhd (or it carries no output.weight)")
         return fails, notes
     sz = arena_sizes(cfg, ncards)
+    kv_want = sz["kv_bytes_per_token"]
+    # A DIE-LOCAL KV SIZING (2026-12-02, tools/emb_gather_place.py, spec
+    # 2026-12-02-jc-embedding-in-hbm-design.md option E2).  A layer-split die
+    # runs only its own attention layers; its C jobs carry the GLOBAL ordinal,
+    # so a die whose ordinals are 0..n-1 needs n layers per token, laid K then V
+    # by pl_backend's `vb = kb + MAXPOS*bpt/2`.  Accepted only when declared
+    # (`kv_ordinal_lo`, `kv_layers_used`), only from ordinal 0 (no K offset
+    # exists on the host side), and only when n equals the attention blocks this
+    # manifest itself holds (counted here from `files`, not taken from the
+    # field).  The program's own ordinals were checked when the field was written.
+    if "kv_ordinal_lo" in hbm:
+        n_here = len({str(e.get("tensor", "")).split(".")[1]
+                      for e in mani.get("files", [])
+                      if str(e.get("tensor", "")).endswith(".attn_q.weight")})
+        n_decl = int(hbm.get("kv_layers_used", -1))
+        if int(hbm["kv_ordinal_lo"]) != 0:
+            fails.append("hbm.kv_ordinal_lo is %s: a die-local KV sizing is defined only from "
+                         "ordinal 0 (the host lays V at kv_base + MAXPOS*bpt/2 with no K offset)"
+                         % hbm["kv_ordinal_lo"])
+        elif n_decl != n_here or not 0 < n_here <= sz["attn_layers"]:
+            fails.append("hbm.kv_layers_used is %d but this manifest holds %d attention blocks "
+                         "(of the shape's %d)" % (n_decl, n_here, sz["attn_layers"]))
+        else:
+            kv_want = n_here * sz["kv_bytes_per_layer_per_token"]
+            notes.append("the KV reservation is DIE-LOCAL: %d attention layers (ordinals 0..%d) x "
+                         "%d B = %d B/token, not the shape's %d"
+                         % (n_here, n_here - 1, sz["kv_bytes_per_layer_per_token"], kv_want,
+                            sz["kv_bytes_per_token"]))
     for key, want, what in (
             ("gdn_state_bytes", sz["gdn_state_bytes"],
              "the GDN recurrent state arena"),
-            ("kv_bytes_per_token", sz["kv_bytes_per_token"],
+            ("kv_bytes_per_token", kv_want,
              "the KV cache reservation per token")):
         got = hbm.get(key)
         if got is None:
@@ -1021,6 +1049,18 @@ def manifest_regions(mani):
         out.append(Region("<gdn constants>", hbm["gdn_const_base"],
                           hbm["gdn_const_bytes"], "gdn_const",
                           "pack_gdn_consts.py", hbm.get("gdn_const_stack")))
+    g = hbm.get("emb_gather")
+    if g:
+        # The embedding table for rtl/embed_gather.vhd (2026-12-02): a 4 KB
+        # header and 27 sub-regions, placed by tools/emb_gather_place.py into
+        # what the three allocators above left free.  Read back like every
+        # other region, so the disjointness check covers them.
+        out.append(Region("<emb_gather header>", g["base"], 4096, "emb",
+                          "emb_gather_place.py", None))
+        for p in g["pieces"]:
+            out.append(Region("<emb_gather %s:%d>" % (g.get("table_file", "table"), p["index"]),
+                              p["hbm_offset"], p["nbytes"], "emb",
+                              "emb_gather_place.py", None))
     return out
 
 
@@ -1297,6 +1337,13 @@ class HbmMap:
         if placed:
             order_p = sorted(placed, key=lambda r: r.base)
             acc += sum(b.base - a.end for a, b in zip(order_p, order_p[1:]))
+            # the gaps between weight pieces are counted as the packer's padding;
+            # a region placed INTO one (the emb_gather table, 2026-12-02) is
+            # already a row above, so take its bytes back out of the padding
+            others = [r for r in self.regions if r.kind not in ("mv4i", "f32blob")]
+            for a, b in zip(order_p, order_p[1:]):
+                for r in others:
+                    acc -= max(0, min(b.base, r.end) - max(a.end, r.base))
         print(f"device      {self.hbm_top:,} B = {gib(self.hbm_top)}")
         print(f"accounted   {acc:,} B = {gib(acc)}")
         print(f"unaccounted {self.hbm_top - acc:,} B")

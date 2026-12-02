@@ -55,7 +55,11 @@ siblings, the embedding file and the broker socket; `--jc-loop-sock` and
 `--jc-loop-emb` are that broker's socket and the embedding file's paths ON
 THE REMOTE HOST; `--jc-loop-python` (default python3) is the remote
 interpreter. Stop runs a second, short ssh call that kills jc_loop's pid by
-reading it back from /proc (never pkill/pgrep).
+reading it back from /proc (never pkill/pgrep). `--jc-loop-row-src gather`
+(2026-12-02) has die A read its embedding rows from the table placed in its
+HBM (tools/emb_gather_place.py): `--jc-emb-manifest` is that image's local
+manifest, whose `hbm.emb_gather.base` goes to jc_loop.py as `--emb-base`. The
+default stays `host` (rows pushed through the BMC) until silicon proves it.
 
 The chat template and the tokenizer are NOT reimplemented here: they are the
 verified C files (`qwen35_chat.c`, `qwen35_tok.c`) loaded through ctypes from
@@ -305,9 +309,11 @@ def jc_loop_script(a, ids, max_new, stop_id):
         "cd \"$DIR\"",
         "exec %s tools/jc/jc_loop.py --sock %s --die %s --die2 %s --prompt \"$DIR/ui_req.ids\" "
         "--max-new %d --stop %d --mv4i %s --ids-out \"$DIR/ui_last.ids\" --resend-max 1000 "
-        "--ids-stream /dev/fd/3"
+        "--ids-stream /dev/fd/3%s"
         % (shlex.quote(a.jc_loop_python), shlex.quote(a.jc_loop_sock), shlex.quote(a.jc_die0),
-           shlex.quote(a.jc_die1), max_new, stop_id, shlex.quote(a.jc_loop_emb)),
+           shlex.quote(a.jc_die1), max_new, stop_id, shlex.quote(a.jc_loop_emb),
+           (" --row-src gather --emb-base %#x" % a.jc_emb_base)
+           if getattr(a, "jc_loop_row_src", "host") == "gather" else ""),
     ]
     return "\n".join(lines) + "\n"
 
@@ -857,6 +863,13 @@ def main():
     ap.add_argument("--jc-loop-sock", help="loop mode: the broker socket's path on the remote host")
     ap.add_argument("--jc-loop-emb", help="loop mode: the token embedding .mv4i's path on the remote host")
     ap.add_argument("--jc-loop-python", default="python3", help="loop mode: the remote python3 (default python3)")
+    ap.add_argument("--jc-loop-row-src", choices=("host", "gather"), default="host",
+                    help="loop mode: die A's row source (default host). `gather` has the card read the "
+                         "embedding table placed in its HBM (tools/emb_gather_place.py); needs "
+                         "--jc-emb-manifest, and the die must hold that image")
+    ap.add_argument("--jc-emb-manifest",
+                    help="loop mode, --jc-loop-row-src gather: the LOCAL path of die A's manifest with "
+                         "hbm.emb_gather (its base is passed to jc_loop.py as --emb-base)")
     ap.add_argument("--jc-loop-ssh-cmd", default="ssh -o BatchMode=yes",
                     help=argparse.SUPPRESS)  # tests point this at a local fake ssh
     a = ap.parse_args()
@@ -888,6 +901,18 @@ def main():
             ) if not val]
             if missing:
                 raise SystemExit("llmvhdl_server: --jc-loop-host needs %s" % ", ".join(missing))
+        a.jc_emb_base = None
+        if a.jc_loop_row_src == "gather":
+            if not a.jc_loop_host or not a.jc_emb_manifest:
+                raise SystemExit("llmvhdl_server: --jc-loop-row-src gather needs --jc-loop-host and "
+                                 "--jc-emb-manifest")
+            g = (json.load(open(a.jc_emb_manifest)).get("hbm") or {}).get("emb_gather")
+            if not g:
+                raise SystemExit("llmvhdl_server: %s has no hbm.emb_gather" % a.jc_emb_manifest)
+            a.jc_emb_base = int(g["base"])
+            if os.path.realpath(a.jc_emb_manifest) != os.path.realpath(a.jc_man0):
+                print("llmvhdl_server: WARNING --jc-emb-manifest is not --jc-man0; die A must hold "
+                      "the -emb image for the gather to read the table", file=sys.stderr)
     elif a.jc_loop_host:
         raise SystemExit("llmvhdl_server: --jc-loop-host needs --mode jc")
     mimetypes.add_type("application/javascript", ".js")

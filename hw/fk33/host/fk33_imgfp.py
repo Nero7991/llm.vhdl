@@ -275,6 +275,14 @@ def canonical_text(mani):
             e["file"], int(e["nbytes"]),
             " ".join("%d:%d:%d" % (int(p["index"]), int(p["hbm_offset"]),
                                    int(p["nbytes"])) for p in pcs)))
+    g = _hbm(mani).get("emb_gather")
+    if g:
+        # 2026-12-02: the gather table is part of the placement.  Only a
+        # manifest that declares it gets this line, so every older
+        # fingerprint is unchanged.
+        lines.append("emb %d %s %s" % (int(g["base"]), g.get("header_blake2b_128", "-"),
+                                       " ".join("%d:%d:%d" % (int(p["index"]), int(p["hbm_offset"]),
+                                                              int(p["nbytes"])) for p in g["pieces"])))
     return "\n".join(lines) + "\n"
 
 

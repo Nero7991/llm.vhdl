@@ -4,6 +4,7 @@
 #include <string.h>
 #include "jc_sim_loop.h"
 #include "../fk33_seam.h"
+#include "../embed_mv4i.h"
 
 enum { S_IDLE, S_RUN, S_STOPPED };
 enum { W_NONE, W_ROW, W_LINK, W_CREDIT, W_TOKEN, W_OUT };
@@ -32,6 +33,9 @@ struct jc_loop {
   uint32_t tmo_link;               /* TL_TMO_LINK (0x030): stored, read back; the model never times out */
   uint32_t fail_pos, fail_reason;  /* jc_loop_fail_at: stop with fail_reason on reaching fail_pos */
   int fail_on;                     /* reason 0: drop to IDLE there instead (a die reset mid-run) */
+  /* the gather (2026-12-02): rows from pl_embed_mv4i, served only when the host-written
+   * EMB_BASE equals the base the table was "placed" at (jc_loop_gather) */
+  pl_embed_mv4i_t *emb; uint64_t emb_want, emb_base; uint32_t gathers;
 };
 
 static int sw(jc_loop *L, uint32_t off, uint32_t v) { return L->t->reg_write32(L->t->ctx, SB + off, v); }
@@ -82,7 +86,7 @@ static int start(jc_loop *L)
   L->plen = L->c_plen; L->max_new = L->c_max_new; L->row_src = L->c_row_src; L->role = L->c_role;
   L->sent_total = 0; L->state = S_RUN;
   if (!L->plen || L->plen > MAXP || !L->max_new || L->role > 2 || L->row_src > 2
-      || ((L->row_src == 2) != (L->role == 2)) || L->row_src == 0) { stop_(L, R_BAD_CONFIG); return 0; }
+      || ((L->row_src == 2) != (L->role == 2)) || (L->row_src == 0 && !L->emb)) { stop_(L, R_BAD_CONFIG); return 0; }
   L->owns = 1;
   if (sw(L, FK33_SEAM_CTRL, 2) || sr(L, FK33_SEAM_STATUS, &st)) { stop_(L, R_SEAM_ERR); return 0; }
   if (st & 4) { stop_(L, R_SEQ_RESET_FAIL); return 0; }
@@ -131,6 +135,15 @@ void jc_loop_tick(jc_loop *L)
       if (!L->row_ready) { L->wait = W_ROW; return; }
       L->row_ready = 0; L->wait = W_NONE;
       if (position(L, L->hrow, L->row_exp)) return;
+    } else if (L->row_src == 0) {   /* the gather: embed_gather reads the table at EMB_BASE */
+      int32_t ex = 0;
+      uint32_t tok = L->pos < L->plen ? L->prompt[L->pos] : L->g;
+      if (L->emb_base != L->emb_want
+          || pl_embed_mv4i(L->emb, (int)tok, (int16_t *)L->hrow, (int)L->n, &ex)) {
+        stop_(L, R_GATHER_ERR); return;
+      }
+      L->gathers++;
+      if (position(L, L->hrow, (uint32_t)ex)) return;
     } else {
       if (!L->qn) { L->wait = W_LINK; return; }
       L->wait = W_NONE;
@@ -156,7 +169,7 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   switch (off) {
   case 0x000: *v = 0x544C5031u; break;
   case 0x004: *v = 1; break;
-  case 0x008: *v = (2u << 24) | (1u << 20) | (1u << 17) | (L->n & 0xFFFF); break;
+  case 0x008: *v = (2u << 24) | (1u << 20) | (1u << 17) | (L->emb ? 1u << 16 : 0u) | (L->n & 0xFFFF); break;
   case 0x010:
     s = (uint32_t)L->state | (L->reason << 8) | ((uint32_t)L->owns << 16);
     if (L->wait == W_ROW) s |= 1u << 2;
@@ -182,6 +195,8 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   case 0x074: *v = L->credit; break;
   case 0x078: *v = L->consumed; break;
   case 0x080: *v = 3u | (1u << 2) | (1u << 3); break;
+  case 0x0A0: *v = (uint32_t)L->emb_base; break;
+  case 0x0A4: *v = (uint32_t)(L->emb_base >> 32) & 1u; break;
   case 0x084: *v = L->frames_sent; break;
   case 0x088: *v = L->frames_good; break;
   case 0x08C: *v = L->crc_fails; break;
@@ -224,8 +239,18 @@ int jc_loop_wr(jc_loop *L, uint32_t off, uint32_t v)
   case 0x064: L->out_ack = v; break;
   case 0x068: L->out_addr = v; break;
   case 0x074: L->credit = v; break;
+  case 0x0A0: L->emb_base = (L->emb_base & ~0xFFFFFFFFull) | v; break;
+  case 0x0A4: L->emb_base = (L->emb_base & 0xFFFFFFFFull) | ((uint64_t)(v & 1u) << 32); break;
   default:
     if (off >= 0x0C0 && off <= 0x0DC) L->stop[(off - 0x0C0) / 4] = v;
   }
+  return 0;
+}
+
+int jc_loop_gather(jc_loop *L, const char *mv4i, uint64_t base)
+{
+  if (pl_embed_mv4i_open(mv4i, PL_EMBED_RECIPE_WIDE, &L->emb)) return -1;
+  if (pl_embed_mv4i_n_embd(L->emb) != (int)L->n) return -1;
+  L->emb_want = base;
   return 0;
 }

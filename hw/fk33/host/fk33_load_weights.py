@@ -320,6 +320,41 @@ def const_entries(mani):
     A manifest without the region yields nothing: the card then runs the
     m12 stand-ins, which is a build decision and not a loader fault."""
     hbm = mani.get("hbm") or {}
+    return _gdn_const_entries(mani, hbm) + emb_gather_entries(hbm)
+
+
+def emb_gather_entries(hbm):
+    """THE EMBEDDING TABLE FOR THE ON-CARD GATHER (2026-12-02, spec
+    docs/superpowers/specs/2026-12-02-jc-embedding-in-hbm-design.md, option E2).
+
+    `tools/emb_gather_place.py` declares it in the `hbm` block as
+    `emb_gather`, NOT as `files` entries, for the reason the GDN constant
+    image is not one: every other reader of `files` treats an entry as an A
+    tensor (descriptor jobs, the residency and stack checks), and the table is
+    read only by `rtl/embed_gather.vhd`.  Two objects: the rewritten 4 KB
+    header at `base` (flat), and the .mv4i's 27 sub-regions placed one by one
+    (`pieces`, file offsets into the unmodified table file; the file's own
+    header is not loaded).  A manifest without the block yields nothing."""
+    g = hbm.get("emb_gather")
+    if not g:
+        return []
+    missing = [k for k in ("base", "header_file", "header_blake2b_128", "table_file",
+                           "table_blake2b_128", "pieces") if k not in g]
+    if missing:
+        sys.exit("hbm.emb_gather lacks %s; re-run tools/emb_gather_place.py" % ", ".join(missing))
+    pcs = [dict(kind="emb_" + p["kind"], lane=None, file_offset=int(p["file_offset"]),
+                nbytes=int(p["nbytes"]), hbm_offset=int(p["hbm_offset"])) for p in g["pieces"]]
+    return [dict(file=g["header_file"], kind="emb_header",
+                 tensor="<embed_gather header, 27 relocated offsets>",
+                 hbm_offset=int(g["base"]), nbytes=4096, stack=int(g["base"]) >> 32,
+                 blake2b_128=g["header_blake2b_128"]),
+            dict(file=g["table_file"], kind="emb_table",
+                 tensor="<%s, %d sub-regions for embed_gather>" % (g.get("tensor", "?"), len(pcs)),
+                 hbm_offset=pcs[0]["hbm_offset"], nbytes=sum(p["nbytes"] for p in pcs),
+                 stack=None, pieces=pcs, blake2b_128=g["table_blake2b_128"])]
+
+
+def _gdn_const_entries(mani, hbm):
     if not hbm.get("gdn_const_bytes"):
         return []
     missing = [k for k in ("gdn_const_base", "gdn_const_file",
@@ -377,6 +412,15 @@ def preflight(mani, ents, root, need_files, desc_jobs=311,
                 bad.append(f"{tag}: spans the HBM stack boundary; an "
                            f"out-of-stack read returns wrong bytes and reports "
                            f"success")
+            if e.get("kind") == "emb_table":
+                # the gather table loads the file's 27 sub-regions and not its own
+                # header or the 4 KB tail pads: in file order, disjoint, inside the file
+                if p["file_offset"] < pos:
+                    bad.append(f"{tag}: file +{p['file_offset']} is not after the "
+                               f"previous sub-region's end +{pos}")
+                pos = p["file_offset"] + pn
+                seen.append((po, po + pn, tag))
+                continue
             if p["file_offset"] != pos:
                 bad.append(f"{tag}: starts at file +{p['file_offset']}, the "
                            f"pieces before it end at +{pos}.  They do not tile "
@@ -384,13 +428,21 @@ def preflight(mani, ents, root, need_files, desc_jobs=311,
                            f"not a digest of what would be written")
             pos += pn
             seen.append((po, po + pn, tag))
-        if pcs and pos != nb:
+        if pcs and e.get("kind") == "emb_table":
+            if sum(p["nbytes"] for p in pcs) != nb:
+                bad.append(f"{e['file']}: its sub-regions cover "
+                           f"{sum(p['nbytes'] for p in pcs)} bytes, the entry declares {nb}")
+        elif pcs and pos != nb:
             bad.append(f"{e['file']}: its extents cover {pos} bytes, the "
                        f"manifest declares {nb}")
         if need_files:
             p = os.path.join(root, e["file"])
             if not os.path.exists(p):
                 bad.append(f"{e['file']}: not present in {root}")
+            elif e.get("kind") == "emb_table":
+                if os.path.getsize(p) < pos:
+                    bad.append(f"{e['file']}: on disk {os.path.getsize(p)} bytes, "
+                               f"its last sub-region ends at +{pos}")
             elif os.path.getsize(p) != nb:
                 bad.append(f"{e['file']}: on disk {os.path.getsize(p)} bytes, "
                            f"manifest says {nb}")

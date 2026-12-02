@@ -96,6 +96,15 @@ typedef struct {
     uint64_t gdn_const_base;
     uint64_t gdn_const_bytes;
 
+    /* OPTIONAL (2026-12-02): the first byte above kv_base that the KV cache
+     * may NOT use, when something other than the GDN constant image sits
+     * there -- the embedding table tools/emb_gather_place.py puts at the top
+     * of the KV extent.  0 when absent: pl_open() then stops the KV at
+     * gdn_const_base (or the descriptor arena), as before.  When present it
+     * must be 4 KB aligned, above kv_base, and not above gdn_const_base (or
+     * the arena). */
+    uint64_t kv_ceiling;
+
     /* DERIVED here, not read: the first address the host may place a block at
      * without landing on something the card owns.  max of the three ends. */
     uint64_t reserved_end;

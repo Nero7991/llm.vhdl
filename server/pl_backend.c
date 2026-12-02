@@ -893,6 +893,12 @@ int pl_open(const pl_open_opts *o, pl_ctx **out)
                     ktop = mv.gdn_const_base ? mv.gdn_const_base : mv.desc_arena_base;
                     ktop_what = mv.gdn_const_base ? "hbm.gdn_const_base"
                                                   : "hbm.desc_arena_base";
+                    /* 2026-12-02: the embedding table at the top of the KV
+                     * extent (tools/emb_gather_place.py) lowers the ceiling. */
+                    if (mv.kv_ceiling && mv.kv_ceiling < ktop) {
+                        ktop = mv.kv_ceiling;
+                        ktop_what = "hbm.kv_ceiling (the embedding table's lowest page)";
+                    }
                 } else if (o->desc_arena_base) {
                     ktop = o->desc_arena_base; ktop_what = "opts.desc_arena_base";
                 } else {
@@ -913,7 +919,9 @@ int pl_open(const pl_open_opts *o, pl_ctx **out)
                         (unsigned long long)kb, (unsigned long long)kend,
                         (unsigned long long)ktop, ktop_what,
                         (unsigned long long)(kend - ktop),
-                        have_mv && mv.gdn_const_base ? "B's constant image and the arena"
+                        have_mv && mv.kv_ceiling && ktop == mv.kv_ceiling
+                            ? "the embedding table"
+                            : have_mv && mv.gdn_const_base ? "B's constant image and the arena"
                                                      : "the descriptor arena",
                         (unsigned long long)(2u * half));
                     pl_close(c); return -1;
