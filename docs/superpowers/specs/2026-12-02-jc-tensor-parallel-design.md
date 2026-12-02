@@ -756,3 +756,28 @@ N2 per-block TP: gdn 87076 attn 101860
    resends in a 1 ms reverse-direction down in GHDL; the amended rule gives 0).
 5. Key fields are 32 bits with a width generic (default 25), so 262k-context positions need no
    format change.
+
+## 14. Phase 0 results and the numerics gate amendment (2026-12-02, appended)
+
+Phase 0 (ref/tp27b, merged; ledger ref/tp27b/LEDGER.md) MEASURED:
+- Head map: value head g reads key head g mod 16 (tiled), on all 48 GDN layers and every per-head
+  tensor; die 0 key heads 0-7 with value heads 0-7, 16-23, 32-39; die 1 the rest.
+- The gate as declared in section 8 FAILS on the available data: leg (2) top-1 vs the card's ids
+  474/485 against PP's 475/485 (one flip at a PP top-2 margin of 0.000); the per-block residual
+  bound 0.05 is exceeded (max 1.30, block 58). Leg (1) against llama.cpp passes but on 1 prompt x
+  23 positions only (the only 27B capture).
+- Control: PP with a +-1 LSB dither and no split, 1,001 positions, misses the same bounds as TP
+  (mean top-1 logit delta 0.0565 vs TP 0.0537; flips 3 vs 1; positions over 0.05: 138 vs 122).
+  12-bit and 10-bit partials separate from the control (6 and 23 flips).
+
+Ruling (main session, 2026-12-02): the section 8 bounds sit below the model's own run-to-run
+noise floor and cannot be met by any change, so they are replaced, for phase 1 onward, by:
+(a) TP no worse than a +-1 LSB dither control of PP on every statistic, beyond the spread
+between two dither seeds; (b) zero top-1 flips against PP where PP's top-1/top-2 margin exceeds
+0.25 logit; (c) leg (1) against llama.cpp on 4 prompts x 500 positions, TP no worse than PP
+beyond the dither spread. Why: the declared bounds fail the control itself. This amendment was
+chosen AFTER seeing the phase 0 data, so phase 0 is NOT claimed to pass it; it binds phase 1
+and later prospectively. Cost if wrong: a looser gate admits a numerics defect that stays
+inside the dither spread; the 12/10-bit mutants show the amended gate still has teeth at
+n = 1,001. The 4 x 500 llama.cpp capture (about 20 GB resident, report section 6 of tp0) runs
+after the current card build, with llama-server stopped.
