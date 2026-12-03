@@ -57,10 +57,11 @@
 #   JC_BC_REPO       the repo on the BC-250 (default /home/orencollaco/GitHub/llama.vhdl)
 #   JC_BC_BRIDGE     sqrl_bridge on the BC-250 (optional: enables the die scan in rezero/scan)
 #   JC_TEMP_SECS     the broker's --telemetry-secs (default 5; 0 = off)
-#   JC_TEMP_SETUP    the broker's --telemetry-setup (default none; bridge, bridge2, or a comma
+#   JC_TEMP_SETUP    the broker's --telemetry-setup (default page, none when JC_TEMP_SECS=0; bridge, bridge2, or a comma
 #                    list of page,1201,1202[.A|.B]: the bridge's per-connection BMC setup, for
 #                    the 2026-12-03 bisection; needs JC_TEMP_SECS > 0)
-#   JC_TEMP_SYSMON / JC_TEMP_REGS   0 adds --no-telemetry-sysmon / --no-telemetry-regulators
+#   JC_TEMP_SYSMON   1 enables the SYSMON DRP reads (default 0: the BMC refuses them, 2026-12-03)
+#   JC_TEMP_REGS     0 adds --no-telemetry-regulators
 #
 # Sentinels, line-anchored: ^JCLANE_DONE <cmd>, ^JCLANE_FAIL.  --dry-run prints the remote
 # script with every line prefixed `DRYRUN| ` and runs nothing; it never prints a sentinel.
@@ -85,13 +86,19 @@ DIE0="${JC_DIE0:-A}"; DIE1="${JC_DIE1:-B}"; CHAIN="${JC_CHAIN:-AB}"
 BREPO="${JC_BC_REPO:-/home/orencollaco/GitHub/llama.vhdl}"
 TSECS="${JC_TEMP_SECS:-5}"
 [[ "$TSECS" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "jc_bc_lane.sh: JC_TEMP_SECS must be a number of seconds" >&2; exit 2; }
-TSETUP="${JC_TEMP_SETUP:-none}"
+# default: the PMBus PAGE write alone, which the BMC needs before it answers regulator reads
+# (silicon bisection 2026-12-03: none -> 0x8000000e on every sample; page -> 37/37 samples, link
+# untouched); none when telemetry is off
+if [[ -n "${JC_TEMP_SETUP:-}" ]]; then TSETUP=$JC_TEMP_SETUP
+elif [[ "$TSECS" == 0 ]]; then TSETUP=none; else TSETUP=page; fi
 [[ "$TSETUP" =~ ^[A-Za-z0-9.,]+$ ]] || { echo "jc_bc_lane.sh: JC_TEMP_SETUP must be none, bridge, bridge2 or a list like page,1201,1202.B" >&2; exit 2; }
 if [[ "$TSETUP" != none && "$TSECS" =~ ^0+([.]0+)?$ ]]; then
   echo "jc_bc_lane.sh: JC_TEMP_SETUP is sent before a telemetry sample: it needs JC_TEMP_SECS > 0" >&2; exit 2
 fi
 TFLAGS="--telemetry-setup $TSETUP"
-case "${JC_TEMP_SYSMON:-1}" in 1) ;; 0) TFLAGS+=" --no-telemetry-sysmon" ;; *) echo "jc_bc_lane.sh: JC_TEMP_SYSMON must be 0 or 1" >&2; exit 2 ;; esac
+# SYSMON DRP reads default OFF: on silicon (2026-12-03) the BMC refuses them (0x8000000e) even
+# after the PAGE setup, and each refusal costs a connection reset; JC_TEMP_SYSMON=1 to retry
+case "${JC_TEMP_SYSMON:-0}" in 1) ;; 0) TFLAGS+=" --no-telemetry-sysmon" ;; *) echo "jc_bc_lane.sh: JC_TEMP_SYSMON must be 0 or 1" >&2; exit 2 ;; esac
 case "${JC_TEMP_REGS:-1}" in 1) ;; 0) TFLAGS+=" --no-telemetry-regulators" ;; *) echo "jc_bc_lane.sh: JC_TEMP_REGS must be 0 or 1" >&2; exit 2 ;; esac
 DIESF="${JC_BC_DIES:-\$HOME/jc_dies.json}"
 q() { printf '%q' "$1"; }

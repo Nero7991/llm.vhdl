@@ -80,3 +80,30 @@ runs ran, which do not use the lane, so nothing noticed until the UI.
 - Which part of the bridge session drops the GT PLL lock.
 - Whether earlier unexplained lane trouble (the link-down history, 2026-11 and 2026-12-02) involved
   bridge sessions.
+
+## Appended 2026-12-03: setup bisection on silicon (broker replay, branch relink)
+
+Each step restarted the broker with one setting, waited 30 s idle, read LINK_STATUS and the broker
+log (`dbg_loop/bisect.sh`, output `bisect.out`). MEASURED:
+
+| step | broker telemetry setting | link after 30 s | telemetry |
+|---|---|---|---|
+| 1 | off | OK (A 0xd, B 0x50f) | none |
+| 2 | regulators + SYSMON, no setup | OK | refused 0x8000000e x3, disabled |
+| 3 | SYSMON only, no setup | OK | refused 0x8000000e x3, disabled |
+| 4 | PAGE write (both slots), regulators | OK | 7/7 samples |
+| 5 | 0x80001201 (both), regulators | OK | 7/7 (84-100 ms per command) |
+| 6 | 0x80001202 (both), regulators | OK | 7/7 |
+| 7 | all six setup commands, regulators | OK | 7/7 |
+| 8 | PAGE + regulators + SYSMON, 5 min | OK at every 60 s read | refused 0x8000000e x3, disabled; a BMC connection reset every ~60 s |
+| 9 | PAGE + regulators, 3 min | OK at every 60 s read | 37/37 samples, one ordinary reconnect |
+
+Conclusions: none of the bridge's per-connection setup commands drops the GT PLL, so the drop comes
+from the bridge-only scans (FUSE_DNA, FUSE_USER, FUSE_USER_128, SAMPLE/PRELOAD, USERCODE; outside the
+JTAG allowlist, not tested). The regulator reads need a setup command first (PAGE alone suffices
+after a refused session; whether 1201 or 1202 alone suffice on a fresh BMC is not separable from this
+order). The SYSMON DRP replay is refused by the BMC even after PAGE, and its failures cost a
+connection reset each. Defaults set accordingly in jc_bc_lane.sh (PAGE setup, SYSMON off).
+
+Open: the SLR die temperatures during runs (the SYSMON replay is refused; the bridge scan works but
+drops the PLL, so it can only run between runs followed by `jc_bc_lane.sh relink`).

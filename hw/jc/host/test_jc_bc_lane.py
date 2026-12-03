@@ -344,7 +344,11 @@ def test_scan_and_rezero_relink_after_restarting_the_broker():
 
 def test_telemetry_setup_and_bisection_flags():
     r = remote_of(run(["start", "--dry-run"]).stdout)
-    assert '--telemetry-csv "$W/telemetry_broker.csv" --telemetry-setup none \\' in r
+    assert '--telemetry-csv "$W/telemetry_broker.csv" --telemetry-setup page --no-telemetry-sysmon \\' in r
+    r0 = remote_of(run(["start", "--dry-run"], JC_TEMP_SECS="0").stdout)
+    assert "--telemetry-setup none" in r0, r0
+    r1 = remote_of(run(["start", "--dry-run"], JC_TEMP_SYSMON="1").stdout)
+    assert "--no-telemetry-sysmon" not in r1, r1
     r = remote_of(run(["start", "--dry-run"], JC_TEMP_SETUP="page,1201.B", JC_TEMP_SYSMON="0",
                       JC_TEMP_REGS="0").stdout)
     assert "--telemetry-setup page,1201.B --no-telemetry-sysmon --no-telemetry-regulators \\" in r
