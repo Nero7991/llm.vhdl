@@ -5,7 +5,18 @@
 #     hw/jc/host/jc_bc_lane.sh start  [--dry-run]   # broker up, gate ^JCBROKER_READY
 #     hw/jc/host/jc_bc_lane.sh stop   [--dry-run]   # SIGINT the broker (clean close)
 #     hw/jc/host/jc_bc_lane.sh rezero [--dry-run]   # stop, [die scan,] zero GDN state on both dies, start
-#     hw/jc/host/jc_bc_lane.sh scan   [--dry-run]   # stop, die scan, start (temps after a run)
+#     hw/jc/host/jc_bc_lane.sh scan   [--dry-run]   # stop, die scan, start, relink (temps after a run)
+#     hw/jc/host/jc_bc_lane.sh relink [--dry-run]   # Aurora reset of the die-to-die lane, through the broker
+#
+# THE LANE AFTER A BRIDGE SCAN (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md).
+# A sqrl_bridge session leaves the GT PLL unlocked on both dies (LINK_STATUS A 0x5, B 0x705) and
+# the lane stays down until the Aurora resets are pulsed.  `relink` runs tools/jc/jc_relink.py
+# relink on the BC-250 against the running broker (LINK_CTRL 3, 2 s, 1, 1 s, 0 on both dies,
+# keeping bit 2, the TX polarity, as read; then LINK_STATUS polled up to 10 s) and prints
+# ^JCLANE_DONE relink A=0x.. B=0x.. after=<s> or ^JCLANE_FAIL relink <why>.  JC_DIE0 is the
+# sending die (jc_loop.py --die), JC_DIE1 the receiving one.  `scan` and `rezero` run the same
+# relink after restarting the broker whenever they ran a bridge scan (JC_BC_BRIDGE set), print
+# ^JCLANE_LINK A=0x.. B=0x.. after=<s>, and fail with ^JCLANE_FAIL if the lane does not return.
 #
 # TEMPERATURES (2026-12-03, Oren: "in your tests, ideally include temps as well").  The broker
 # samples the BMC's regulator telemetry itself during a run (--telemetry-secs, default 5;
@@ -46,6 +57,10 @@
 #   JC_BC_REPO       the repo on the BC-250 (default /home/orencollaco/GitHub/llama.vhdl)
 #   JC_BC_BRIDGE     sqrl_bridge on the BC-250 (optional: enables the die scan in rezero/scan)
 #   JC_TEMP_SECS     the broker's --telemetry-secs (default 5; 0 = off)
+#   JC_TEMP_SETUP    the broker's --telemetry-setup (default none; bridge, bridge2, or a comma
+#                    list of page,1201,1202[.A|.B]: the bridge's per-connection BMC setup, for
+#                    the 2026-12-03 bisection; needs JC_TEMP_SECS > 0)
+#   JC_TEMP_SYSMON / JC_TEMP_REGS   0 adds --no-telemetry-sysmon / --no-telemetry-regulators
 #
 # Sentinels, line-anchored: ^JCLANE_DONE <cmd>, ^JCLANE_FAIL.  --dry-run prints the remote
 # script with every line prefixed `DRYRUN| ` and runs nothing; it never prints a sentinel.
@@ -55,21 +70,29 @@ DRY=0; CMD=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
-    start|stop|rezero|scan) CMD="$a" ;;
-    *) echo "usage: jc_bc_lane.sh start|stop|rezero|scan [--dry-run]" >&2; exit 2 ;;
+    start|stop|rezero|scan|relink) CMD="$a" ;;
+    *) echo "usage: jc_bc_lane.sh start|stop|rezero|scan|relink [--dry-run]" >&2; exit 2 ;;
   esac
 done
-[[ -n "$CMD" ]] || { echo "usage: jc_bc_lane.sh start|stop|rezero|scan [--dry-run]" >&2; exit 2; }
+[[ -n "$CMD" ]] || { echo "usage: jc_bc_lane.sh start|stop|rezero|scan|relink [--dry-run]" >&2; exit 2; }
 need() { [[ -n "${!1:-}" ]] || { echo "jc_bc_lane.sh: $1 is not set" >&2; exit 2; }; }
 need JC_BC; need JC_BMC; need JC_BCW
 [[ "$JC_BCW" == /* && "$JC_BCW" != /tmp* ]] || { echo "jc_bc_lane.sh: JC_BCW must be absolute and not under /tmp" >&2; exit 2; }
-if [[ $CMD != stop ]]; then need JC_BC_MAN0; need JC_BC_MAN1; fi
+if [[ $CMD != stop && $CMD != relink ]]; then need JC_BC_MAN0; need JC_BC_MAN1; fi
 DIE0="${JC_DIE0:-A}"; DIE1="${JC_DIE1:-B}"; CHAIN="${JC_CHAIN:-AB}"
 [[ "$DIE0" =~ ^[AB]$ && "$DIE1" =~ ^[AB]$ && "$DIE0" != "$DIE1" ]] || { echo "jc_bc_lane.sh: JC_DIE0/JC_DIE1 must be A and B in some order" >&2; exit 2; }
 [[ "$CHAIN" =~ ^(AB|BA)$ ]] || { echo "jc_bc_lane.sh: JC_CHAIN must be AB or BA" >&2; exit 2; }
 BREPO="${JC_BC_REPO:-/home/orencollaco/GitHub/llama.vhdl}"
 TSECS="${JC_TEMP_SECS:-5}"
 [[ "$TSECS" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "jc_bc_lane.sh: JC_TEMP_SECS must be a number of seconds" >&2; exit 2; }
+TSETUP="${JC_TEMP_SETUP:-none}"
+[[ "$TSETUP" =~ ^[A-Za-z0-9.,]+$ ]] || { echo "jc_bc_lane.sh: JC_TEMP_SETUP must be none, bridge, bridge2 or a list like page,1201,1202.B" >&2; exit 2; }
+if [[ "$TSETUP" != none && "$TSECS" =~ ^0+([.]0+)?$ ]]; then
+  echo "jc_bc_lane.sh: JC_TEMP_SETUP is sent before a telemetry sample: it needs JC_TEMP_SECS > 0" >&2; exit 2
+fi
+TFLAGS="--telemetry-setup $TSETUP"
+case "${JC_TEMP_SYSMON:-1}" in 1) ;; 0) TFLAGS+=" --no-telemetry-sysmon" ;; *) echo "jc_bc_lane.sh: JC_TEMP_SYSMON must be 0 or 1" >&2; exit 2 ;; esac
+case "${JC_TEMP_REGS:-1}" in 1) ;; 0) TFLAGS+=" --no-telemetry-regulators" ;; *) echo "jc_bc_lane.sh: JC_TEMP_REGS must be 0 or 1" >&2; exit 2 ;; esac
 DIESF="${JC_BC_DIES:-\$HOME/jc_dies.json}"
 q() { printf '%q' "$1"; }
 # A remote path: a leading ~/ becomes the BC-250's "$HOME"/ (a quoted ~ would not expand there).
@@ -110,8 +133,8 @@ start_broker() {
   foreign_broker
   if broker_pid > /dev/null; then echo "JCLANE_FAIL a broker is already running (pid \$(broker_pid))"; exit 1; fi
   nohup python3 tools/jc/jc_broker.py serve --bmc "\$BMC" --chain \$CHAIN --dies "\$DIES" \\
-      --sock "\$W/broker.sock" --manifest $DIE0=$(rq "$JC_BC_MAN0") --manifest $DIE1=$(rq "$JC_BC_MAN1") \\
-      --telemetry-secs $TSECS --telemetry-csv "\$W/telemetry_broker.csv" \\
+      --sock "\$W/broker.sock" --manifest $DIE0=$(rq "${JC_BC_MAN0:-}") --manifest $DIE1=$(rq "${JC_BC_MAN1:-}") \\
+      --telemetry-secs $TSECS --telemetry-csv "\$W/telemetry_broker.csv" $TFLAGS \\
       > "\$W/broker.out" 2> "\$W/broker.err" < /dev/null &
   echo \$! > "\$W/broker.pid"
   for i in \$(seq 1 30); do grep -qE '^JCBROKER_(READY|ABORT)' "\$W/broker.out" && break; sleep 1; done
@@ -126,6 +149,24 @@ scan_dies() {  # one sqrl_bridge scan with the broker stopped: the dies' SLR tem
   grep -hE '^(JCTEL_DIE|ALARM|SKIP) ' "\$W/scan.log"
   grep -qE '^JCTEL_DIE ' "\$W/scan.log" || echo "JCLANE_NOTE die temperature scan gave no JCTEL_DIE line (see \$W/scan.log): temperatures missing"
   return 0
+}
+relink_link() {  # \$1 = what the lines name ("relink", or "scan: after the bridge scan")
+  local out d f
+  out=\$(timeout 60 python3 tools/jc/jc_relink.py relink --sock "\$W/broker.sock" --die $DIE0 --die2 $DIE1 2>&1)
+  printf '%s\n' "\$out" >> "\$W/relink.log"
+  grep -hE '^jc_relink: ' <<< "\$out"
+  d=\$(grep -E '^JCRELINK_DONE ' <<< "\$out" | tail -1)
+  if [[ -n "\$d" ]]; then
+    if [[ "\$1" == relink ]]; then echo "JCLANE_DONE relink \${d#JCRELINK_DONE }"; else echo "JCLANE_LINK \${d#JCRELINK_DONE }"; fi
+    return 0
+  fi
+  f=\$(grep -E '^JCRELINK_FAIL' <<< "\$out" | tail -1)
+  echo "JCLANE_FAIL \$1: the lane did not come back: \${f:-jc_relink.py printed no JCRELINK_ line (see \$W/relink.log)}"
+  exit 1
+}
+relink_after_scan() {  # a bridge session drops the GT PLL on both dies: always reset the lane after one
+  if [[ -z "\$BRIDGE" ]]; then return 0; fi
+  relink_link "\$1: after the bridge scan"
 }
 zero_die() {   # \$1 = card number, \$2 = die
   local s="\$W/card\$1/side_gdn.json"
@@ -156,10 +197,11 @@ EOF
 case "$CMD" in
   start)  echo "start_broker" ;;
   stop)   echo "stop_broker" ;;
-  rezero) printf '%s\n' "stop_broker" "scan_dies" "zero_die 0 $DIE0" "zero_die 1 $DIE1" "start_broker" ;;
-  scan)   printf '%s\n' "stop_broker" "scan_dies" "start_broker" ;;
+  rezero) printf '%s\n' "stop_broker" "scan_dies" "zero_die 0 $DIE0" "zero_die 1 $DIE1" "start_broker" "relink_after_scan rezero" ;;
+  scan)   printf '%s\n' "stop_broker" "scan_dies" "start_broker" "relink_after_scan scan" ;;
+  relink) echo "relink_link relink" ;;
 esac
-echo "echo \"JCLANE_DONE $CMD\""
+[[ $CMD == relink ]] || echo "echo \"JCLANE_DONE $CMD\""
 }
 
 if [[ $DRY == 1 ]]; then
@@ -170,7 +212,7 @@ if [[ $DRY == 1 ]]; then
 fi
 OUT=$(remote | ssh "$JC_BC" 'bash -s' 2>&1)
 printf '%s\n' "$OUT"
-if grep -qE "^JCLANE_DONE $CMD\$" <<< "$OUT" && ! grep -qE '^JCLANE_FAIL' <<< "$OUT"; then
+if grep -qE "^JCLANE_DONE $CMD( |\$)" <<< "$OUT" && ! grep -qE '^JCLANE_FAIL' <<< "$OUT"; then
   exit 0
 fi
 grep -qE '^JCLANE_FAIL' <<< "$OUT" || echo "JCLANE_FAIL $CMD: the remote script ended without JCLANE_DONE (ssh or bash failed)"

@@ -535,7 +535,14 @@ def summarise_failure(err, out, rc, d, mode):
     key = [l for l in lines if re.search(r"returned -?\d|ERR_INFO|REFUS|FAIL|cannot|error", l, re.I)]
     msg = "; ".join((key or lines)[-3:])[:600]
     hint = ""
-    if mode == "jc":
+    # 2026-12-03 (docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md): jc_loop.py's link
+    # preflight refuses a pair run on a dead die-to-die lane; name it alone, with the fix
+    link = [l.strip() for l in lines if l.strip().startswith("JCLOOP_FAIL link not up: ")]
+    if mode == "jc" and link:
+        msg = link[-1][len("JCLOOP_FAIL "):][:600]
+        hint = (" The die-to-die lane is down (GT PLL unlocked, e.g. after a sqrl_bridge session);"
+                " nothing was started. Run hw/jc/host/jc_bc_lane.sh relink, then retry.")
+    elif mode == "jc":
         if re.search(r"WindowUnknown|pl_open refused|broker", err + out, re.I):
             hint = " The broker or a die reported a fault; check it before the next request."
     elif re.search(r"WDOG|seq-reset FAILED|D code 4", err + out):

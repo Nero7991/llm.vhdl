@@ -125,6 +125,61 @@ for _slot, _bus in BMC_SLOT_BUS.items():
         BMC_TELEMETRY_READS["%s.%s" % (_slot, _name)] = (bytes([_addr, _bus, _n, 0, _pm]), _n)
 del _slot, _bus, _name, _addr, _pm, _n
 
+# The bridge's PER-CONNECTION SETUP (2026-12-03, relink track), opt-in only (jc_broker.py
+# --telemetry-setup). On silicon the broker's regulator reads were all refused (status
+# 0x8000000e at the first read) on a connection that never sent these; the stock bridge sends
+# them once per slot after its IDCODES/IRLEN handshake, before its first regulator read. The
+# capture (/mnt/storage/fk33_builds/jungle_cat/coe.pcap, 2026-09-27, requests 5-10 and again,
+# identical, 13-18 after a second IDCODES/IRLEN) has, per slot, in this order:
+#   1110  4d <bus> 00 00 00 00   PMBus WRITE of PAGE (cmd 0x00) = 0 to address 0x4d on the
+#                                slot's bus, nread 0; reply 0 bytes, 0.24-0.30 ms
+#   1201  <bus> 01               UNIDENTIFIED; reply 0 bytes after 83-99 ms (the only slow
+#                                reply in the capture: the BMC does real work here)
+#   1202  <bus> 00 00 00 40 42 0f 00   UNIDENTIFIED; a u32 LE 1000000 at offset 4 (an I2C clock
+#                                in Hz, or a timeout in us: a GUESS, not decoded); reply
+#                                0 bytes, 0.14 ms
+# Every reply was STATUS_OK with no data. Nothing else in the capture is per-connection and
+# non-JTAG. The bridge's session ALSO scans FUSE_DNA (IR 0xca4), FUSE_USER (0xce4),
+# FUSE_USER_128 (0x664), SAMPLE/PRELOAD (0x041, a 1858-bit DR) and USERCODE (0x224) on each
+# device once, through 0x80001012; none of those is on this client's allowlists and none is
+# replayed (they are candidates for the GT PLL drop that only Oren can allow testing).
+# Sent only by name (bmc_setup), byte for byte, never built from arguments.
+CMD_BMC_SETUP_1201, CMD_BMC_SETUP_1202 = 0x80001201, 0x80001202
+# name -> (command, payload, reply bytes); BMC_SETUP_ORDER is the capture's order
+BMC_SETUP_COMMANDS = {}
+BMC_SETUP_ORDER = []
+for _slot, _bus in BMC_SLOT_BUS.items():
+    for _name, _cmd, _payload in (("page", CMD_BMC_I2C, bytes([0x4D, _bus, 0, 0, 0x00, 0x00])),
+                                  ("1201", CMD_BMC_SETUP_1201, bytes([_bus, 0x01])),
+                                  ("1202", CMD_BMC_SETUP_1202, bytes([_bus, 0, 0, 0]) + (1000000).to_bytes(4, "little"))):
+        BMC_SETUP_COMMANDS["%s.%s" % (_name, _slot)] = (_cmd, _payload, 0)
+        BMC_SETUP_ORDER.append("%s.%s" % (_name, _slot))
+del _slot, _bus, _name, _cmd, _payload
+
+
+def parse_bmc_setup(spec):
+    """--telemetry-setup: `none`, `bridge` (the capture's six commands, in its order),
+    `bridge2` (that twice, as the capture has it), or a comma list of page / 1201 / 1202 (both
+    slots) and page.A / 1201.B ... (one slot). A list is sent in the capture's order whatever
+    order it is written in. Returns the list of names; raises ValueError on anything else."""
+    spec = (spec or "none").strip()
+    if spec == "none":
+        return []
+    if spec == "bridge":
+        return list(BMC_SETUP_ORDER)
+    if spec == "bridge2":
+        return list(BMC_SETUP_ORDER) * 2
+    want = set()
+    for tok in spec.split(","):
+        tok = tok.strip()
+        hit = [n for n in BMC_SETUP_ORDER if n == tok or n.split(".")[0] == tok]
+        if not hit:
+            raise ValueError("--telemetry-setup: %r is not none, bridge, bridge2 or one of "
+                             "page, 1201, 1202[.A|.B]" % tok)
+        want.update(hit)
+    return [n for n in BMC_SETUP_ORDER if n in want]
+
+
 # SYSMON die telemetry (Oren's ruling 2026-12-03, CLAUDE.md "Jungle Cat JTAG"): IR 0x937 and
 # 0xde4 are allowed for READ-ONLY die temperature/supply reads that replay sqrl_bridge's own
 # read scans byte for byte; no write scans, no other opcode. The scans, from coe.pcap:
@@ -709,6 +764,34 @@ class CoE:
         if was is not UNKNOWN:
             s.tap = BMC_IDLE             # a good reply: the BMC finished; the chain is not moved
         return data
+
+    def bmc_setup(s, name):
+        """One of the bridge's per-connection setup commands (BMC_SETUP_COMMANDS), by NAME:
+        the payload is that table's exact bytes. The same discipline as bmc_read: refused
+        (nothing sent) with a CMD_TDI reply unread or a scan open; the shadow is UNKNOWN while
+        it is out and BMC_IDLE after a good reply (whether 0x1201/0x1202 touch the chain is not
+        known, so the caller parks and resyncs after it as after any BMC command). A reply
+        with data, or a bad status, raises CoEError with the stream still framed. Returns
+        (status, reply_ms)."""
+        if name not in BMC_SETUP_COMMANDS:
+            raise TapProtocolError("bmc_setup: %r is not one of the bridge's setup commands" % (name,))
+        cmd, payload, n = BMC_SETUP_COMMANDS[name]
+        s._require_alive()
+        s._require_no_outstanding("a BMC setup command")
+        if s.tap is not UNKNOWN and s.tap is not BMC_IDLE and s.tap != RUN_TEST_IDLE:
+            raise TapProtocolError("bmc_setup with the shadow TAP in %r: close the scan "
+                                   "(Run-Test/Idle) first" % (s.tap,))
+        was = s.tap
+        s.tap = UNKNOWN
+        t0 = time.perf_counter()
+        t = s._raw_send(cmd, payload)
+        st, data = s.reply(t)
+        ms = (time.perf_counter() - t0) * 1e3
+        if len(data) != n:
+            raise CoEError("BMC setup %s: %d reply bytes, expected %d" % (name, len(data), n))
+        if was is not UNKNOWN:
+            s.tap = BMC_IDLE
+        return st, ms
 
     def _bmc_scan(s, cmd, payload, n):
         """One BMC compound scan (or its idle), through check_bmc_scan. Requires the shadow

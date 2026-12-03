@@ -144,6 +144,22 @@ TELEM_FAIL_LIMIT failures in a row sampling stops for the life of the process
 (JCBROKER_TELEM_DISABLED, reported by the `telemetry` op): a BMC that refuses the reads must
 not cost every later request a reconnect. Tools: tools/jc/jc_temps.py.
 
+--telemetry-setup (2026-12-03, relink track; default none). On silicon every regulator read
+was refused (status 0x8000000e) on a connection that had not sent the bridge's own
+per-connection setup, and a bridge session drops the GT PLL lock on both dies
+(docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md). This flag sends, once per BMC
+connection (so again after every reconnect), at the start of that connection's first sample
+and before its first regulator read, exactly the captured setup commands it names
+(coe.BMC_SETUP_COMMANDS: the PMBus PAGE=0 write, 0x80001201, 0x80001202, per slot): `bridge`
+all six in the capture's order, `bridge2` that twice (as the capture), or a subset such as
+`page,1201` or `1202.B` for a bisection on silicon. Each command logs
+`JCBROKER_TELEM_SETUP conn=N name=.. cmd=.. req=<hex> status=.. ms=..` (or `... FAIL <why>`),
+then `JCBROKER_TELEM_SETUP_DONE conn=N n=K`; startup logs `JCBROKER_TELEM_SETUP_PLAN`. A failed
+setup command fails that sample (the usual JCBROKER_TELEM_FAIL path) and is not resent on the
+same connection. --no-telemetry-regulators drops the regulator reads from a sample (SYSMON
+and/or setup alone), also for the bisection. The chain discipline is unchanged: the setup
+runs after the scan is closed, and the sample still ends park + resync.
+
 memrd and the weight image: --manifest DIE=PATH names the image on each die. A memrd
 that touches any of its pieces is Refused unless --allow-image-read; the image record
 (the last 512 bytes of the manifest's descriptor arena, server/fk33_imglock.c) is always
@@ -315,6 +331,7 @@ class _Conn:
     def __init__(s, client, chain, hz, t0):
         s.client, s.chain, s.hz, s.t0 = client, chain, hz, t0
         s.views, s.open, s.identified = {}, None, set()
+        s.setup_sent = False      # --telemetry-setup: sent once on this connection (tried or done)
 
     def view(s, die, user):
         k = (die, user)
@@ -361,7 +378,8 @@ class Broker:
     def __init__(s, connect, chain, dies, *, hz=27_000_000, reconnect_secs=L.RECONNECT_SECS,
                  fences=None, allow_image_read=False, dies_label="the die record",
                  now=time.monotonic, sleep=time.sleep, log=None, seq_rng=None,
-                 telemetry_secs=0.0, telemetry_csv=None, wall=time.time, telemetry_sysmon=True):
+                 telemetry_secs=0.0, telemetry_csv=None, wall=time.time, telemetry_sysmon=True,
+                 telemetry_setup=(), telemetry_regulators=True):
         if len(chain) != coe.CHAIN_DEVICES or sorted(chain) != sorted(L.DIE_NAMES):
             raise ValueError("chain must be AB or BA")
         for d in chain:
@@ -403,6 +421,11 @@ class Broker:
         s.tel_next, s.tel_last, s.tel_fail_run, s.tel_disabled = 0, None, 0, None
         s.tel_ok = s.tel_missing = 0
         s.tel_sysmon = bool(telemetry_sysmon)
+        s.tel_regs = bool(telemetry_regulators)
+        for n in telemetry_setup:
+            if n not in coe.BMC_SETUP_COMMANDS:
+                raise ValueError("telemetry_setup: %r is not a bridge setup command" % (n,))
+        s.tel_setup = list(telemetry_setup)
         s.park_pending = False
         s.tel_cost_sum = s.tel_cost_max = 0.0
 
@@ -943,7 +966,10 @@ class Broker:
                 "rejected": s.rejected,
                 "responses_discarded": s.discarded, "halted": s.halted,
                 "telemetry": {"secs": s.tel_secs, "disabled": s.tel_disabled,
-                              "ok": s.tel_ok, "missing": s.tel_missing}}
+                              "ok": s.tel_ok, "missing": s.tel_missing,
+                              "setup": s.tel_setup, "regulators": s.tel_regs,
+                              "sysmon": s.tel_sysmon,
+                              "setup_sent": bool(s.conn is not None and s.conn.setup_sent)}}
 
     # ---- telemetry (BMC regulator reads between requests)
 
@@ -1011,9 +1037,13 @@ class Broker:
             if c.open is not None:
                 v, c.open = c.views[c.open], None
                 v.close_scan()
-            for sl in coe.BMC_SLOT_BUS:
-                for f in TEMPS.FIELDS:
-                    rec["slots"][sl][f] = TEMPS.decode(f, c.client.bmc_read("%s.%s" % (sl, f)))
+            if s.tel_setup and not c.setup_sent:
+                c.setup_sent = True       # once per connection, sent or failed: never per sample
+                rec["setup"] = s._tel_setup(c)
+            if s.tel_regs:
+                for sl in coe.BMC_SLOT_BUS:
+                    for f in TEMPS.FIELDS:
+                        rec["slots"][sl][f] = TEMPS.decode(f, c.client.bmc_read("%s.%s" % (sl, f)))
             if s.tel_sysmon:
                 for die in s.chain:
                     dev = s.chain.index(die)
@@ -1048,6 +1078,26 @@ class Broker:
             except Exception:
                 s._drop(clean=False)
             raise
+
+    def _tel_setup(s, c):
+        """--telemetry-setup: the bridge's per-connection setup commands (coe.BMC_SETUP_COMMANDS,
+        by name, byte for byte), once per BMC connection, before that connection's first
+        telemetry read. One JCBROKER_TELEM_SETUP line per command sent, ok or not; a failure
+        raises out of the sample (recorded failed, handled as any bad reply in a sample) and
+        is not retried on this connection. Returns the names sent."""
+        sent = []
+        for name in s.tel_setup:
+            cmd, payload, _ = coe.BMC_SETUP_COMMANDS[name]
+            what = "conn=%d name=%s cmd=%#x req=%s" % (s.connections, name, cmd, payload.hex())
+            try:
+                st, ms = c.client.bmc_setup(name)
+            except coe.CoEError as e:
+                s._say("JCBROKER_TELEM_SETUP %s FAIL %s" % (what, e))
+                raise
+            sent.append(name)
+            s._say("JCBROKER_TELEM_SETUP %s status=%#010x ms=%.2f" % (what, st, ms))
+        s._say("JCBROKER_TELEM_SETUP_DONE conn=%d n=%d" % (s.connections, len(sent)))
+        return sent
 
     def _tel_park_later(s, c):
         """The link died inside a sample: if a SYSMON_DRP IR may be loaded, the next
@@ -1309,9 +1359,21 @@ def main(argv=None):
     p.add_argument("--telemetry-csv", help="append every telemetry sample to this CSV")
     p.add_argument("--no-telemetry-sysmon", action="store_true",
                    help="regulator reads only: no SYSMON_DRP die scans in a sample")
+    p.add_argument("--no-telemetry-regulators", action="store_true",
+                   help="no BMC regulator reads in a sample (SYSMON and/or setup only; bisection)")
+    p.add_argument("--telemetry-setup", default="none",
+                   help="the bridge's per-connection setup, once per BMC connection before its first "
+                        "sample: none (default), bridge, bridge2, or a comma list of page, 1201, 1202 "
+                        "(optionally .A/.B); see coe.BMC_SETUP_COMMANDS")
     a = ap.parse_args(argv)
     if a.telemetry_secs < 0:
         ap.error("--telemetry-secs must be >= 0")
+    try:
+        setup = coe.parse_bmc_setup(a.telemetry_setup)
+    except ValueError as e:
+        ap.error(str(e))
+    if setup and a.telemetry_secs == 0:
+        ap.error("--telemetry-setup is sent before a telemetry sample: it needs --telemetry-secs > 0")
     try:
         dies = {d: L.dna_for(a.dies, d) for d in a.chain}
         fences = {}
@@ -1323,11 +1385,15 @@ def main(argv=None):
                     reconnect_secs=a.reconnect_secs, fences=fences,
                     allow_image_read=a.allow_image_read, dies_label=a.dies, log=sys.stderr,
                     telemetry_secs=a.telemetry_secs, telemetry_csv=a.telemetry_csv,
-                    telemetry_sysmon=not a.no_telemetry_sysmon)
+                    telemetry_sysmon=not a.no_telemetry_sysmon, telemetry_setup=setup,
+                    telemetry_regulators=not a.no_telemetry_regulators)
         lst = listen(a.sock)
     except (L.LoadAborted, OSError, ValueError, KeyError) as e:
         print("JCBROKER_ABORT %s: %s" % (type(e).__name__, e), flush=True)
         return 1
+    print("JCBROKER_TELEM_SETUP_PLAN %s regulators=%d sysmon=%d secs=%g"
+          % (",".join(setup) or "none", not a.no_telemetry_regulators, not a.no_telemetry_sysmon,
+             a.telemetry_secs), file=sys.stderr, flush=True)
     print("JCBROKER_READY %s" % a.sock, flush=True)
     try:
         Server(br).serve(lst)

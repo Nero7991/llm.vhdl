@@ -235,6 +235,7 @@ class CtlChainSock(ChainSock):
         s.cbit, s.cacc, s.csr = [0, 0], [0, 0], [0, 0]
         s.counted = [False, False]
         s.ntdi_conn = 0
+        s.setup_done = set()      # setup command names answered OK on THIS connection
         s.eof = False
         s.drp = {}
         s.ir = list(board.ir)                # the chain's IRs persist across connections
@@ -317,19 +318,45 @@ class CtlChainSock(ChainSock):
         s.board.bmc_cmds.append((s.board.nconn, bytes(p), s.state))
         if s.state != coe.RUN_TEST_IDLE:
             s.violations.append("CMD_BMC_I2C with the real TAP in state %d" % s.state)
+        setup = {v[1]: k for k, v in coe.BMC_SETUP_COMMANDS.items() if v[0] == coe.CMD_BMC_I2C}
+        if p in setup:
+            return s._bmc_setup(b)
         if p not in {v[0] for v in coe.BMC_TELEMETRY_READS.values()}:
             s.violations.append("CMD_BMC_I2C payload %s is not a telemetry read" % p.hex())
         if s.board.bmc_drop:
             s.board.bmc_drop -= 1
             raise ConnectionResetError("fake BMC: connection reset (telemetry)")
         st, d = coe.STATUS_OK, s.board.bmc.get((p[0], p[1], p[-1]), bytes(p[2]))
-        if s.board.bmc_bad_status:
+        if not s.board.bmc_needs_setup <= s.setup_done:
+            st, d = 0x8000000E, b""          # silicon 2026-12-03: refused without the bridge's setup
+        elif s.board.bmc_bad_status:
             s.board.bmc_bad_status -= 1
             st, d = 0xDEAD0000, b""
         elif s.board.bmc_short:
             s.board.bmc_short -= 1
             d = d[:-1]
         s.q += struct.pack("<HHI", 8 + len(d), t, st) + d
+
+    def _bmc_setup(s, b):
+        """The bridge's per-connection setup commands (2026-12-03, relink track): the PAGE=0
+        write through 0x80001110, 0x80001201 and 0x80001202, answered STATUS_OK with no data
+        as in the capture. Recorded in board.setup_cmds (connection, name, TAP state); any
+        payload not in coe.BMC_SETUP_COMMANDS, or one sent outside Run-Test/Idle, is a
+        violation. board.setup_bad (a set of names) answers those with status 0x8000000e."""
+        L_, t, cmd = struct.unpack_from("<HHI", b)
+        p = bytes(b[8:])
+        names = [k for k, v in coe.BMC_SETUP_COMMANDS.items() if v[0] == cmd and v[1] == p]
+        name = names[0] if names else None
+        s.board.setup_cmds.append((s.board.nconn, name, s.state))
+        if name is None:
+            s.violations.append("BMC setup command %#x %s is not the bridge's" % (cmd, p.hex()))
+        if s.state != coe.RUN_TEST_IDLE:
+            s.violations.append("BMC setup %s with the real TAP in state %d" % (name, s.state))
+        if name in s.board.setup_bad:
+            s.q += struct.pack("<HHI", 8, t, 0x8000000E)
+            return
+        s.setup_done.add(name)
+        s.q += struct.pack("<HHI", 8, t, coe.STATUS_OK)
 
     def _bmc_scan(s, b):
         """CMD_BMC_SCAN and its idle (2026-12-03): the BMC's compound scan on one device, as
@@ -383,6 +410,8 @@ class CtlChainSock(ChainSock):
         cmd = struct.unpack_from("<I", b, 4)[0]
         if cmd == coe.CMD_BMC_I2C:
             return s._bmc_i2c(b)
+        if cmd in (coe.CMD_BMC_SETUP_1201, coe.CMD_BMC_SETUP_1202):
+            return s._bmc_setup(b)
         if cmd == coe.CMD_BMC_SCAN or (cmd == coe.CMD_TDI and b[9] == 0x19):
             return s._bmc_scan(b)
         lose_reply = False
@@ -445,6 +474,9 @@ class Board:
                  (0x4F, 0x10, 0x8C): bytes.fromhex("06e8")}
         s.bmc_cmds = []
         s.bmc_bad_status = s.bmc_short = s.bmc_drop = 0
+        # the bridge's setup (2026-12-03): commands seen, names answered bad, and the names a
+        # regulator read needs on its connection first (empty: the reads need nothing)
+        s.setup_cmds, s.setup_bad, s.bmc_needs_setup = [], set(), set()
         # SYSMON DRP codes, first values of the capture: (dev, IR, DRP addr) -> code
         s.sysmon = {}
         for dev, ir, codes in ((0, 0xDE4, (0xAACD, 0x48F9, 0x98CE, 0x4946)),

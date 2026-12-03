@@ -271,3 +271,106 @@ echo 7 > "$o"; echo "timing 40 GOs"
     assert re.search(r"^CTXTEST_TEMP_POST run=input_r1 die=A slr0=55.5 slr1=54.5 delay_s=\d+$", log, re.M), log
     assert (out / "input_r1.temps.csv").read_text().startswith("seq,ts,t,ok,slot,vrm_temp")
     assert board.violations() == []
+
+
+# ---- the die-to-die lane check (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md)
+
+def test_loop_pair_checks_the_lane_before_every_run_dry(tmp_path):
+    p = run(["pair", str(tmp_path / "c"), "100", "--dry-run"], tmp_path, JC_LOOP="1", JC_EMBED="/nonexistent/e")
+    assert p.returncode == 0, p.stderr
+    lines = [l for l in p.stdout.splitlines() if l.startswith("DRYRUN ") and
+             ("jc_relink.py" in l or ("run_prompt" in l and "--help" not in l) or l.startswith("DRYRUN prep"))]
+    kinds = ["prep" if l.startswith("DRYRUN prep") else "link" if "jc_relink.py" in l else "rp" for l in lines]
+    assert kinds == ["prep", "link", "rp"] * 4, kinds              # after the prep, before the run
+    link = [l for l in lines if "jc_relink.py" in l][0]
+    assert re.search(r"jc_relink\.py check --sock %s --die A --die2 B > \S+/input_r1\.link 2>&1$" % re.escape(SOCK), link), link
+    assert not re.search(r"^(CTXTEST_|JCLINK_)", p.stdout, re.M)
+    for args, over in ((["single", str(tmp_path / "s"), "100", "--dry-run"], dict(JC_LOOP="1")),
+                       (["pair", str(tmp_path / "n"), "100", "--dry-run"], {}),
+                       (["pair", str(tmp_path / "o"), "100", "--dry-run"], dict(JC_LOOP="1", JC_LINK_CHECK="0"))):
+        q = run(args, tmp_path, **over)
+        assert q.returncode == 0 and "jc_relink.py" not in q.stdout, (args, over)
+
+
+REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+SIM = os.path.join(REPO, "server", "jc_sim_broker")
+
+
+def _real_loop_run(tmp_path, sim_extra, stub_loop, **over):
+    """The real script (not dry), JC_LOOP=1 pair, against jc_sim_broker --loop with the given
+    lane; run_prompt, jc_seam and ctx_prompt are stubs, jc_loop.py is real unless stub_loop."""
+    import sys
+    r = subprocess.run(["make", "-C", os.path.join(REPO, "server"), "jc_sim_broker"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    scratch = os.path.expanduser("~/regress_scratch")
+    os.makedirs(scratch, exist_ok=True)
+    import tempfile
+    wdir = tempfile.mkdtemp(prefix="ctxlink", dir=scratch)
+    sock = os.path.join(wdir, "s.sock")
+    b = subprocess.Popen([SIM, sock, os.path.join(wdir, "b.log"), "--dies", "A,B", "--loop", "--loop-pair", "A,B"]
+                         + sim_extra, stdout=subprocess.PIPE, text=True)
+    assert b.stdout.readline().startswith("JCSIMBROKER_READY")
+    bindir = tmp_path / "bin"; bindir.mkdir()
+    loop_case = """  */jc_loop.py)
+    while [ $# -gt 0 ]; do if [ "$1" = --ids-out ]; then o=$2; fi; shift; done
+    echo 7 > "$o"; echo "timing 40 GOs"; echo "JCLOOP_DONE ids=1 reason=MAX_NEW" ;;
+""" if stub_loop else ""
+    (bindir / "python3").write_text("""#!/usr/bin/env bash
+case "$1" in
+  */jc_seam.py)
+    if [ "$2" = status ]; then echo "JCSEAM_STATUS ok"; else echo "status die x err=0"; fi ;;
+  */ctx_prompt.py)
+    while [ $# -gt 0 ]; do if [ "$1" = --out ]; then o=$2; fi; shift; done
+    seq 1 40 > "$o" ;;
+%s  *) exec %s "$@" ;;
+esac
+""" % (loop_case, sys.executable))
+    (bindir / "run_prompt").write_text("""#!/usr/bin/env bash
+if [ "$1" = --help ]; then echo "  --jc SOCK"; exit 0; fi
+while [ $# -gt 0 ]; do if [ "$1" = --ids-out ]; then o=$2; fi; shift; done
+echo 7 > "$o"; echo "timing 40 GOs"
+""")
+    for f in ("python3", "run_prompt"):
+        os.chmod(str(bindir / f), 0o755)
+    for f in ("qtk", "emb", "m0", "m1"):
+        (tmp_path / f).write_text("x")
+    for d in ("r0", "r1"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "token.dtbl").write_text("x"); (tmp_path / d / "token.rel").write_text("x")
+    out = tmp_path / "out"
+    try:
+        p = run(["pair", str(out), "40"], tmp_path, JC_SOCK=sock, JC_RUN0=str(tmp_path / "r0"),
+                JC_RUN1=str(tmp_path / "r1"), JC_MAN0=str(tmp_path / "m0"), JC_MAN1=str(tmp_path / "m1"),
+                JC_QTK=str(tmp_path / "qtk"), JC_EMBED=str(tmp_path / "emb"), RUN_PROMPT=str(bindir / "run_prompt"),
+                JC_NO_REZERO="1", JC_TEMPS="0", JC_LOOP="1", REPEATS="1", TESTS="input",
+                PATH=str(bindir) + ":" + os.environ["PATH"], **over)
+    finally:
+        b.terminate(); b.wait(timeout=10)
+        import shutil
+        shutil.rmtree(wdir, ignore_errors=True)
+    return p, (out / "ctxtest.log").read_text() if (out / "ctxtest.log").exists() else "", out
+
+
+DEAD = "A=0x5 B=0x705 (A lacks PLL_LOCK; B lacks RX_UP|PLL_LOCK)"
+
+
+def test_a_dead_lane_stops_the_test_before_the_run(tmp_path):
+    p, log, out = _real_loop_run(tmp_path, ["--loop-link-dead", "0"], stub_loop=True)
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert re.search(r"^CTXTEST_FAIL input_r1: link not up: %s; run jc_bc_lane\.sh relink " % re.escape(DEAD), log, re.M), log
+    assert not (out / "input_r1.out").exists(), "the run went ahead on a dead lane"
+    assert not re.search(r"^CTXTEST_PASS", log, re.M)
+
+
+def test_a_good_lane_runs_and_passes(tmp_path):
+    p, log, out = _real_loop_run(tmp_path, [], stub_loop=True)
+    assert p.returncode == 0 and re.search(r"^CTXTEST_PASS ", log, re.M), p.stdout + p.stderr + log
+    assert re.search(r"^link input_r1: A=0xd B=0xf$", log, re.M), log
+
+
+def test_jc_loops_own_refusal_is_named_when_the_check_is_off(tmp_path):
+    """JC_LINK_CHECK=0: the real jc_loop.py meets the dead lane and refuses before setup; the
+    ctxtest names it the same way."""
+    p, log, out = _real_loop_run(tmp_path, ["--loop-link-dead", "0"], stub_loop=False, JC_LINK_CHECK="0")
+    assert p.returncode == 1
+    assert re.search(r"^CTXTEST_FAIL input_r1: link not up: %s; run jc_bc_lane\.sh relink$" % re.escape(DEAD), log, re.M), log

@@ -56,6 +56,14 @@
 #                        <tag>.open.ids), then tools/jc/jc_loop.py drives the run from the same
 #                        prompt, embedding (JC_EMBED) and dies; the GO count is jc_loop.py's
 #                        `timing` line, and the run also needs ^JCLOOP_DONE in its output.
+#   JC_LINK_CHECK (1)    pair mode with JC_LOOP=1: after JC_PREP and before each run, read the
+#                        die-to-die lane (tools/jc/jc_relink.py check, read-only) and stop with
+#                        `CTXTEST_FAIL <tag>: link not up: A=0x.. B=0x.. (...); run jc_bc_lane.sh
+#                        relink` unless it reads ^JCLINK_OK (2026-12-03: a sqrl_bridge session
+#                        unlocks the GT PLL on both dies and the lane stays down until an Aurora
+#                        reset; docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md).
+#                        jc_loop.py makes the same check itself before START; a refusal of its
+#                        own is named the same way.  0 skips the check here (jc_loop's stays).
 #
 # TEMPERATURES (2026-12-03, Oren: "in your tests, ideally include temps as well"), on unless
 # JC_TEMPS=0.  Before each run tools/jc/jc_temps.py marks the broker's telemetry ring (one
@@ -259,6 +267,21 @@ temp_post() {   # $1 = previous tag, $2 = its end epoch, $3 = the scan log after
 }
 PREV_TAG=""; PREV_END=0
 
+# ---- the die-to-die lane: pair runs on the fabric loop need it up (see JC_LINK_CHECK) ----
+link_check() {   # $1 = tag; returns 1 (after saying CTXTEST_FAIL) when the lane is not up
+  [[ $MODE == pair && ${JC_LOOP:-0} == 1 && "${JC_LINK_CHECK:-1}" == 1 ]] || return 0
+  ex "$OUT/$1.link" = timeout 60 python3 "$REPO/tools/jc/jc_relink.py" check --sock "$SOCK" \
+     --die "${DIE[0]}" --die2 "${DIE[1]}"
+  [[ $DRY == 1 ]] && return 0
+  local l; l=$(grep -E '^JCLINK_(OK|DOWN|ERR)( |$)' "$OUT/$1.link" | tail -1)
+  case "$l" in
+    "JCLINK_OK "*) say "link $1: ${l#JCLINK_OK }"; return 0 ;;
+    "JCLINK_DOWN "*) say "CTXTEST_FAIL $1: link not up: ${l#JCLINK_DOWN }; run jc_bc_lane.sh relink (see $OUT/$1.link)" ;;
+    *) say "CTXTEST_FAIL $1: the lane check could not read the dies: ${l:-no JCLINK_ line} (see $OUT/$1.link)" ;;
+  esac
+  return 1
+}
+
 fail=0
 for T in $TESTS; do
   if [[ $T == input ]]; then MAXNEW=1; else MAXNEW=$(( N - OUTPROMPT + 1 )); fi
@@ -271,6 +294,7 @@ for T in $TESTS; do
       fi
       temp_post "$PREV_TAG" "$PREV_END" "$OUT/${tag}.prep"
     fi
+    if ! link_check "$tag"; then fail=1; break 2; fi
     temp_mark
     say "CTXTEST_RUN $tag start $(date +%T): prompt $([[ $DRY == 1 ]] && echo '?' || wc -l < "$OUT/prompt_$T.txt") ids, max-new $MAXNEW, want $N GOs"
     t0=$(date +%s)
@@ -290,6 +314,8 @@ for T in $TESTS; do
     gos=$(sed -n 's/^timing *\([0-9]*\) GOs.*/\1/p' "$OUT/$tag.out" | tail -1)
     say "CTXTEST_RUN $tag end $(date +%T): rc $rc, $gos GOs, $(( $(date +%s) - t0 )) s, seam error $serr"
     if [[ $rc -ne 0 || "$gos" != "$N" || $serr -ne 0 ]]; then
+      lnk=$(grep -E '^JCLOOP_FAIL link not up: ' "$OUT/$tag.out" 2>/dev/null | tail -1)
+      [[ -z "$lnk" ]] || say "CTXTEST_FAIL $tag: ${lnk#JCLOOP_FAIL }"
       say "CTXTEST_FAIL $tag: rc $rc, GOs '$gos' (want $N), seam error $serr.  Evidence: $OUT/$tag.{out,err} and $OUT/${tag}_seam_*.txt"
       # Name each die by its IMAGE record, not by its letter alone.
       for d in "${DIE[@]}"; do

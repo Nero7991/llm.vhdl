@@ -48,6 +48,19 @@ struct jc_loop {
   /* the gather (2026-12-02): rows from pl_embed_mv4i, served only when the host-written
    * EMB_BASE equals the base the table was "placed" at (jc_loop_gather) */
   pl_embed_mv4i_t *emb; uint64_t emb_want, emb_base; uint32_t gathers;
+  /* the lane's own state (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md).
+   * LINK_STATUS bits 3..0 read 0xD on a pair's sender (no RX lane) and 0xF on the receiver,
+   * as on silicon. jc_loop_link_dead: the GT PLL is unlocked (TX_UP|GTG_LOCK only, the
+   * receiver's RX down with PAUSED|BAD|DOWN set) and every frame is lost with no counter
+   * moving, until an Aurora reset: a LINK_CTRL write with pma_init (bit 1) set, then one with
+   * bits 1 and 0 both clear. While bit 0 or 1 is set the die reads GTG_LOCK only. After the
+   * release the lane reads down for `slow` more LINK_STATUS reads; `stuck` never returns.
+   * The receiver's sticky 0x700 survives the reset and clears on START, as on silicon
+   * (A 0xD, B 0x70F after the 2026-12-03 reset). */
+  uint32_t link_ctrl, lnk_sticky;
+  int no_rx, lnk_dead, lnk_stuck, lnk_pma;
+  unsigned long lnk_slow, lnk_slow_left;
+  jc_loop *src;                    /* b -> a: the sender whose TX feeds this die's RX */
 };
 
 static int sw(jc_loop *L, uint32_t off, uint32_t v) { return L->t->reg_write32(L->t->ctx, SB + off, v); }
@@ -68,7 +81,14 @@ jc_loop *jc_loop_new(fk33_transport *t, unsigned n_embd)
   for (k = 0; k < 2; k++) L->q[k].m = calloc(n_embd, sizeof(uint16_t));
   return L;
 }
-void jc_loop_pair(jc_loop *a, jc_loop *b) { a->peer = b; }
+void jc_loop_pair(jc_loop *a, jc_loop *b) { a->peer = b; b->src = a; a->no_rx = 1; }
+void jc_loop_link_dead(jc_loop *L, int stuck, unsigned long slow)
+{
+  L->lnk_dead = 1; L->lnk_stuck = stuck; L->lnk_slow = slow;
+  if (L->src) L->lnk_sticky = 0x700u;   /* the receiver: PAUSED, BAD, DOWN (B 0x705, 2026-12-03) */
+}
+/* the lane carries frames: neither end dead nor held in reset */
+static int lnk_ok(const jc_loop *L) { return L && !L->lnk_dead && !(L->link_ctrl & 3u); }
 void jc_loop_drop(jc_loop *a, unsigned long nth) { a->drop_nth = nth; }
 void jc_loop_drop_every(jc_loop *a, unsigned long k) { a->drop_every = k; }
 void jc_loop_down_every(jc_loop *b, unsigned long k) { b->down_every = k; }
@@ -82,6 +102,7 @@ static void deliver(jc_loop *a, const frame *f)
   jc_loop *b = a->peer;
   a->frames_sent++; a->sent_total++; a->sent_all++;
   if (!b) return;
+  if (!lnk_ok(a) || !lnk_ok(b)) return;  /* a dead lane: lost, no counter moves (B FRAMES_GOOD 0) */
   if (a->drop_nth && a->sent_total == a->drop_nth) { b->crc_fails++; return; }   /* corrupted */
   if (a->drop_every && a->sent_all % a->drop_every == 0) { b->crc_fails++; return; }
   if (a->swallow_every && a->sent_all % a->swallow_every == 0) { b->link_downs++; b->down = 1; return; }
@@ -100,7 +121,7 @@ static int start(jc_loop *L)
   L->pos = 0; L->n_gen = 0; L->reason = 0; L->out_ack = 0; L->next_v = 0; L->qn = 0;
   L->has_held = 0; L->consumed = 0; L->frames_sent = L->frames_good = L->crc_fails = L->resends = 0;
   L->cleared = 0; L->seqpos_bad = 0; L->overruns = 0; L->last_arg = 0; L->link_downs = 0; L->sent_all = 0;
-  L->down = 0;
+  L->down = 0; L->lnk_sticky = 0;
   L->credit = 0;                   /* tok_loop_regs.vhd:111 clears LINK_CREDIT on a START that takes */
   /* tok_loop_fsm latches the configuration at START; a write mid-run is not used until the
    * next one (tb_tok_loop_faults F12), so a running die ignores a new client's setup */
@@ -218,8 +239,13 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   case 0x070: *v = L->last_arg; break;
   case 0x074: *v = L->credit; break;
   case 0x078: *v = L->consumed; break;
+  case 0x07C: *v = L->link_ctrl; break;
   case 0x080:                      /* LS_TX_UP, LS_RX_UP, locks; LS_PAUSED (8) and LS_BAD (9) as STATUS 4, 5 */
-    *v = 3u | (1u << 2) | (1u << 3);
+    if (L->link_ctrl & 3u) *v = 1u << 2;                                  /* held in reset: GTG only */
+    else if (L->lnk_dead) *v = 1u | (1u << 2);                            /* PLL unlocked: TX_UP, GTG */
+    else if (L->lnk_slow_left) { L->lnk_slow_left--; *v = 1u | (1u << 2); }   /* not up yet */
+    else *v = 1u | (1u << 2) | (1u << 3) | (L->no_rx || !(L->src ? lnk_ok(L->src) : 1) ? 0u : 2u);
+    *v |= L->lnk_sticky;
     if (L->crc_fails > L->cleared && L->wait == W_LINK) *v |= (1u << 8) | (1u << 9);
     if (L->down) *v |= (1u << 8) | (1u << 10);                        /* LS_PAUSED, LS_DOWN */
     break;
@@ -268,6 +294,14 @@ int jc_loop_wr(jc_loop *L, uint32_t off, uint32_t v)
   case 0x064: L->out_ack = v; break;
   case 0x068: L->out_addr = v; break;
   case 0x074: L->credit = v; break;
+  case 0x07C:                      /* LINK_CTRL: bit 0 reset_pb, bit 1 pma_init, bit 2 TX polarity */
+    L->link_ctrl = v;
+    if (v & 2u) L->lnk_pma = 1;
+    if (!(v & 3u) && L->lnk_pma) {
+      L->lnk_pma = 0;
+      if (!L->lnk_stuck) { L->lnk_dead = 0; L->lnk_slow_left = L->lnk_slow; }
+    }
+    break;
   case 0x0A0: L->emb_base = (L->emb_base & ~0xFFFFFFFFull) | v; break;
   case 0x0A4: L->emb_base = (L->emb_base & 0xFFFFFFFFull) | ((uint64_t)(v & 1u) << 32); break;
   default:

@@ -91,8 +91,9 @@ a = ap.parse_args()
 workdir = os.path.dirname(os.path.abspath(a.prompt))
 fault = os.path.join(workdir, "inject_fail")
 if os.path.exists(fault):
+    line = open(fault).read().strip()
     os.remove(fault)
-    print("JCLOOP_FAIL simulated card fault")
+    print(line if line.startswith("JCLOOP_FAIL") else "JCLOOP_FAIL simulated card fault")
     sys.exit(1)
 
 stream = open(a.ids_stream, "w") if a.ids_stream else None
@@ -422,3 +423,31 @@ def test_a_failing_remote_run_surfaces_as_a_card_error(env):
     req_dir = env.newest_req_dir()
     tail = open(os.path.join(req_dir, "ui_loop_log_tail.txt")).read()
     assert "simulated card fault" in tail, tail
+
+
+LINK_LINE = ("JCLOOP_FAIL link not up: A=0x5 B=0x705 (A lacks PLL_LOCK; B lacks RX_UP|PLL_LOCK); "
+             "run jc_bc_lane.sh relink")
+
+
+def test_a_dead_lane_refusal_is_named_with_the_relink_hint(env):
+    """2026-12-03: jc_loop.py's link preflight line reaches the HTTP client as the error, alone
+    and with the fix, not buried among other lines."""
+    with open(os.path.join(env.loop_dir, "inject_fail"), "w") as f:
+        f.write(LINK_LINE + "\n")
+    resp = env.post_chat(max_tokens=5, stream=False)
+    body = resp.read_all()
+    resp.close()
+    assert resp.status == 503, body
+    err = json.loads(body)["error"]["message"]
+    assert "link not up: A=0x5 B=0x705 (A lacks PLL_LOCK; B lacks RX_UP|PLL_LOCK)" in err, err
+    assert "jc_bc_lane.sh relink" in err and "nothing was started" in err, err
+
+
+def test_summarise_failure_names_the_link_line_only_for_it():
+    sys.path.insert(0, SERVER)
+    import llmvhdl_server as S
+    m = S.summarise_failure("x\njc_loop: link\n" + LINK_LINE + "\n", "", 1, "/d", "jc")
+    assert m.startswith("the Jungle Cat run failed (rc 1): link not up: A=0x5 B=0x705"), m
+    assert "Run hw/jc/host/jc_bc_lane.sh relink" in m
+    m = S.summarise_failure("JCLOOP_FAIL reason A=none B=LINK_TIMEOUT ids=0\n", "", 1, "/d", "jc")
+    assert "relink" not in m and "LINK_TIMEOUT" in m, m

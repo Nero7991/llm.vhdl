@@ -5,7 +5,8 @@
  *                 [--fail-rd DIE:OFF:NTH:MODE[:TIMES]]
  *                 [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]]
  *                 [--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K]
- *                 [--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N]]
+ *                 [--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N]
+ *                 [--loop-link-dead SLOW|stuck]]
  *                  [--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]
  *                  [--loop-gather DIE:MV4I:BASE]]
  *                 [--shape 27b] [--step-model DIE:FILE]
@@ -68,7 +69,11 @@
  * positions, as jccard_swgw1's does). --loop-down-every K: B counts a link-down (sticky
  * down flag, paused) right after every Kth good frame, nothing lost; --loop-swallow-every K
  * (K >= 2): every Kth frame A sends is lost to a link-down; --loop-lose-silent N: A's Nth frame
- * is lost with no counter moving (2026-12-02, the lane link-down analysis). rdn over the loop window reads the model item by item
+ * is lost with no counter moving (2026-12-02, the lane link-down analysis). --loop-link-dead
+ * SLOW|stuck (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md): both
+ * dies of the pair start with the GT PLL unlocked (LINK_STATUS A 0x5, B 0x705) and lose
+ * every frame silently until an Aurora reset through LINK_CTRL (pma_init, then all clear);
+ * after it the lane reads down SLOW more times per die, or never comes back (`stuck`). rdn over the loop window reads the model item by item
  * with its read side effects (OUT_DATA advances OUT_ADDR), then runs the models.  Not an oracle for the
  * RTL (the GHDL benches are): it lets tools/jc/jc_loop.py be tested without hardware.
  * --loop-fail DIE:POS:REASON stops DIE's model with REASON (rtl/tok_loop_pkg.vhd's number,
@@ -442,6 +447,7 @@ int main(int argc, char **argv)
     long long lg_base = 0;
     unsigned long loop_drop = 0, loop_drop_every = 0;
     unsigned long loop_down_every = 0, loop_swallow_every = 0, loop_lose_silent = 0;
+    const char *loop_link_dead = NULL;
     char lf_die[16] = "";
     unsigned long lf_pos = 0, lf_reason = 0;
     int shape27 = 0, n_sm = 0;
@@ -450,7 +456,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B] "
                 "[--fail-rd DIE:OFF:NTH:MODE[:TIMES]] [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]] "
                 "[--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K] "
-                "[--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N]] "
+                "[--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N] "
+                "[--loop-link-dead SLOW|stuck]] "
                 "[--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]] "
                 "[--shape 27b] [--step-model DIE:FILE]\n");
         return 2;
@@ -504,6 +511,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--loop-down-every")) loop_down_every = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-swallow-every")) loop_swallow_every = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-lose-silent")) loop_lose_silent = strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--loop-link-dead")) loop_link_dead = argv[i + 1];
         else if (!strcmp(argv[i], "--loop-fail")) {
             if (sscanf(argv[i + 1], "%15[^:]:%lu:%lu", lf_die, &lf_pos, &lf_reason) != 3
                 || lf_reason > 12) {
@@ -563,8 +571,8 @@ int main(int argc, char **argv)
     if (loop_swallow_every == 1) {
         fprintf(stderr, "jc_sim_broker: --loop-swallow-every needs K >= 2 (every resend would be lost too)\n"); return 2;
     }
-    if ((loop_down_every || loop_swallow_every || loop_lose_silent) && !loop_pair) {
-        fprintf(stderr, "jc_sim_broker: --loop-down-every/--loop-swallow-every/--loop-lose-silent need --loop-pair\n");
+    if ((loop_down_every || loop_swallow_every || loop_lose_silent || loop_link_dead) && !loop_pair) {
+        fprintf(stderr, "jc_sim_broker: --loop-down-every/--loop-swallow-every/--loop-lose-silent/--loop-link-dead need --loop-pair\n");
         return 2;
     }
     if ((loop_pair || loop_drop) && !loop_on) {
@@ -600,6 +608,16 @@ int main(int argc, char **argv)
             if (loop_down_every) jc_loop_down_every(g_loop[ib], loop_down_every);
             if (loop_swallow_every) jc_loop_swallow_every(g_loop[ia], loop_swallow_every);
             if (loop_lose_silent) jc_loop_lose_silent(g_loop[ia], loop_lose_silent);
+            if (loop_link_dead) {
+                char *e = NULL;
+                int stuck = !strcmp(loop_link_dead, "stuck");
+                unsigned long slow = stuck ? 0 : strtoul(loop_link_dead, &e, 10);
+                if (!stuck && (!e || *e || e == loop_link_dead)) {
+                    fprintf(stderr, "jc_sim_broker: --loop-link-dead SLOW|stuck\n"); return 2;
+                }
+                jc_loop_link_dead(g_loop[ia], stuck, slow);
+                jc_loop_link_dead(g_loop[ib], stuck, slow);
+            }
         }
         if (lg_die[0]) {
             int k, hit = 0;

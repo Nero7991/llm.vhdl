@@ -8,7 +8,7 @@ between the dies (spec 1b.5 phase 1, plan D3), resends on a paused link, and dra
                [--timeout-s 3600] [--dump-xout PATH] [--dump-xout2 PATH] [--fault-polarity-at N]
                [--row-src host|gather (--emb-base ADDR | --emb-manifest M)]
                [--relay legacy|fast] [--phase-log PATH]
-               [--resend-policy always|needed [--resend-hold-s S]]
+               [--resend-policy always|needed [--resend-hold-s S]] [--no-link-preflight]
 
 --relay fast (2026-12-02, spec 2026-12-02-jc-host-relay-design.md; pair only, default legacy):
 the decode loop polls die B with ONE bulk read per iteration (OUT_COUNT..RESENDS, 0x060-0x098)
@@ -65,6 +65,13 @@ from the seam's window 3, in run_prompt --dump-xout's format (server/tests/run_p
 has no polarity): once N ids are out, invert die A's TX polarity (LINK_CTRL bit 2, plan D5),
 wait for die B to pause, restore it, issue exactly one RESEND, and prefix the result line
 `FAULT_PAUSED=<0|1> `; a run that never reached N ids fails.
+
+LINK PREFLIGHT (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md): a
+two-die run reads LINK_STATUS on both dies before any setup write and refuses with
+`JCLOOP_FAIL link not up: A=0x.. B=0x.. (A lacks PLL_LOCK; B lacks RX_UP|PLL_LOCK); run
+jc_bc_lane.sh relink` unless --die reads TX_UP|GTG_LOCK|PLL_LOCK (0xD in bits 3..0; it has no
+RX lane) and --die2 all four (0xF). Nothing is written or started on a refusal.
+--no-link-preflight skips the check; a single-die run never makes it.
 
 Run `run_prompt --jc S --jc-die A [--jc-die2 B] ... --open-only` first: it streams the
 programs; this tool never touches them. One broker client at a time.
@@ -123,6 +130,43 @@ ID_MAGIC = 0x544C5031
 TMO_LINK_MAX = 0xFFFFFFFF                 # rtl/tok_loop_pkg.vhd TMO_LINK_DEFAULT
 SRC_GATHER, SRC_HOST, SRC_LINK = 0, 1, 2  # rtl/tok_loop_pkg.vhd
 CAPS_HAS_GATHER = 1 << 16                 # rtl/tok_loop.vhd CAPS: HAS_LINK 17, HAS_GATHER 16, N_EMBD 15:0
+# LINK_STATUS bits 3..0 (rtl/tok_loop_pkg.vhd:87-88): TX_UP 0, RX_UP 1, GTG_LOCK 2, PLL_LOCK 3.
+# A good lane reads 0xD on the sending die (it has no RX lane) and 0xF on the receiving one
+# (MEASURED 2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md). Bits 8 and
+# up (PAUSED, BAD, DOWN, ...) are sticky run flags, cleared by START: not part of the verdict.
+LS_BITS = (("TX_UP", 0), ("RX_UP", 1), ("GTG_LOCK", 2), ("PLL_LOCK", 3))
+LINK_NEED_TX = 0xD                        # sender (--die, role A): TX_UP | GTG_LOCK | PLL_LOCK
+LINK_NEED_RX = 0xF                        # receiver (--die2, role B): all four
+RELINK_HINT = "run jc_bc_lane.sh relink"
+
+
+def link_missing(val, need):
+    """The names of the LINK_STATUS bits in `need` that `val` lacks ([] = good)."""
+    return [n for n, b in LS_BITS if need >> b & 1 and not val >> b & 1]
+
+
+def link_verdict(tx_name, tx_val, rx_name, rx_val):
+    """(ok, text) for a sender/receiver pair of LINK_STATUS reads. text names each die's value
+    and, when not ok, which bits are clear on which die."""
+    vals = "%s=%#x %s=%#x" % (tx_name, tx_val, rx_name, rx_val)
+    miss = [(tx_name, link_missing(tx_val, LINK_NEED_TX)), (rx_name, link_missing(rx_val, LINK_NEED_RX))]
+    bad = ["%s lacks %s" % (d, "|".join(m)) for d, m in miss if m]
+    if not bad:
+        return True, vals
+    return False, "%s (%s)" % (vals, "; ".join(bad))
+
+
+def link_preflight(A, B):
+    """Two-die runs, before any setup or START: die A (sender) must read 0xD in LINK_STATUS
+    bits 3..0 and die B (receiver) 0xF. Returns None, or the JCLOOP_FAIL line. Read-only.
+    A dead lane otherwise shows up only as a stream of RESENDs and B's LINK_TIMEOUT
+    (2026-12-03: 22 s of RESENDs after a bridge scan unlocked the GT PLL on both dies)."""
+    sa, sb = A.rd("LINK_STATUS"), B.rd("LINK_STATUS")
+    good, text = link_verdict(A.name, sa, B.name, sb)
+    if good:
+        print("jc_loop: link preflight %s: up" % text)
+        return None
+    return "JCLOOP_FAIL link not up: %s; %s" % (text, RELINK_HINT)
 
 
 class WindowUnknown(RuntimeError):
@@ -674,6 +718,10 @@ def run(a, br):
     prompt = [int(x) for x in open(a.prompt).read().split()]
     A = Die(br, a.die, a.base)
     B = Die(br, a.die2, a.base) if a.die2 else None
+    if B is not None and getattr(a, "link_preflight", True):
+        refused = link_preflight(A, B)    # before anything is written: nothing to ABORT
+        if refused:
+            return refused
     clean = False
     stream = open(a.ids_stream, "w") if a.ids_stream else None
     try:
@@ -774,6 +822,11 @@ def main(argv=None):
     ap.add_argument("--temps", action="store_true", help="print JCLOOP_TEMP lines (broker telemetry)")
     ap.add_argument("--temps-csv", help="also write the run's telemetry samples here (implies --temps)")
     ap.add_argument("--temps-run", default="loop", help="the run= label of the JCLOOP_TEMP lines")
+    # 2026-12-03 (docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md): two-die runs read
+    # LINK_STATUS on both dies before setup and refuse a lane that is not up. Single-die runs
+    # never read it; this option skips it for pairs too (soak or fault experiments).
+    ap.add_argument("--no-link-preflight", dest="link_preflight", action="store_false",
+                    help="two-die runs: do not refuse on LINK_STATUS before START")
     a = ap.parse_args(argv)
     if a.relay == "fast" and not a.die2:
         ap.error("--relay fast needs --die2 (it is the B-to-A relay)")

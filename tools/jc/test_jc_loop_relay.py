@@ -243,7 +243,7 @@ def test_phase_log_events_and_report(relay):
     rows = [json.loads(l) for l in o.phase.splitlines()]
     calls = [r for r in rows if "ev" not in r]
     evs = [r for r in rows if "ev" in r]
-    first = o.log.index("A loop rd32 0x20008")              # jc_loop's first request (CAPS); before it, run_prompt's
+    first = o.log.index("A loop rd32 0x20080")              # jc_loop's first request (the link preflight's LINK_STATUS); before it, run_prompt's
     req = [l for l in o.log[first:] if re.match(r"^[AB] (loop (rd32|wr32)|rdn|wrn|rd32|wr32) ", l)]
     assert len(calls) == len(req), (len(calls), len(req))   # one phase line per request the broker saw
     assert sum(1 for e in evs if e["ev"] == "next_tok") == MAXN

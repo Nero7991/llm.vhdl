@@ -284,6 +284,7 @@ echo "$*" >> %s
 case "$1" in
   tools/jc/jc_telemetry.py) %s ;;
   tools/jc/jc_broker.py) echo "JCBROKER_READY sock" ;;
+  tools/jc/jc_relink.py) echo "JCRELINK_DONE A=0xd B=0x70f after=0.6s" ;;
 esac
 """ % (log, tel_body))
     over = dict(JC_BC_REPO=str(repo), JC_BCW=str(w))
@@ -301,7 +302,9 @@ def test_remote_scan_echoes_the_die_lines_then_restarts_the_broker(scratch):
     q, calls = _exec_scan(scratch, "/opt/sqrl_bridge", 'echo "%s"; echo "OK x"' % line)
     assert re.search(r"^JCLANE_DONE scan$", q.stdout, re.M), q.stdout + q.stderr
     assert line in q.stdout.splitlines()
-    assert [c.split()[0] for c in calls] == ["tools/jc/jc_telemetry.py", "tools/jc/jc_broker.py"]
+    # 2026-12-03: a bridge session drops the GT PLL, so the lane is reset after it
+    assert [c.split()[0] for c in calls] == ["tools/jc/jc_telemetry.py", "tools/jc/jc_broker.py",
+                                             "tools/jc/jc_relink.py"]
 
 
 def test_remote_scan_failure_is_a_note_not_a_failure(scratch):
@@ -311,3 +314,132 @@ def test_remote_scan_failure_is_a_note_not_a_failure(scratch):
     q, calls = _exec_scan(scratch / "second", None, "exit 1")
     assert re.search(r"^JCLANE_NOTE no JC_BC_BRIDGE", q.stdout, re.M), q.stdout
     assert [c.split()[0] for c in calls] == ["tools/jc/jc_broker.py"]
+
+
+# ---- the lane after a bridge scan (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md)
+
+def _tail(r, pat=r"^(stop_broker|scan_dies|zero_die .*|start_broker|relink_link .*|relink_after_scan .*)$"):
+    return [l for l in r.splitlines() if re.match(pat, l)]
+
+
+def test_relink_dry_run_needs_no_manifests_and_names_the_dies():
+    p = run(["relink", "--dry-run"], JC_BC_MAN0=None, JC_BC_MAN1=None)
+    assert p.returncode == 0, p.stderr
+    assert "unbound" not in p.stderr, p.stderr
+    r = remote_of(p.stdout)
+    assert r.splitlines()[-1] == "relink_link relink" and 'echo "JCLANE_DONE relink"' not in r
+    assert 'tools/jc/jc_relink.py relink --sock "$W/broker.sock" --die A --die2 B' in r
+    r = remote_of(run(["relink", "--dry-run"], JC_DIE0="B", JC_DIE1="A").stdout)
+    assert "--die B --die2 A" in r
+    assert not re.search(r"^JCLANE_", p.stdout, re.M)
+
+
+def test_scan_and_rezero_relink_after_restarting_the_broker():
+    r = remote_of(run(["scan", "--dry-run"], JC_BC_BRIDGE="/opt/b").stdout)
+    assert _tail(r) == ["stop_broker", "scan_dies", "start_broker", "relink_after_scan scan"]
+    r = remote_of(run(["rezero", "--dry-run"]).stdout)
+    assert _tail(r) == ["stop_broker", "scan_dies", "zero_die 0 A", "zero_die 1 B", "start_broker",
+                        "relink_after_scan rezero"]
+
+
+def test_telemetry_setup_and_bisection_flags():
+    r = remote_of(run(["start", "--dry-run"]).stdout)
+    assert '--telemetry-csv "$W/telemetry_broker.csv" --telemetry-setup none \\' in r
+    r = remote_of(run(["start", "--dry-run"], JC_TEMP_SETUP="page,1201.B", JC_TEMP_SYSMON="0",
+                      JC_TEMP_REGS="0").stdout)
+    assert "--telemetry-setup page,1201.B --no-telemetry-sysmon --no-telemetry-regulators \\" in r
+    for over, msg in ((dict(JC_TEMP_SETUP="page;rm"), "JC_TEMP_SETUP"),
+                      (dict(JC_TEMP_SETUP="bridge", JC_TEMP_SECS="0"), "needs JC_TEMP_SECS > 0"),
+                      (dict(JC_TEMP_SYSMON="no"), "JC_TEMP_SYSMON"), (dict(JC_TEMP_REGS="2"), "JC_TEMP_REGS")):
+        q = run(["start", "--dry-run"], **over)
+        assert q.returncode == 2 and msg in q.stderr, (over, q.stderr)
+
+
+def _exec_cmd(tmp_path, cmd, bridge, relink_body, tel_body='echo "JCTEL_DIE ts=x die=A slr0_temp=1 slr1_temp=1"'):
+    tmp_path.mkdir(exist_ok=True)
+    repo = tmp_path / "repo"; (repo / "tools/jc").mkdir(parents=True)
+    w = tmp_path / "w"; w.mkdir()
+    bindir = tmp_path / "bin"; bindir.mkdir()
+    log = tmp_path / "calls.log"
+    _fake_bin(str(bindir), "python3", """
+echo "$*" >> %s
+case "$1" in
+  tools/jc/jc_telemetry.py) %s ;;
+  tools/jc/jc_broker.py) echo "JCBROKER_READY sock" ;;
+  tools/jc/jc_relink.py) %s ;;
+esac
+""" % (log, tel_body, relink_body))
+    over = dict(JC_BC_REPO=str(repo), JC_BCW=str(w))
+    if bridge:
+        over["JC_BC_BRIDGE"] = bridge
+    p = run([cmd, "--dry-run"], **over)
+    env = dict(os.environ, PATH=str(bindir) + ":" + os.environ["PATH"], HOME=str(tmp_path))
+    q = subprocess.run(["bash", "-s"], input=remote_of(p.stdout), env=env, capture_output=True,
+                       text=True, timeout=60)
+    return q, [c.split()[0] for c in (log.read_text().splitlines() if log.exists() else [])]
+
+
+GOOD = 'echo "jc_relink: before A=0x5 B=0x705"; echo "JCRELINK_DONE A=0xd B=0x70f after=0.6s"'
+BAD = 'echo "JCRELINK_FAIL link did not return in 10 s: A=0x5 B=0x705 (A lacks PLL_LOCK; B lacks RX_UP|PLL_LOCK)"; exit 1'
+
+
+def test_remote_relink_done_and_fail(scratch):
+    q, calls = _exec_cmd(scratch / "a", "relink", None, GOOD)
+    assert calls == ["tools/jc/jc_relink.py"]
+    assert q.returncode == 0 and re.search(r"^JCLANE_DONE relink A=0xd B=0x70f after=0\.6s$", q.stdout, re.M), q.stdout
+    assert "jc_relink: before A=0x5 B=0x705" in q.stdout
+    q, calls = _exec_cmd(scratch / "b", "relink", None, BAD)
+    assert q.returncode == 1 and not re.search(r"^JCLANE_DONE", q.stdout, re.M)
+    assert re.search(r"^JCLANE_FAIL relink: the lane did not come back: JCRELINK_FAIL link did not return", q.stdout, re.M), q.stdout
+    q, calls = _exec_cmd(scratch / "c", "relink", None, 'echo "Traceback"; exit 1')
+    assert q.returncode == 1 and re.search(r"^JCLANE_FAIL relink: .*printed no JCRELINK_ line", q.stdout, re.M), q.stdout
+
+
+def test_remote_scan_relinks_after_the_bridge_and_fails_loudly(scratch):
+    q, calls = _exec_cmd(scratch / "a", "scan", "/opt/sqrl_bridge", GOOD)
+    assert calls == ["tools/jc/jc_telemetry.py", "tools/jc/jc_broker.py", "tools/jc/jc_relink.py"]
+    assert re.search(r"^JCLANE_LINK A=0xd B=0x70f after=0\.6s$", q.stdout, re.M), q.stdout
+    assert re.search(r"^JCLANE_DONE scan$", q.stdout, re.M) and q.returncode == 0
+    # the scan failed but still touched the BMC: relink anyway
+    q, calls = _exec_cmd(scratch / "b", "scan", "/opt/sqrl_bridge", GOOD, tel_body="exit 1")
+    assert calls[-1] == "tools/jc/jc_relink.py" and re.search(r"^JCLANE_DONE scan$", q.stdout, re.M)
+    q, calls = _exec_cmd(scratch / "c", "scan", "/opt/sqrl_bridge", BAD)
+    assert q.returncode == 1 and not re.search(r"^JCLANE_DONE", q.stdout, re.M)
+    assert re.search(r"^JCLANE_FAIL scan: after the bridge scan: the lane did not come back: JCRELINK_FAIL ", q.stdout, re.M), q.stdout
+    q, calls = _exec_cmd(scratch / "d", "scan", None, BAD)       # no bridge, no scan: no relink
+    assert "tools/jc/jc_relink.py" not in calls and re.search(r"^JCLANE_DONE scan$", q.stdout, re.M)
+
+
+REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+SIM = os.path.join(REPO, "server", "jc_sim_broker")
+
+
+@pytest.mark.parametrize("mode,want", [("0", 0), ("stuck", 1)])
+def test_whole_lane_relink_against_the_sim_broker(scratch, mode, want):
+    """The local wrapper (fake ssh: the remote script runs here), the remote relink_link, the
+    REAL tools/jc/jc_relink.py and jc_sim_broker's dead lane (--loop-link-dead)."""
+    r = subprocess.run(["make", "-C", os.path.join(REPO, "server"), "jc_sim_broker"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    w = scratch / "w"; w.mkdir()
+    b = subprocess.Popen([SIM, str(w / "broker.sock"), str(w / "b.log"), "--dies", "A,B", "--loop",
+                          "--loop-pair", "A,B", "--loop-link-dead", mode], stdout=subprocess.PIPE, text=True)
+    try:
+        assert b.stdout.readline().startswith("JCSIMBROKER_READY")
+        bindir = scratch / "bin"; bindir.mkdir()
+        _fake_bin(str(bindir), "ssh", 'shift; exec bash -s\n')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JC_")}
+        env.update(ENV, JC_BC_REPO=REPO, JC_BCW=str(w), PATH=str(bindir) + ":" + os.environ["PATH"])
+        if mode == "stuck":       # do not wait the full 10 s: the lane never returns
+            _fake_bin(str(bindir), "timeout", 'shift; [ "$1" = python3 ] && [ "$3" = relink ] && set -- "$@" --wait-s 1; exec "$@"\n')
+        p = subprocess.run(["bash", SCRIPT, "relink"], env=env, capture_output=True, text=True, timeout=120)
+    finally:
+        b.terminate(); b.wait(timeout=10)
+    assert p.returncode == want, p.stdout + p.stderr
+    if want == 0:
+        assert re.search(r"^JCLANE_DONE relink A=0xd B=0x70f after=\d+\.\ds$", p.stdout, re.M), p.stdout
+    else:
+        assert re.search(r"^JCLANE_FAIL relink: the lane did not come back: JCRELINK_FAIL link did not return "
+                         r"in 1 s: A=0x5 B=0x705", p.stdout, re.M), p.stdout
+        assert not re.search(r"^JCLANE_DONE", p.stdout, re.M)
+    writes = re.findall(r"^[AB] loop wr32 0x2007c val=(\S+)", (w / "b.log").read_text(), re.M)
+    assert writes == ["0x3", "0x3", "0x1", "0x1", "0x0", "0x0"], writes

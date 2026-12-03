@@ -445,6 +445,8 @@ class FakeAbortBroker:
 
     def call(s, req, retries=5, retry_write=False):
         s.calls.append(dict(req))
+        if req.get("op") == "rd32" and req.get("off") == 0x20000 + L.REG["LINK_STATUS"]:
+            return {"ok": True, "val": 0xF}    # a good lane: the link preflight passes
         if req.get("op") == "rd32":
             return {"ok": True, "val": 0}
         return {"ok": True}

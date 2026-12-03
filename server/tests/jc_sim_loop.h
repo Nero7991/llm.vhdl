@@ -24,6 +24,9 @@ void jc_loop_down_every(jc_loop *b, unsigned long k);       /* b: a link-down af
 void jc_loop_swallow_every(jc_loop *a, unsigned long k);    /* every kth frame a sends is lost to a link-down */
 void jc_loop_lose_silent(jc_loop *a, unsigned long nth);    /* a's nth frame is lost, no counter moves */
 void jc_loop_fail_at(jc_loop *L, uint32_t pos, uint32_t reason); /* stop with reason at pos */
+/* the lane's GT PLL is unlocked (2026-12-03) until an Aurora reset through LINK_CTRL; `stuck`:
+ * the reset never brings it back; `slow`: LINK_STATUS reads down that many more times after it */
+void jc_loop_link_dead(jc_loop *L, int stuck, unsigned long slow);
 /* the gather (2026-12-02): CAPS shows HAS_GATHER; ROW_SRC 0 serves pl_embed_mv4i rows from MV4I,
  * but only while EMB_BASE (0x0A0/0x0A4) equals BASE, else GATHER_ERR. Returns 0 or -1. */
 int  jc_loop_gather(jc_loop *L, const char *mv4i, uint64_t base);
