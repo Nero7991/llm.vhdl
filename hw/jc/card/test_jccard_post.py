@@ -721,6 +721,75 @@ def test_24d_b_cdc_blanes2_teeth_another_source_into_a_psdsp_still_refuses(tmp_p
     assert len(unexp) == len(bad_dsts), unexp
 
 
+# ---- N2 (B_BG_MOVE): the jccard_n2a build's 92 j_srst / j_tadv -> bq rows ------------------
+# The REAL B rows of the N2 card's routed report_cdc (jccard_n2a, testdata/
+# cdc_jccard_n2a_brows.rpt).  The build refused 92 rows (n2a-cdc-unlisted): the sticky job
+# flags into bq's state and the z handshake hanging off it (bq's C_IDLE start-class branch
+# and C_BGW, rtl/gdn_bsplit.vhd).  job_flags_bq lists them, source-scoped to the two flags
+# and scoped to exactly those destination registers (docs/debugging/2026-12-03_n2-cdc-unlisted.md).
+CDC_N2A = os.path.join(DATA, "cdc_jccard_n2a_brows.rpt")
+N2A_FLAG_DSTS = re.compile(r"^u_bd/jcc_i/card/inst/u/gb_split\.u_bsplit/(b_hz_reg/D|js_inval_reg/D|"
+                           r"z_valid_reg/D|bq\.(cs|h|zph)_reg\[\d+\]/D|zra_reg\[\d+\](_rep)?/(D|CE|R)|"
+                           r"u_mz/mem_reg_\d+/REGCEAREGCE)$")
+
+
+def test_n2_b_cdc_n2a_rows_pass_with_job_flags_bq(tmp_path):
+    unexp, miss, hits = _b_eval(tmp_path, _read(CDC_N2A), BS_CARD, "u_bd/jcc_i")
+    assert unexp == [] and miss == [], unexp[:3]
+    assert hits["job_flags_bq"] == 92 and hits["job_srst"] == 1 and hits["job_tadv"] == 1, hits
+
+
+def test_n2_b_cdc_n2a_teeth_without_job_flags_bq_refuses_exactly_the_build_s_92(tmp_path):
+    unexp, miss, hits = _b_eval(tmp_path, _read(CDC_N2A), BS_CARD, "u_bd/jcc_i", drop=("job_flags_bq",))
+    assert len(unexp) == 92, len(unexp)
+    # the same 92 lines the build printed as JCCARD_B_CDC_UNLISTED
+    built = [l[len("JCCARD_B_CDC_UNLISTED "):] for l in _read(os.path.join(DATA, "jccard_n2a_b_cdc_unlisted.txt")).splitlines()
+             if l.startswith("JCCARD_B_CDC_UNLISTED ")]
+    assert sorted(unexp) == sorted(built)
+    for u in unexp:
+        m = re.match(r"^CDC-\d+ (Critical|Warning) (\S+) -> (\S+)$", u)
+        assert m and m.group(2) in (BS_CARD + "/j_srst_reg/C", BS_CARD + "/j_tadv_reg/C"), u
+        assert N2A_FLAG_DSTS.match(m.group(3)), u
+
+
+def test_n2_b_cdc_job_flags_bq_is_scoped_both_ways(tmp_path):
+    rows = _read(CDC_N2A).splitlines()
+    hdr = [l for l in rows if l.lstrip().startswith("Row  ID")]
+    one = [l for l in rows if l.rstrip().endswith(BS_CARD + "/bq.cs_reg[1]/D") and "/j_srst_reg/C" in l]
+    assert len(one) == 1, one
+    src = BS_CARD + "/j_srst_reg/C"
+    # another job value, the clk side's sticky flags, or a bclk register into a listed destination
+    alts = [BS_CARD + "/j_layer_reg[3]/C", BS_CARD + "/j_tk0_reg/C", BS_CARD + "/j_qexp_reg[0][3]/C",
+            BS_CARD + "/f_srst_reg/C", BS_CARD + "/f_tadv_reg/C", BS_CARD + "/j_srst_reg_rep/C",
+            "u_bd/jcc_i/fk33_seam_0/inst/r_bst_base_reg[3]/C"]
+    txt = "\n".join(hdr + [one[0].replace(src, a) for a in alts]) + "\n"
+    unexp, miss, hits = _b_eval(tmp_path, txt, BS_CARD, "u_bd/jcc_i")
+    assert len(unexp) == len(alts) and "job_flags_bq" not in hits, unexp
+    # the flags into anything else under the split B
+    dst = BS_CARD + "/bq.cs_reg[1]/D"
+    bad = [BS_CARD + "/bj_layer_reg[0]/D", BS_CARD + "/bq.seg_reg[0]/D", BS_CARD + "/bq.ycnt_reg[0]/D",
+           BS_CARD + "/u_my/mem_reg_0/REGCEAREGCE", BS_CARD + "/u_mz/mem_reg_0/WEA[0]",
+           BS_CARD + "/zra_reg[0]_rep__0/D", BS_CARD + "/zra_reg[0]/Q", BS_CARD + "/b_hz_reg/CE",
+           BS_CARD + "/u_jseq/inval_q_reg/D", BS_CARD + "/bq.cs_reg/D"]
+    txt = "\n".join(hdr + [one[0].replace(dst, d) for d in bad]) + "\n"
+    unexp, miss, hits = _b_eval(tmp_path, txt, BS_CARD, "u_bd/jcc_i")
+    assert len(unexp) == len(bad) and "job_flags_bq" not in hits, unexp
+
+
+def test_n2_names_pass_on_n2a_cells_and_refuse_without_a_destination(tmp_path):
+    # n2a's rows name no lbase DSP input (no job_layer_lbase_dsp row on n2a), so the cells are
+    # n2a's together with full_400's card cells, as a synthesised netlist has both
+    real = sorted(set(_cells_from_rows(_read(CDC_N2A))) | set(_cells_from_rows(_card_rows(_read(CDC_B400)))))
+    lines, fails = _names_run(tmp_path, real)
+    assert fails == [], fails
+    assert "rule job_flags_bq src 1 dst 1" in lines, lines
+    # no bq destination cell at all (z_valid and every other one gone): refused by name
+    gone = [c for c in real if not re.search(r"gb_split\.u_bsplit/(b_hz_reg|js_inval_reg|z_valid_reg|"
+                                             r"bq\.|zra_reg|u_mz/mem_reg)", c)]
+    lines, fails = _names_run(tmp_path, gone)
+    assert [f.split(":")[0] for f in fails] == ["rule job_flags_bq"], fails
+
+
 def test_21_b_cdc_teeth_dropped_rule_and_vacuous(tmp_path):
     card = _card_rows(_read(CDC_B400))
     # full_400's refusal, on the card: without job_layer_lbase_dsp the 3 CDC-14 rows are unexpected
@@ -816,6 +885,12 @@ def _cells_from_rows(txt, base_q=True):
     if base_q:
         pre = "u_bd/jcc_i/" if any(c.startswith("u_bd/jcc_i/") for c in cells) else "b225_i/"
         cells.add(pre + "card/inst/u/gb_split.u_bsplit/u_state/gsplit1.u_edma/base_q_reg/DSP_OUTPUT_INST")
+    # rule job_flags_bq (N2): its source j_srst_reg is named by full_400's job_srst row; its
+    # destinations by none of full_400's rows (before B_BG_MOVE the flags reached only
+    # b_srst_p / b_tadv_p), but bq's z handshake register z_valid exists in every split B
+    # (MEASURED: jccard_n2a's routed rows name .../gb_split.u_bsplit/z_valid_reg/D)
+    pre = "u_bd/jcc_i/" if any(c.startswith("u_bd/jcc_i/") for c in cells) else "b225_i/"
+    cells.add(pre + "card/inst/u/gb_split.u_bsplit/z_valid_reg")
     return sorted(cells)
 
 
@@ -848,7 +923,7 @@ def test_21f_names_pass_on_the_cells_the_gate_rows_name(tmp_path):
     lines, fails = _names_run(tmp_path, cells)
     assert fails == [], fails
     rl = [l for l in lines if l.startswith("rule ") and "skipped" not in l]
-    assert len(rl) == 18 and all(l.endswith("src 1 dst 1") for l in rl), rl
+    assert len(rl) == 19 and all(l.endswith("src 1 dst 1") for l in rl), rl
     assert "base r_bst_base" in " ".join(lines) and "base r_bcb_base" in " ".join(lines)
     # the DSP and LUTRAM forms also pass as the MACRO cell (synthesis may not show the
     # internal cell): drop every */DSP_*_INST and */DP cell, keep their parents
@@ -892,7 +967,7 @@ def test_21f_names_refuse_a_renamed_seam_register_and_a_missing_dsp(tmp_path):
     assert len(fails) == 1 and fails[0].startswith("rule job_layer_lbase_dsp: no cell matches the destination "), fails
     # the gate's prefix on the card's cells: everything fails
     lines, fails = _names_run(tmp_path, cells, bd="b225_i", bs=BS_GATE)
-    assert len(fails) == 2 * 18 + 2, len(fails)
+    assert len(fails) == 2 * 19 + 2, len(fails)
 
 
 def test_21f_cell_re_refuses_an_unknown_pin_form(tmp_path):

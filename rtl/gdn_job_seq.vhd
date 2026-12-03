@@ -37,6 +37,31 @@
 --      SIGNAL.  `ss_err` is sticky in the store and is captured here rather
 --      than being allowed to look like success; `err` is held until the next
 --      `start`.
+--
+-- BG (plan 2026-12-02-jc-n2-b-movers; addendum
+-- docs/superpowers/specs/2026-12-02-jc-n2-b-movers-design.md).  DEFAULT FALSE: the
+-- file is the sequencer above, cycle for cycle.  TRUE moves the SAVE of layer L and
+-- the LOAD of the next layer behind the job: `job_busy` falls (and `done` pulses)
+-- once the tap refill has landed, and the sequencer then saves L and, when it has a
+-- target, loads L+1 into the one resident buffer while `busy` stays high.
+--
+--   * THE TAG IS THE REFUSAL.  `res_valid`/`res_layer` record a prefetch load that
+--     COMPLETED WITHOUT ERROR.  A start whose layer is not the tag (a MISS), or
+--     arrives with no tag (COLD), loads synchronously as before: a wrong guess
+--     costs time, never values.  The tag is consumed by every start and cleared by
+--     `inval` (a sequence reset or token advance applied by the caller), by an
+--     error, and by reset.
+--   * THE PREFETCH TARGET IS L+1 ONLY IF L+1 HAS RUN HERE SINCE RESET (the `seen`
+--     mask).  So no speculative read ever touches a layer this die has not used
+--     (die A of the 27B pair never loads layer 25), and the first token after reset
+--     prefetches nothing.
+--   * A START THAT ARRIVES DURING THE BACKGROUND IS HELD (`pend`), not refused, and
+--     is acted on only once the background is idle: the resident buffer is never
+--     written by a load while the block can read it, by construction.
+--   * THE REFILL STAYS IN THE FOREGROUND: it reads this token's qkv column, which
+--     the adapter's NEXT job overwrites as soon as it is told this one is done.
+--   * `outcome` is the last start's class, held from that start to the next
+--     (0 cold, 1 hit, 2 miss); `dbg_*` are simulation counters.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -49,7 +74,9 @@ entity gdn_job_seq is
     KEY_HEADS  : positive := 16;
     KCONV      : positive := 4;
     CONV_LANES : positive := 4;
-    LAYERS     : positive := 24
+    LAYERS     : positive := 24;
+    -- the background movers (header).  FALSE is the sequencer as it was.
+    BG         : boolean  := false
   );
   port(
     clk : in std_logic;
@@ -65,6 +92,16 @@ entity gdn_job_seq is
     busy  : out std_logic;
     done  : out std_logic;
     err   : out std_logic;
+    -- BG only (constants otherwise: job_busy = busy, outcome "00").  `job_busy` is the
+    -- JOB's window: it rises the cycle after `start` (also when the start is held
+    -- behind background traffic) and falls with `done`.  `inval` (a one-cycle pulse,
+    -- default '0') clears the prefetch tag.
+    job_busy : out std_logic;
+    inval    : in  std_logic := '0';
+    outcome  : out std_logic_vector(1 downto 0);
+    -- one-cycle pulse on the edge S_IDLE takes a start (held or not): an observation
+    -- port for the benches' account of what the JOB window contained.  Unread on the card.
+    taken    : out std_logic;
 
     -- ---- rtl/gdn_state_store.vhd ------------------------------------------
     ss_load_start : out std_logic;
@@ -136,8 +173,21 @@ architecture rtl of gdn_job_seq is
   constant bad_key_wider_than_val : natural := VAL_CH - KEY_CH;
 
   type st_t is (S_IDLE, S_LOAD, S_LOADW, S_GO, S_ARM, S_RUN,
-                S_TAP, S_TAPD, S_SAVE, S_SAVEW, S_DONE);
+                S_TAP, S_TAPD, S_SAVE, S_SAVEW, S_DONE,
+                S_PLOAD, S_PLOADW);
   signal st : st_t := S_IDLE;
+
+  -- BG: the job window, the held start, the tag, the target mask
+  signal jb_q    : std_logic := '0';
+  signal pend    : std_logic := '0';
+  signal pend_l  : integer range 0 to LAYERS-1 := 0;
+  signal res_valid : std_logic := '0';
+  signal res_layer : integer range 0 to LAYERS-1 := 0;
+  signal pf_live : std_logic := '0';   -- the prefetch in flight has not been invalidated
+  signal ssl_q   : integer range 0 to LAYERS-1 := 0;
+  signal seen    : std_logic_vector(0 to LAYERS-1) := (others => '0');
+  signal oc_q    : std_logic_vector(1 downto 0) := "00";
+  signal tk_q    : std_logic := '0';
 
   signal lay_q  : integer range 0 to LAYERS-1 := 0;
   signal done_q : std_logic := '0';
@@ -168,10 +218,13 @@ architecture rtl of gdn_job_seq is
     end if;
   end procedure;
 begin
-  busy <= '0' when st = S_IDLE else '1';
+  busy <= '0' when st = S_IDLE and (not BG or pend = '0') else '1';
   done <= done_q;
   err  <= err_q;
-  ss_layer <= lay_q;
+  ss_layer <= ssl_q when BG else lay_q;
+  job_busy <= jb_q when BG else '0' when st = S_IDLE else '1';
+  outcome  <= oc_q;
+  taken    <= tk_q;
 
   q_seg <= qs;  q_grp <= qg;
   cvw_seg <= cs; cvw_grp <= cg;
@@ -179,6 +232,7 @@ begin
   p : process(clk) is
     variable s : integer range 0 to 2;
     variable g : natural;
+    variable sl : integer range 0 to LAYERS-1;
   begin
     if rising_edge(clk) then
       done_q        <= '0';
@@ -186,21 +240,67 @@ begin
       ss_save_start <= '0';
       b_start       <= '0';
       cvw_en        <= '0';
+      tk_q          <= '0';
 
       if rst = '1' then
         st <= S_IDLE; err_q <= '0';
         wi <= 0; di1 <= 0; di2 <= 0; dv1 <= '0'; dv2 <= '0';
+        jb_q <= '0'; pend <= '0'; res_valid <= '0'; pf_live <= '0';
+        seen <= (others => '0'); oc_q <= "00";
       else
+        if BG then
+          -- the job window rises on ANY start, held or not (a caller arms on its rise)
+          if start = '1' then jb_q <= '1'; end if;
+          -- a start during the background is HELD, never dropped and never acted on
+          -- before the background is idle (S_IDLE below takes it)
+          if start = '1' and st /= S_IDLE then
+            assert pend = '0' and jb_q = '0'
+              report "gdn_job_seq: a start while a job (not its background) is still "
+                   & "running.  The caller's done/start discipline is broken."
+              severity failure;
+            pend <= '1'; pend_l <= layer;
+          end if;
+          if inval = '1' then
+            -- synthesis translate_off
+            assert res_valid = '0'
+              report "gdn_job_seq: BG_TAG_DISCARD a valid prefetch tag (layer "
+                   & integer'image(res_layer) & ") was cleared by a sequence reset or "
+                   & "token advance: a prefetch crossed a token boundary (values safe, "
+                   & "time wasted; no real program should do this)"
+              severity warning;
+            -- synthesis translate_on
+            res_valid <= '0'; pf_live <= '0';
+          end if;
+        end if;
+
         case st is
           when S_IDLE =>
-            if start = '1' then
+            if start = '1' or (BG and pend = '1') then
               -- LATCHED HERE AND READ FROM THE LATCH THEREAFTER.  A field read
               -- part-way through a long operation is the defect class every
               -- adapter in this design is built to avoid.
-              lay_q <= layer;
+              if BG and pend = '1' then sl := pend_l; else sl := layer; end if;
+              tk_q  <= '1';
+              lay_q <= sl;
+              ssl_q <= sl;
               err_q <= '0';
               wi <= 0; di1 <= 0; di2 <= 0; dv1 <= '0'; dv2 <= '0';
               st    <= S_LOAD;
+              if BG then
+                pend <= '0';
+                seen(sl) <= '1';
+                -- THE TAG CHECK.  A hit skips the load; anything else loads.  The tag
+                -- is consumed either way (and `inval` on this same edge wins).
+                res_valid <= '0';
+                if res_valid = '1' and res_layer = sl and inval = '0' then
+                  oc_q <= "01";
+                  st   <= S_GO;
+                elsif res_valid = '1' and inval = '0' then
+                  oc_q <= "10";
+                else
+                  oc_q <= "00";
+                end if;
+              end if;
             end if;
 
           -- ---- load the layer's state ----------------------------------
@@ -269,6 +369,12 @@ begin
             -- anyway; this makes the ordering explicit rather than relying on
             -- what another module happens to do.
             st <= S_SAVE;
+            -- BG: the JOB ends here (the refill has landed); the save and the
+            -- prefetch below are the background.
+            if BG then
+              jb_q   <= '0';
+              done_q <= '1';
+            end if;
 
           -- ---- save it back --------------------------------------------
           when S_SAVE =>
@@ -279,11 +385,43 @@ begin
             if ss_done = '1' then
               if ss_err = '1' then err_q <= '1'; end if;
               st <= S_DONE;
+              -- BG: prefetch L+1 when it has run here since reset, nothing failed,
+              -- and no start is held for some other layer (that start's own load
+              -- would follow at once).
+              if BG then
+                st <= S_IDLE;
+                if lay_q + 1 < LAYERS and ss_err = '0' and err_q = '0' then
+                  if seen(lay_q + 1) = '1'
+                     and (pend = '0' or pend_l = lay_q + 1) then
+                    ssl_q   <= lay_q + 1;
+                    pf_live <= '1';
+                    st      <= S_PLOAD;
+                  end if;
+                end if;
+              end if;
             end if;
 
           when S_DONE =>
             done_q <= '1';
             st     <= S_IDLE;
+
+          -- ---- BG: the prefetch of the next layer ------------------------
+          when S_PLOAD =>
+            ss_load_start <= '1';
+            st <= S_PLOADW;
+
+          when S_PLOADW =>
+            if ss_done = '1' then
+              if ss_err = '1' then err_q <= '1'; end if;
+              -- the tag is set only by a load that completed without error and was
+              -- not invalidated while it ran (`inval` on this edge also wins)
+              if ss_err = '0' and pf_live = '1' and inval = '0' then
+                res_valid <= '1';
+                res_layer <= ssl_q;
+              end if;
+              pf_live <= '0';
+              st <= S_IDLE;
+            end if;
         end case;
       end if;
     end if;

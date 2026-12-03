@@ -154,6 +154,8 @@ def stamp_inputs(env=None):
     swg += [("env", BW_LEVERS_ENV, "1")] if bw_levers(env) else []
     swg += [("env", CW_LEVERS_ENV, "1")] if cw_levers(env) else []
     swg += [("env", AH_LEVERS_ENV, "1")] if ah_levers(env) else []
+    # the N2 knob the same way (plan 2026-12-02-jc-n2-b-movers Task 11)
+    swg += [("env", BG_LEVERS_ENV, "1")] if bg_levers(env) else []
     return swg + [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
             ("env", B_LEVERS_ENV, env.get(B_LEVERS_ENV) or None),
             ("env", B_NB_ENG_ENV, env.get(B_NB_ENG_ENV) or None),
@@ -502,6 +504,17 @@ def ah_levers(env=None):
     return _n1_flag(env, AH_LEVERS_ENV)
 
 
+BG_LEVERS_ENV = "JC_BG_LEVERS"
+
+
+def bg_levers(env=None):
+    """JC_BG_LEVERS=1: unit B's background state movers (plan 2026-12-02-jc-n2-b-movers;
+    FK33_BG_LEVERS=1 for gen_fk33_card.py: B_BG_MOVE=true on the card top; rtl/gdn_bsplit.vhd
+    BG_MOVE, rtl/gdn_job_seq.vhd BG).  0/1, and 1 needs JC_NORM_LEVERS=1 (built on the N1
+    card, like the N1 knobs)."""
+    return _n1_flag(env, BG_LEVERS_ENV)
+
+
 # lever H's head engine count on the card (plan 2026-11-23-b-lanes-nwide R31, P4).  The 27B
 # shape admits 1 or 3 (VAL_HEADS 48, KEY_HEADS 16, R19), but spec rev 4 section 2.8
 # (2026-11-30) retires NB_ENG 3 for this card: the levers card is NB_ENG 1, B in SLR0, at
@@ -604,6 +617,8 @@ def jc_card_env(env=None):
         want["FK33_BW_LEVERS"] = "1"
     if cw_levers(env):
         want["FK33_CW_LEVERS"] = "1"
+    if bg_levers(env):
+        want["FK33_BG_LEVERS"] = "1"
     return want
 
 
@@ -1735,7 +1750,8 @@ def load_pcieep(mhz):
     for name, on in (("FK33_A_LEVERS", a_levers()), ("FK33_B_LEVERS", b_levers()),
                      ("FK33_SWG_LEVERS", swg_levers()),
                      ("FK33_NORM_LEVERS", norm_levers()),
-                     ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers())):
+                     ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers()),
+                     ("FK33_BG_LEVERS", bg_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

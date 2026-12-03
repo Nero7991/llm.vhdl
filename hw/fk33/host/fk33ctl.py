@@ -134,8 +134,10 @@ SEAM_ERR = {0: "NONE", 1: "POS", 2: "NSTEP", 3: "ALIGN", 4: "STACK",
 # first GO on the composed card returned DESC with ERR_INFO 0x00070074 =
 # ERR_WDOG at step 7 after 7 steps, and the raw hex was read as a refused
 # program for the first minute.
+# 9 BG: a unit's BACKGROUND traffic failed, reported at D's token-end drain (unit B's
+# background state movers, llama_top B_BG_MOVE; plan 2026-12-02-jc-n2-b-movers).
 D_ERR = {0: "NONE", 1: "UNIT", 2: "LOCK", 3: "DESC", 4: "WDOG", 5: "GRANT",
-         6: "CTX", 7: "EPOCH", 8: "ABORT"}
+         6: "CTX", 7: "EPOCH", 8: "ABORT", 9: "BG"}
 
 
 def decode_err_info(info):

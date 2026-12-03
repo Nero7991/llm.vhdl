@@ -239,6 +239,13 @@ entity gdn_state_store is
     -- therefore no HBM storage.  See rtl/gdn_conv_tap_mem.vhd.
     tok_adv  : in  std_logic;
 
+    -- ---- the movers' yield (plan 2026-12-02-jc-n2-b-movers, addendum section 5) ----
+    -- Passed to all four gdn_state_axi movers: no new AR (AW) is raised while high, an
+    -- address already up is never withdrawn.  On `aclk` under CLK_SPLIT (the movers'
+    -- clock), on `clk` otherwise.  Default '0': the store as it was.
+    ar_hold  : in  std_logic := '0';
+    aw_hold  : in  std_logic := '0';
+
     -- ---- the constants (CONST_EN only; zeros otherwise) -------------------
     -- Layer L's image is at `const_base + L*CONST_STRIDE`, L the SAME index
     -- `layer` carries.  Word `w` of the image is at byte `2w`:
@@ -727,7 +734,7 @@ begin
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
                 PIPE => PIPE, WIDE => WIDE)
-    port map(clk => clk, rst => rst,
+    port map(clk => clk, rst => rst, ar_hold => ar_hold, aw_hold => aw_hold,
              load_start => a_load, save_start => a_save,
              layer => layer, state_base => state_base,
              busy => a_busy, done => a_done, err => a_err,
@@ -758,7 +765,7 @@ begin
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
                 PIPE => PIPE, WIDE => NWIDE)
-    port map(clk => clk, rst => rst,
+    port map(clk => clk, rst => rst, ar_hold => ar_hold, aw_hold => aw_hold,
              load_start => e_load, save_start => e_save,
              layer => layer, state_base => exp_base,
              busy => e_busy, done => e_done, err => e_err,
@@ -791,7 +798,7 @@ begin
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
                 PIPE => PIPE, WIDE => NWIDE)
-    port map(clk => clk, rst => rst,
+    port map(clk => clk, rst => rst, ar_hold => ar_hold, aw_hold => aw_hold,
              load_start => c_load, save_start => c_save,
              layer => layer, state_base => conv_base,
              busy => c_busy, done => c_done, err => c_err,
@@ -830,7 +837,7 @@ begin
                   AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                   MAXB => MAXB, MAXOUT => MAXOUT,
                   PIPE => PIPE, WIDE => NWIDE)
-      port map(clk => clk, rst => rst,
+      port map(clk => clk, rst => rst, ar_hold => ar_hold, aw_hold => aw_hold,
                load_start => k_load, save_start => '0',
                layer => layer, state_base => const_base,
                busy => k_busy, done => k_done, err => k_err,
@@ -1144,7 +1151,7 @@ begin
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
                 PIPE => PIPE, WIDE => WIDE)
-    port map(clk => aclk, rst => arst,
+    port map(clk => aclk, rst => arst, ar_hold => ar_hold, aw_hold => aw_hold,
              load_start => a_load, save_start => a_save,
              layer => 0, state_base => lbase_m,
              busy => a_busy, done => a_done, err => a_err,
@@ -1176,7 +1183,7 @@ begin
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
                 PIPE => PIPE, WIDE => NWIDE)
-    port map(clk => aclk, rst => arst,
+    port map(clk => aclk, rst => arst, ar_hold => ar_hold, aw_hold => aw_hold,
              load_start => e_load, save_start => e_save,
              layer => 0, state_base => lbase_e,
              busy => e_busy, done => e_done, err => e_err,
@@ -1210,7 +1217,7 @@ begin
                 AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                 MAXB => MAXB, MAXOUT => MAXOUT,
                 PIPE => PIPE, WIDE => NWIDE)
-    port map(clk => aclk, rst => arst,
+    port map(clk => aclk, rst => arst, ar_hold => ar_hold, aw_hold => aw_hold,
              load_start => c_load, save_start => c_save,
              layer => 0, state_base => lbase_c,
              busy => c_busy, done => c_done, err => c_err,
@@ -1248,7 +1255,7 @@ begin
                   AXI_DW => AXI_DW, ADDR_W => ADDR_W,
                   MAXB => MAXB, MAXOUT => MAXOUT,
                   PIPE => PIPE, WIDE => NWIDE)
-      port map(clk => aclk, rst => arst,
+      port map(clk => aclk, rst => arst, ar_hold => ar_hold, aw_hold => aw_hold,
                load_start => k_load, save_start => '0',
                layer => 0, state_base => lbase_k,
                busy => k_busy, done => k_done, err => k_err,

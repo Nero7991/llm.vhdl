@@ -110,6 +110,25 @@ entity tb_seq_desc_fetch is
     HANG_AT      : integer := -1;
     HANG_CYC     : natural := 5000;
 
+    -- ---- BACKGROUND TRAFFIC (plan 2026-12-02-jc-n2-b-movers Task 3) -------
+    -- BG_TAIL > 0: every time unit B (U_B = 1) raises `done`, the bench holds
+    -- `bg_busy` high for BG_TAIL more cycles, as unit B's background state
+    -- movers do after the job (llama_top B_BG_MOVE).  A monitor counts
+    -- `tok_done` rises while `bg_busy` is high: zero, unless BG_EXPECT_WDOG
+    -- (the tail outlives the drain's own watchdog, WDOG_LIMIT 4096 cycles after
+    -- the token reached S_TOKDONE), in which case exactly one per token and
+    -- ERR_WDOG.
+    -- BG_ERR_AT >= 0: `bg_err` rises with the done of the B job at that step
+    -- (or the first B step at or after it) and stays (the store's error is
+    -- sticky); a token with no other fault must end ERR_BG (9).
+    -- FAULT_AFTER_B: the fault generics' step is moved onto the table's first
+    -- B job (ERR_AT, EPOCH_BAD_AT) or the step after it (CHK_BAD_AT, ABORT_AT,
+    -- PAD_BAD_AT, HANG_AT), so the fault lands while the background runs.
+    BG_TAIL       : natural := 0;
+    BG_EXPECT_WDOG: boolean := false;
+    BG_ERR_AT     : integer := -1;
+    FAULT_AFTER_B : boolean := false;
+
     TOKENS     : natural := 2;
     HEARTBEAT  : natural := 0;      -- cycles between state reports, 0 = off
     STRICT     : boolean := false;
@@ -124,6 +143,28 @@ architecture sim of tb_seq_desc_fetch is
   constant STEP_W  : positive := 11;
 
   constant TBL : tbl_t := build_table;
+
+  -- the table's first B job (opcode in word 0, bits 7..0)
+  function find_first_b return integer is
+  begin
+    for i in 0 to TBL_STEPS-1 loop
+      if to_integer(unsigned(TBL(i*8)(7 downto 0))) = OP_B_JOB then return i; end if;
+    end loop;
+    return -1;
+  end function;
+  constant FIRST_B : integer := find_first_b;
+  function mv(v : integer; off : natural) return integer is
+  begin
+    if FAULT_AFTER_B and v >= 0 then return FIRST_B + off; end if;
+    return v;
+  end function;
+  constant X_ERR_AT     : integer := mv(ERR_AT, 0);
+  constant X_EPOCH_AT   : integer := mv(EPOCH_BAD_AT, 0);
+  constant X_CHK_AT     : integer := mv(CHK_BAD_AT, 1);
+  constant X_ABORT_AT   : integer := mv(ABORT_AT, 1);
+  constant X_PAD_AT     : integer := mv(PAD_BAD_AT, 1);
+  constant X_HANG_AT    : integer := mv(HANG_AT, 1);
+  constant BG_WDOG      : boolean := BG_EXPECT_WDOG;
 
   signal clk     : std_logic := '0';
   signal rst     : std_logic := '1';
@@ -164,6 +205,9 @@ architecture sim of tb_seq_desc_fetch is
   signal chk_dst_off, chk_n_rows : unsigned(31 downto 0);
 
   signal u_start, u_ready, u_done, u_ack, u_err : std_logic_vector(NUNIT-1 downto 0);
+  signal bg_busy, bg_err : std_logic := '0';
+  signal n_tok_bg : natural := 0;        -- tok_done rises while bg_busy was high
+  signal n_drained : natural := 0;       -- tok_done rises within 4 cycles of bg_busy falling
   signal u_done_epoch : std_logic_vector(NUNIT*EPOCH_W-1 downto 0);
 
   -- ---- the job digest ---------------------------------------------------
@@ -250,7 +294,40 @@ begin
       chk_opcode => chk_opcode, chk_src => chk_src, chk_dst => chk_dst,
       chk_dst_off => chk_dst_off, chk_n_rows => chk_n_rows,
       u_start => u_start, u_ready => u_ready, u_done => u_done,
-      u_ack => u_ack, u_err => u_err, u_done_epoch => u_done_epoch);
+      u_ack => u_ack, u_err => u_err, u_done_epoch => u_done_epoch,
+      bg_busy => bg_busy, bg_err => bg_err);
+
+  -- ======================================================================
+  -- UNIT B'S BACKGROUND (BG_TAIL), and the drain monitor.
+  -- ======================================================================
+  bgm : process(clk) is
+    variable cnt : natural := 0;
+    variable prev_dn, prev_tok, prev_bg : std_logic := '0';
+    variable since_fall : natural := 1000;
+    variable stp : integer;
+  begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        cnt := 0; bg_busy <= '0'; bg_err <= '0';
+      else
+        if BG_TAIL > 0 and u_done(1) = '1' and prev_dn = '0' then
+          cnt := BG_TAIL;
+          stp := to_integer(job_step);
+          if BG_ERR_AT >= 0 and stp >= BG_ERR_AT then bg_err <= '1'; end if;
+        elsif cnt > 0 then
+          cnt := cnt - 1;
+        end if;
+        if cnt > 0 then bg_busy <= '1'; else bg_busy <= '0'; end if;
+        if bg_busy = '0' and prev_bg = '1' then since_fall := 0;
+        elsif since_fall < 1000 then since_fall := since_fall + 1; end if;
+        if tok_done = '1' and prev_tok = '0' then
+          if bg_busy = '1' then n_tok_bg <= n_tok_bg + 1; end if;
+          if since_fall <= 4 then n_drained <= n_drained + 1; end if;
+        end if;
+        prev_dn := u_done(1); prev_tok := tok_done; prev_bg := bg_busy;
+      end if;
+    end if;
+  end process;
 
   n_started    <= sum(n_start_a);
   n_digest_bad <= sum(n_bad_a);
@@ -300,7 +377,7 @@ begin
       if vld_p(L-1) = '1' then
         d_rvalid <= '1';
         if addr_p(L-1) < TBL_WORDS then
-          if PAD_BAD_AT >= 0 and addr_p(L-1) = PAD_BAD_AT*8 + 3 then
+          if X_PAD_AT >= 0 and addr_p(L-1) = X_PAD_AT*8 + 3 then
             d_rdata <= TBL(addr_p(L-1))(63 downto 57) & '1'
                      & TBL(addr_p(L-1))(55 downto 0);
           else
@@ -335,8 +412,8 @@ begin
     end if;
   end process;
 
-  chk_bad <= '1' when chk_req = '1' and CHK_BAD_AT >= 0
-                      and chk_step = CHK_BAD_AT else '0';
+  chk_bad <= '1' when chk_req = '1' and X_CHK_AT >= 0
+                      and chk_step = X_CHK_AT else '0';
 
   -- ======================================================================
   -- PRODUCER 2: five stub units, each with its own latency.
@@ -382,7 +459,7 @@ begin
             my_step <= to_integer(job_step);
             have    <= '1';
             rdy     <= '0';
-            if HANG_AT >= 0 and to_integer(job_step) = HANG_AT then
+            if X_HANG_AT >= 0 and to_integer(job_step) = X_HANG_AT then
               lat <= HANG_CYC;
             else
               lat <= JOB_LAT + u*LAT_SKEW;
@@ -391,7 +468,7 @@ begin
             n_start_a(u) <= n_start_a(u) + 1;
             -- A stale epoch echo, injected at one step.  The unit is otherwise
             -- honest: it reports the epoch it was given, minus one.
-            if EPOCH_BAD_AT >= 0 and to_integer(job_step) = EPOCH_BAD_AT then
+            if X_EPOCH_AT >= 0 and to_integer(job_step) = X_EPOCH_AT then
               ep <= job_epoch - 1;
             end if;
           end if;
@@ -426,7 +503,7 @@ begin
               dn <= '1';
               dn_age <= 0;
               dhold <= DONE_HOLD;
-              if ERR_AT >= 0 and my_step = ERR_AT then
+              if X_ERR_AT >= 0 and my_step = X_ERR_AT then
                 er <= '1';
               end if;
             end if;
@@ -574,7 +651,13 @@ begin
 
     expect_err := (ERR_AT >= 0) or (EPOCH_BAD_AT >= 0)
                or (CHK_BAD_AT >= 0) or (ABORT_AT >= 0) or (PAD_BAD_AT >= 0)
-               or (HANG_AT >= 0);
+               or (HANG_AT >= 0) or (BG_ERR_AT >= 0) or BG_WDOG;
+    if BG_TAIL > 0 then
+      report "  background: BG_TAIL=" & integer'image(BG_TAIL)
+           & " BG_ERR_AT=" & integer'image(BG_ERR_AT)
+           & " first B step=" & integer'image(FIRST_B)
+           & " FAULT_AFTER_B=" & boolean'image(FAULT_AFTER_B);
+    end if;
 
     for t in 0 to TOKENS-1 loop
       tok_idx <= t;
@@ -587,8 +670,8 @@ begin
 
       -- Host abort, timed against the step counter rather than a raw cycle
       -- count so it lands in the same place regardless of the skew generics.
-      if ABORT_AT >= 0 then
-        while to_integer(steps_done) < ABORT_AT loop
+      if X_ABORT_AT >= 0 then
+        while to_integer(steps_done) < X_ABORT_AT loop
           wait until rising_edge(clk);
         end loop;
         abort <= '1';
@@ -602,6 +685,8 @@ begin
              & " never completed -- the walk is wedged" severity failure;
       end if;
       wait until rising_edge(clk);
+      -- the drain monitor counts on the edge after the rise: read it one edge later
+      if BG_TAIL > 0 then wait until rising_edge(clk); end if;
 
       report "---- token " & integer'image(t) & " ----";
       report "  steps_done=" & integer'image(to_integer(steps_done))
@@ -621,18 +706,22 @@ begin
         chk("jobs completed", n_completed, TBL_STEPS-1);
       else
         chk("err", sl2i(err), 1);
-        if HANG_AT >= 0 then
-          want_code := x"4"; want_step := HANG_AT;
-        elsif PAD_BAD_AT >= 0 then
-          want_code := x"3"; want_step := PAD_BAD_AT;
-        elsif EPOCH_BAD_AT >= 0 then
-          want_code := x"7"; want_step := EPOCH_BAD_AT;
-        elsif ERR_AT >= 0 then
-          want_code := x"1"; want_step := ERR_AT;
-        elsif CHK_BAD_AT >= 0 then
-          want_code := x"2"; want_step := CHK_BAD_AT;
-        else
+        if X_HANG_AT >= 0 then
+          want_code := x"4"; want_step := X_HANG_AT;
+        elsif X_PAD_AT >= 0 then
+          want_code := x"3"; want_step := X_PAD_AT;
+        elsif X_EPOCH_AT >= 0 then
+          want_code := x"7"; want_step := X_EPOCH_AT;
+        elsif X_ERR_AT >= 0 then
+          want_code := x"1"; want_step := X_ERR_AT;
+        elsif X_CHK_AT >= 0 then
+          want_code := x"2"; want_step := X_CHK_AT;
+        elsif X_ABORT_AT >= 0 then
           want_code := x"8"; want_step := -1;
+        elsif BG_WDOG then
+          want_code := x"4"; want_step := TBL_STEPS;   -- the drain's, at END_TOKEN's count
+        else
+          want_code := x"9"; want_step := TBL_STEPS;   -- ERR_BG at the drain
         end if;
         chk("err_code", to_integer(unsigned(err_code)),
             to_integer(unsigned(want_code)));
@@ -642,6 +731,17 @@ begin
       end if;
 
       chk("shadow-moved events", n_digest_bad, 0);
+      if BG_TAIL > 0 then
+        -- THE DRAIN.  No token released over background traffic (one per token past
+        -- the drain's watchdog), and every token's release came within four cycles of
+        -- the background ending (the wait was exercised, not skipped).
+        if BG_WDOG then
+          chk("tok_done rises with bg_busy high", n_tok_bg, t+1);
+        else
+          chk("tok_done rises with bg_busy high", n_tok_bg, 0);
+          chk("tokens released at the background's end", n_drained, t+1);
+        end if;
+      end if;
 
       tok_ack <= '1';
       wait until rising_edge(clk);

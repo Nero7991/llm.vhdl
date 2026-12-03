@@ -1,0 +1,30 @@
+head=7a1d25e9656938c1353a7687b123bca0fc4be310
+patch=/home/orencollaco/GitHub/llama.vhdl-n2/hw/jc/card/levers_off.patch
+patch_sha256=9e6e982e7d7bdbfa92d02b2142b993cec9d5690a3ca06398d9f8418df89d0aa1
+part=xcvu35p-fsvh2104-2L-e
+clk_core_mhz=125
+nonce=jccard_1796291264_2995744
+jc_link_refclk=gtg
+jc_link_rate=10.3125
+jc_a_tiled=1
+jc_a_clk_split=1
+jc_a_levers=1
+jc_b_levers=1
+jc_b_nb_eng=1
+jc_swg_levers=1
+jc_norm_levers=1
+jc_bw_levers=1
+jc_cw_levers=1
+jc_ah_levers=1
+jc_bg_levers=1
+impl=explore
+impl_directives=opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore
+overconstrain_ns=2.15
+b_place=slr0
+aclk_a_mhz=400
+bclk_mhz=200
+jc_card_bd.tcl_sha256=00b6e4b59c37977d96a063fe4a0c314e7f1376c0381bfb56de6eac8028e8a914
+jc_card.xdc_sha256=903fd169979ade7fb2e7d7cecc5b0d64e9900a53d776efaa9d6aa79360373367
+jc_card_top.vhd_sha256=3669110cc4207791781548b78f4caaf0a66545ca2056aab6c14a15bd7f1571fe
+fk33_card.vhd_sha256=016c38fda90460f503b8f5de55397abb7fee2126af449538fd0608d5ae2a9d4c
+resumed_from=/mnt/storage/fk33_builds/jccard_n2a/proj/jc_card_routed.dcp dcp_sha256=736195f0c7824af7a8767695ce40b83989c9d0563f0b35e066588313ec412a56 nonce=jccard_resume_1796303771_304454 head=a60c5d784f159db525691b3baf07734db22a73d5 log=/mnt/storage/fk33_builds/jccard_n2a/resume_jccard_resume_1796303771_304454.log

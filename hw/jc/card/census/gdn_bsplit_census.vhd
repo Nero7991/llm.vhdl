@@ -19,7 +19,9 @@ entity gdn_bsplit_census is
     C_MAXPOS : positive := 16384;
     -- N1 (plan 2026-12-02-jc-n1-levers): gdn_bsplit's GRP_WIDE, bound by the census
     -- script's *w arms (census_b27_bsplit.tcl -arms on1w); false is the levers-off card
-    GRP_WIDE : boolean  := false
+    GRP_WIDE : boolean  := false;
+    -- N2 (plan 2026-12-02-jc-n2-b-movers): gdn_bsplit's BG_MOVE; false is the N1 card
+    BG_MOVE  : boolean  := false
   );
   port(
     clk : in std_logic;
@@ -102,7 +104,11 @@ entity gdn_bsplit_census is
     bg_wbe       : out std_logic_vector(7 downto 0);
     bg_wdata     : out std_logic_vector(127 downto 0);
     b_aclk       : in  std_logic;
-    b_bclk       : in  std_logic
+    b_bclk       : in  std_logic;
+    -- the N2 faces: D's drain level and the movers' yield inputs (ports, so nothing is trimmed)
+    bg_busy      : out std_logic;
+    st_ar_hold   : in  std_logic;
+    st_aw_hold   : in  std_logic
   );
 end entity;
 
@@ -113,7 +119,7 @@ begin
       SHAPE => mk_shape(QWEN38_27B, 1), C_MAXPOS => C_MAXPOS,
       B_SRC_REAL => true, B_STATE_AXI => true, B_CONST_HBM => true,
       B_RECUR_LANES => 16, B_NWIDE => true, B_NB_ENG => NB_ENG,
-      GRP_WIDE => GRP_WIDE)
+      GRP_WIDE => GRP_WIDE, BG_MOVE => BG_MOVE)
     port map(
       clk => clk, rst => rst,
       job_issue => job_issue, job_unit => job_unit, job_dst => job_dst,
@@ -145,5 +151,6 @@ begin
       bg_ren => bg_ren, bg_rega => bg_rega, bg_regb => bg_regb, bg_raddr => bg_raddr,
       bg_xdata => bg_xdata, bg_edata => bg_edata, bg_we => bg_we, bg_wreg => bg_wreg,
       bg_waddr => bg_waddr, bg_wbe => bg_wbe, bg_wdata => bg_wdata,
-      b_aclk => b_aclk, b_bclk => b_bclk);
+      b_aclk => b_aclk, b_bclk => b_bclk,
+      bg_busy => bg_busy, st_ar_hold => st_ar_hold, st_aw_hold => st_aw_hold);
 end architecture;

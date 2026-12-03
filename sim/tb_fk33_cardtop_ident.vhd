@@ -448,6 +448,18 @@ entity tb_fk33_cardtop_ident is
     -- either carries its parent's landmarks.
     B_GRP_WIDE  : boolean := false;
     C_GRP_WIDE  : boolean := false;
+    -- N2 (plan 2026-12-02-jc-n2-b-movers): llama_top's B_BG_MOVE (needs B_CLK_SPLIT).  Values
+    -- do not move.  BST_JIT > 0 (B_CLK_SPLIT and BST_RD_LAT > 0 only): the split slave
+    -- stalls ARREADY, R beats, AWREADY and WREADY one cycle in four each, adds 0..BST_JIT
+    -- cycles to each read burst's latency (in order), and holds each write burst's BRESP
+    -- 0..2*BST_JIT cycles (writes serialised): cycles move, never values.  BG_EXP_FAST >= 0:
+    -- the number of B jobs (run 0, tokens 1..NTOK-1) that must beat the same ordinal's token-0
+    -- job by at least BG_SHED_MIN core cycles (the store LOAD a prefetch hit no longer
+    -- waits for); -1 = no check.
+    B_BG_MOVE   : boolean := false;
+    BST_JIT     : natural := 0;
+    BG_EXP_FAST : integer := -1;
+    BG_SHED_MIN : natural := 0;
     ACLK_HALF   : time    := 0.5 ns;
     BCLK_HALF   : time    := 0.5 ns;
     BCLK_OFF    : time    := 0 ns;
@@ -1403,6 +1415,20 @@ architecture tb of tb_fk33_cardtop_ident is
   signal bst_bresp : std_logic_vector(1 downto 0) := "00";
   -- protocol faults, folded into the bench's own fault count below
   signal bst_bad : natural := 0;
+  -- N2 (Task 7): bursts the split slave has accepted and not finished (reads: AR in, last R
+  -- beat not taken; writes: AW in, BRESP not taken), the AXI stability faults, the token
+  -- release faults and the B job account's fault
+  signal bst_owed : natural := 0;
+  signal n_bad_axs, n_bad_rel, n_bad_bg : natural := 0;
+  signal n_bg_fast : natural := 0;
+  -- BST_JIT is the split slave's latency branch only
+  constant bad_bst_jit_needs_split_lat : natural
+         := 0 - boolean'pos(BST_JIT > 0 and (not B_CLK_SPLIT or BST_RD_LAT = 0));
+  function to_std(b : boolean) return std_logic is
+  begin
+    if b then return '1'; end if;
+    return '0';
+  end function;
 
   signal kv_arvalid, kv_arready, kv_rvalid, kv_rready, kv_rlast
        : std_logic_vector(1 downto 0) := (others => '0');
@@ -1626,7 +1652,7 @@ begin
       C_REAL => C_REAL, B_STATE_AXI => B_STATE_AXI,
       A_DESC => A_DESC, A_N_JOBS => A_N_JOBS, B_NB_ENG => B_NB_ENG,
       B_CLK_SPLIT => B_CLK_SPLIT, B_RECUR_LANES => B_RECUR_LANES, B_NWIDE => B_NWIDE,
-      B_GRP_WIDE => B_GRP_WIDE, C_GRP_WIDE => C_GRP_WIDE,
+      B_GRP_WIDE => B_GRP_WIDE, C_GRP_WIDE => C_GRP_WIDE, B_BG_MOVE => B_BG_MOVE,
       B_CONST_HBM => B_CONST_HBM, C_QKN_IMAGE => C_QKN_IMAGE,
       C_KV_BLOCK => KV_BLOCK, C_N_ROT => N_ROT, C_MAXPOS => MAXPOS,
       C_KV_AXI => KV_AXI, C_CTXLEN => NTOK,
@@ -1890,10 +1916,34 @@ begin
     variable lq_n : natural range 0 to 4 := 0;
     variable lcyc : natural := 0;
     variable a, l : natural;
+    -- BST_JIT (plan 2026-12-02-jc-n2-b-movers Task 7): the jitter's generator and state.
+    -- ZX81 (st*75 + 74 mod 65537); every draw is taken whether or not it is used, so the
+    -- sequence depends only on the cycle count.  bdel: cycles until BVALID; bwait: a write
+    -- burst's last beat is in and its response not yet given (AWREADY stays low).
+    variable jst : natural := 1234;
+    variable jar, jrg, jaw, jwg : boolean := false;
+    variable jlat : natural := 0;
+    variable bdel : natural := 0;
+    variable bwait : boolean := false;
+    variable ropen, wopen : natural := 0;
+    impure function jdraw(n : natural) return natural is
+    begin
+      jst := (jst * 75 + 74) mod 65537;
+      if n = 0 then return 0; end if;
+      return jst mod (n + 1);
+    end function;
   begin
     if rising_edge(b_aclk) then
+      if BST_JIT > 0 then
+        jar  := jdraw(3) = 0;                -- ARREADY low this cycle, 1 in 4
+        jrg  := jdraw(3) = 0;                -- no R beat this cycle, 1 in 4
+        jaw  := jdraw(3) = 0;                -- AWREADY low, 1 in 4
+        jwg  := jdraw(3) = 0;                -- WREADY low, 1 in 4
+        jlat := jdraw(BST_JIT);              -- this cycle's extra read latency
+      end if;
       if rst = '1' then
         rbusy := false; wbusy := false; lq_n := 0;
+        bwait := false; bdel := 0; ropen := 0; wopen := 0;
         bst_arready <= '1'; bst_rvalid <= '0'; bst_rlast <= '0';
         bst_awready <= '1'; bst_wready <= '0'; bst_bvalid <= '0';
       else
@@ -1928,6 +1978,7 @@ begin
               else
                 ridx := a / BST_BEAT_B; rleft := l; rbeat := 0;
                 rbusy := true; bst_arready <= '0';
+                ropen := ropen + 1;
               end if;
             end if;
           else
@@ -1941,6 +1992,7 @@ begin
               else
                 bst_rvalid <= '0'; bst_rlast <= '0';
                 rbusy := false; bst_arready <= '1';
+                ropen := ropen - 1;
               end if;
             end if;
           end if;
@@ -1974,8 +2026,11 @@ begin
                    & " runs past the modelled state memory" severity error;
             else
               lq_i(lq_n) := a / BST_BEAT_B; lq_l(lq_n) := l;
-              lq_t(lq_n) := lcyc + BST_RD_LAT;
+              lq_t(lq_n) := lcyc + BST_RD_LAT + jlat;
+              -- in order: never due before the burst ahead of it
+              if lq_n > 0 and lq_t(lq_n) < lq_t(lq_n-1) then lq_t(lq_n) := lq_t(lq_n-1); end if;
               lq_n := lq_n + 1;
+              ropen := ropen + 1;
             end if;
           end if;
           if not rbusy then
@@ -1989,7 +2044,11 @@ begin
             end if;
           else
             if bst_rvalid = '0' or bst_rready = '1' then
-              if rbeat < rleft then
+              if bst_rvalid = '1' and bst_rlast = '1' then ropen := ropen - 1; end if;
+              if rbeat < rleft and jrg then
+                -- a gap: the previous beat (if any) was taken, so VALID may fall
+                bst_rvalid <= '0'; bst_rlast <= '0';
+              elsif rbeat < rleft then
                 bst_rdata  <= mem(ridx + rbeat);
                 bst_rvalid <= '1';
                 if rbeat = rleft - 1 then bst_rlast <= '1';
@@ -2001,12 +2060,25 @@ begin
               end if;
             end if;
           end if;
-          if lq_n < 4 then bst_arready <= '1'; else bst_arready <= '0'; end if;
+          if lq_n < 4 and not jar then bst_arready <= '1'; else bst_arready <= '0'; end if;
         end if;
 
         -- ---- WRITE -----------------------------------------------------
-        if bst_bvalid = '1' and bst_bready = '1' then bst_bvalid <= '0'; end if;
-        if not wbusy then
+        if bst_bvalid = '1' and bst_bready = '1' then
+          bst_bvalid <= '0';
+          wopen := wopen - 1;
+          if BST_JIT > 0 then bwait := false; end if;
+        end if;
+        if BST_JIT > 0 and bwait then
+          -- the response is owed: BVALID after bdel cycles, AWREADY low until it is taken
+          bst_awready <= '0';
+          if bdel > 0 then
+            bdel := bdel - 1;
+          elsif bst_bvalid = '0' then
+            bst_bvalid <= '1'; bst_bresp <= "00";
+          end if;
+        elsif not wbusy then
+          if BST_JIT > 0 then bst_awready <= not to_std(jaw); end if;
           if bst_awvalid = '1' and bst_awready = '1' then
             a := to_integer(unsigned(bst_awaddr));
             l := to_integer(unsigned(bst_awlen)) + 1;
@@ -2027,9 +2099,11 @@ begin
             else
               widx := a / BST_BEAT_B; wbeat := l;
               wbusy := true; bst_awready <= '0'; bst_wready <= '1';
+              wopen := wopen + 1;
             end if;
           end if;
         else
+          if BST_JIT > 0 then bst_wready <= not to_std(jwg); end if;
           if bst_wvalid = '1' and bst_wready = '1' then
             for b in 0 to 31 loop
               if bst_wstrb(b) = '1' then
@@ -2040,15 +2114,139 @@ begin
             widx  := widx + 1;
             wbeat := wbeat - 1;
             if bst_wlast = '1' or wbeat = 0 then
-              wbusy := false; bst_wready <= '0'; bst_awready <= '1';
-              bst_bvalid <= '1'; bst_bresp <= "00";
+              wbusy := false; bst_wready <= '0';
+              if BST_JIT > 0 then
+                -- BRESP DELAYED, up to 2*BST_JIT cycles past the last beat (Fable N2 advice 2:
+                -- a save's response may land after the adapter's done)
+                bwait := true; bdel := jdraw(2*BST_JIT); bst_awready <= '0';
+              else
+                bst_awready <= '1';
+                bst_bvalid <= '1'; bst_bresp <= "00";
+              end if;
             end if;
           end if;
         end if;
       end if;
+      bst_owed <= ropen + wopen;
     end if;
   end process;
   end generate;
+
+  -- ======================================================================
+  -- N2 (plan 2026-12-02-jc-n2-b-movers Task 7).  THREE CHECKS AT THE LEVEL OF THE THING.
+  --
+  -- AXI STABILITY (bst_* under B_CLK_SPLIT): a VALID that was high and not taken stays high
+  -- with the same address and length (AR, AW) or data (W).  The movers' yield (ar_hold) may
+  -- only stop RAISING an address; withdrawing one is a protocol fault no value shows.
+  --
+  -- TOKEN RELEASE (B_STATE_AXI): at every tok_done rise the store is idle (bst_busy low) and
+  -- the slave owes nothing (no read burst unfinished, no BRESP untaken).  D's drain is what
+  -- makes this true under B_BG_MOVE; with the BRESP delays of BST_JIT a save's response can
+  -- land after the B job's done, so a missing drain fails here.
+  --
+  -- THE B JOB ACCOUNT (run 0): each B job's cycles from its issue to its completion, from D's
+  -- own ports.  BJOB lines; a job of token t > 0 is FAST when it beats the same ordinal's
+  -- token-0 job by BG_SHED_MIN or more (checked against BG_EXP_FAST at the end of the run).
+  -- ======================================================================
+  gaxs : if B_CLK_SPLIT generate
+    axs : process(b_aclk) is
+      variable par, paw, pw : boolean := false;
+      variable aa, aw : std_logic_vector(32 downto 0);
+      variable al, wl : std_logic_vector(7 downto 0);
+      variable wd : std_logic_vector(255 downto 0);
+      variable n : natural := 0;
+    begin
+      if rising_edge(b_aclk) then
+        if rst = '1' then
+          par := false; paw := false; pw := false;
+        else
+          if par and (bst_arvalid /= '1' or bst_araddr /= aa or bst_arlen /= al) then
+            n := n + 1;
+            report "tb_llama_top: AXI -- bst ARVALID withdrawn or its address/length changed "
+                 & "before ARREADY" severity error;
+          end if;
+          if paw and (bst_awvalid /= '1' or bst_awaddr /= aw or bst_awlen /= wl) then
+            n := n + 1;
+            report "tb_llama_top: AXI -- bst AWVALID withdrawn or its address/length changed "
+                 & "before AWREADY" severity error;
+          end if;
+          if pw and (bst_wvalid /= '1' or bst_wdata /= wd) then
+            n := n + 1;
+            report "tb_llama_top: AXI -- bst WVALID withdrawn or its data changed before WREADY"
+              severity error;
+          end if;
+          par := bst_arvalid = '1' and bst_arready = '0';
+          paw := bst_awvalid = '1' and bst_awready = '0';
+          pw  := bst_wvalid = '1' and bst_wready = '0';
+          aa := bst_araddr; al := bst_arlen; aw := bst_awaddr; wl := bst_awlen;
+          wd := bst_wdata;
+        end if;
+        n_bad_axs <= n;
+      end if;
+    end process;
+  end generate;
+
+  grel : if B_STATE_AXI generate
+    rel : process(clk) is
+      variable ptd : std_logic := '0';
+      variable n, nrel : natural := 0;
+    begin
+      if rising_edge(clk) then
+        if rst = '0' and tb_reset = '0' then
+          if tok_done = '1' and ptd = '0' then
+            nrel := nrel + 1;
+            if bst_busy = '1' or bst_owed /= 0 then
+              n := n + 1;
+              report "tb_llama_top: TOKEN RELEASE -- tok_done rose with the state store busy ("
+                   & std_logic'image(bst_busy) & ") or " & integer'image(bst_owed)
+                   & " bst burst(s) owed.  The host may now read or reset over live traffic."
+                severity error;
+            end if;
+          end if;
+        end if;
+        ptd := tok_done;
+        n_bad_rel <= n;
+      end if;
+    end process;
+  end generate;
+
+  bjacct : process(clk) is
+    type dur_t is array (0 to 63) of natural;
+    variable dur0 : dur_t := (others => 0);
+    variable cyc, t0, d : natural := 0;
+    variable inb : boolean := false;
+    variable tk, bi, nf : natural := 0;
+    variable ptd : std_logic := '0';
+  begin
+    if rising_edge(clk) then
+      cyc := cyc + 1;
+      if rst = '0' and tb_reset = '0' and cur_run = 0 then
+        if obs_issue = '1' and to_integer(obs_unit) = U_B then
+          t0 := cyc; inb := true;
+        end if;
+        if obs_cmp = '1' and inb then
+          inb := false;
+          d := cyc - t0;
+          if bi <= 63 then
+            if tk = 0 then
+              dur0(bi) := d;
+            elsif d + BG_SHED_MIN <= dur0(bi) then
+              nf := nf + 1;
+            end if;
+          end if;
+          report "tb_llama_top: BJOB run 0 tok " & integer'image(tk) & " ord "
+               & integer'image(bi) & " cyc " & integer'image(d)
+               & " fast " & integer'image(nf);
+          bi := bi + 1;
+        end if;
+        if tok_done = '1' and ptd = '0' then
+          tk := tk + 1; bi := 0;
+        end if;
+      end if;
+      ptd := tok_done;
+      n_bg_fast <= nf;
+    end if;
+  end process;
 
   -- ======================================================================
   -- THE THREE KV AXI SLAVES.
@@ -3519,6 +3717,17 @@ begin
       wait for 0 ns;
     end loop;
 
+    -- ---- N2: THE B JOB ACCOUNT (Task 7) -----------------------------------
+    if BG_EXP_FAST >= 0 and n_bg_fast /= BG_EXP_FAST then
+      n_bad_bg <= 1;
+      wait for 0 ns;
+      report "tb_llama_top: BG -- " & integer'image(n_bg_fast) & " B jobs beat their token-0 "
+           & "ordinal by " & integer'image(BG_SHED_MIN) & " cycles or more; this row expects "
+           & integer'image(BG_EXP_FAST) & ".  A prefetch hit that still waits for the store, "
+           & "or a lever that stopped prefetching, moves no value: only this count sees it."
+        severity error;
+    end if;
+
     -- ---- P14: THE VALUE GATE ---------------------------------------------
     -- Every branch increments `n_bad_land`, which reaches `fail`.  A check
     -- whose result you do not branch on is decoration, and that sentence is
@@ -3580,7 +3789,10 @@ begin
           -- verdict does not read is decoration: it would let the state store
           -- violate AXI3 on every burst while the row stayed green.  It is 0
           -- in the flat arm, which never drives this master at all.
-          + bst_bad;
+          + bst_bad
+          -- N2 (Task 7): the AXI stability check, the token-release check and the B job
+          -- account, folded in for bst_bad's reason
+          + n_bad_axs + n_bad_rel + n_bad_bg;
     wait for 0 ns;
 
     -- THE MEASURED LANDMARKS, ALWAYS, PASS OR FAIL.  Printed as a line a

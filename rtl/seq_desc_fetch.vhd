@@ -252,7 +252,20 @@ entity seq_desc_fetch is
     -- Echoed job epoch, one EPOCH_W field per unit, unit u at
     -- (u+1)*EPOCH_W-1 downto u*EPOCH_W.  Sampled at the first cycle `done` is
     -- observed and frozen there.
-    u_done_epoch : in  std_logic_vector(NUNIT*EPOCH_W-1 downto 0)
+    u_done_epoch : in  std_logic_vector(NUNIT*EPOCH_W-1 downto 0);
+
+    -- ===================== BACKGROUND TRAFFIC DRAIN =====================
+    -- (plan 2026-12-02-jc-n2-b-movers; addendum section 4.)  A unit may keep moving
+    -- data after its `done` (unit B's background state movers, llama_top B_BG_MOVE).
+    -- `bg_busy` is that traffic's level; `bg_err` its sticky error.  EVERY path to the
+    -- host's `tok_done` goes through S_TOKDONE, and S_TOKDONE does not raise `tok_done`
+    -- while `bg_busy` is high: END_TOKEN, a descriptor or region-check refusal, a unit
+    -- or epoch error, an abort and a watchdog all drain it, in one place.  The drain has
+    -- its own watchdog (WDOG_LIMIT): expiry reports ERR_WDOG and releases, S_ABORT's
+    -- policy.  After the drain, `bg_err` with no earlier error reports ERR_BG.  Both
+    -- default '0': no wait, no new code, the walker as it was.
+    bg_busy      : in  std_logic := '0';
+    bg_err       : in  std_logic := '0'
   );
 end entity;
 
@@ -278,6 +291,8 @@ architecture rtl of seq_desc_fetch is
   constant ERR_CTX   : std_logic_vector(3 downto 0) := x"6";
   constant ERR_EPOCH : std_logic_vector(3 downto 0) := x"7";
   constant ERR_ABORT : std_logic_vector(3 downto 0) := x"8";
+  -- a unit's BACKGROUND traffic failed (bg_err at the token-end drain)
+  constant ERR_BG    : std_logic_vector(3 downto 0) := x"9";
 
   constant NO_REGION : unsigned(7 downto 0) := x"FF";
 
@@ -328,6 +343,8 @@ architecture rtl of seq_desc_fetch is
   signal err_code_r : std_logic_vector(3 downto 0) := ERR_NONE;
   signal err_step_r : unsigned(STEP_W-1 downto 0) := (others => '0');
   signal wdog       : unsigned(31 downto 0) := (others => '0');
+  -- the token-end drain's own watchdog (S_TOKDONE while bg_busy)
+  signal bgw        : unsigned(31 downto 0) := (others => '0');
   signal issue_r    : std_logic := '0';
   -- issue_r decoded by cur_unit, registered.  issue_r is set in exactly one
   -- place (S_ISSUE's accept arm) and cur_unit cannot change on that edge
@@ -709,6 +726,7 @@ begin
         err_code_r <= ERR_NONE;
         err_step_r <= (others => '0');
         wdog       <= (others => '0');
+        bgw        <= (others => '0');
         fetch_en   <= '0';
         pf_take    <= '0';
         issue_r    <= '0';
@@ -885,19 +903,35 @@ begin
             end if;
 
           when S_TOKDONE =>
-            -- The counting identity.  A clean token must have consumed exactly
-            -- `tbl_len` descriptors; anything else is a table or a control bug
-            -- and is reported as ERR_DESC rather than as success.
-            if err_r = '0' and steps_r /= tbl_len_r then
-              err_r      <= '1';
-              err_code_r <= ERR_DESC;
-              err_step_r <= step_idx;
-            end if;
             fetch_en <= '0';
             jvalid_r <= '0';
-            tok_r    <= '1';
-            busy_r   <= '0';
-            state    <= S_IDLE;
+            if bg_busy = '1' and bgw < WDOG_LIMIT then
+              -- THE DRAIN: a unit's background traffic is still moving.  Nothing is
+              -- released to the host until it ends (see the port comment).
+              bgw <= bgw + 1;
+            else
+              bgw <= (others => '0');
+              -- The counting identity.  A clean token must have consumed exactly
+              -- `tbl_len` descriptors; anything else is a table or a control bug
+              -- and is reported as ERR_DESC rather than as success.
+              if err_r = '0' and bg_busy = '1' then
+                -- the drain's watchdog expired: released with traffic outstanding
+                err_r      <= '1';
+                err_code_r <= ERR_WDOG;
+                err_step_r <= step_idx;
+              elsif err_r = '0' and bg_err = '1' then
+                err_r      <= '1';
+                err_code_r <= ERR_BG;
+                err_step_r <= step_idx;
+              elsif err_r = '0' and steps_r /= tbl_len_r then
+                err_r      <= '1';
+                err_code_r <= ERR_DESC;
+                err_step_r <= step_idx;
+              end if;
+              tok_r    <= '1';
+              busy_r   <= '0';
+              state    <= S_IDLE;
+            end if;
 
         end case;
       end if;

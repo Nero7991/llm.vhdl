@@ -683,6 +683,26 @@ if CW_LEVERS_ENV == "1":
     _i = ARGS.index("C_REAL=true")
     ARGS[_i + 1:_i + 1] = ["--generic", "C_GRP_WIDE=true"]
 
+# THE N2 LEVER (plan docs/superpowers/plans/2026-12-02-jc-n2-b-movers.md; addendum
+# docs/superpowers/specs/2026-12-02-jc-n2-b-movers-design.md): FK33_BG_LEVERS=1 binds
+# B_BG_MOVE => true (unit B's state save and the next layer's load behind the sequencer,
+# rtl/gdn_bsplit.vhd BG_MOVE / rtl/gdn_job_seq.vhd BG, D's token-end drain).  Values are
+# bit-identical (sim/tb_llama_top_bgmove.vhd, _n2_jc, tb_fk33_cardtop_n2 pinned to their parents'
+# landmarks); only the cycles move.  Built on the N1 card, so like the N1 knobs it needs
+# FK33_NORM_LEVERS=1; the Jungle Cat card only (gen_jc_card.py JC_BG_LEVERS); gen_pcieep.py
+# refuses it on the plain FK33 path.  Bound after B_GRP_WIDE when that is bound, else after
+# B_CONST_HBM.  STAMPED ONLY WHEN SET, for FK33_SWG_LEVERS's reason.
+BG_LEVERS_ENV = os.environ.get("FK33_BG_LEVERS") or None
+if BG_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_BG_LEVERS must be unset or 1, got %r" % BG_LEVERS_ENV)
+if BG_LEVERS_ENV == "1" and NORM_LEVERS_ENV != "1":
+    sys.exit("FK33_BG_LEVERS=1 needs FK33_NORM_LEVERS=1: the N2 lever is built on the Jungle "
+             "Cat levers card only, on top of the norm lever (JC_BG_LEVERS needs "
+             "JC_NORM_LEVERS=1)")
+if BG_LEVERS_ENV == "1":
+    _i = ARGS.index("B_GRP_WIDE=true") if "B_GRP_WIDE=true" in ARGS else ARGS.index("B_CONST_HBM=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "B_BG_MOVE=true"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -709,6 +729,8 @@ if BW_LEVERS_ENV == "1":                      # stamped only when set: see the N
     STAMP_INPUTS.append(("env", "FK33_BW_LEVERS", BW_LEVERS_ENV))
 if CW_LEVERS_ENV == "1":
     STAMP_INPUTS.append(("env", "FK33_CW_LEVERS", CW_LEVERS_ENV))
+if BG_LEVERS_ENV == "1":                      # stamped only when set: see the N2 lever
+    STAMP_INPUTS.append(("env", "FK33_BG_LEVERS", BG_LEVERS_ENV))
 
 
 def stamp_cmd(inputs):

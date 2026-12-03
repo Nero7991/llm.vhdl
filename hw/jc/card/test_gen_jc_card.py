@@ -1557,3 +1557,75 @@ def test_n1_levers_card_is_jc_compares_with_the_stamp_rows_present_only_when_on(
         f = tmp_path / "c.vhd"
         f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
         assert G.card_is_jc(str(f), env)[0] is want, (env, want)
+
+
+# ---- plan 2026-12-02-jc-n2-b-movers Task 11: JC_BG_LEVERS -----------------------------------
+# sha256[:16] of every output of the N1 card (norm lever and the three N1 knobs on) with the N2
+# knob off, from the generator BEFORE this change (n2's base eca7c473 = n1, MEASURED 2026-12-02
+# in a git-archive snapshot that also reproduced _N1_OFF_SHA's normon rows); with the pins above
+# they pin every N2-lever-off card.
+_N1ON = dict(_NORMON, JC_BW_LEVERS="1", JC_CW_LEVERS="1", JC_AH_LEVERS="1")
+_N2_OFF_SHA = {("n1on", "tcl"): "ecc9be0b8d9f0ffb", ("n1on", "xdc"): "20e46ac70a72fc03",
+               ("n1on", "top"): "b0007e337ebe413f"}
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_n2_lever_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + list(_SWG_OFF_ENVS.items()) + [("swgon", _SWGON)]
+            + [("normon", _NORMON), ("n1on", _N1ON)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, JC_BG_LEVERS=value)
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA.get((name, kind))
+                    or _N2_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_n2_lever_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs",
+                        lambda env=None: real(env) + [("env", "JC_BG_LEVERS", None)])
+    for kind, t in _outputs(_N1ON).items():
+        assert _sha16(t) != _N2_OFF_SHA[("n1on", kind)], kind
+
+
+def test_n2_lever_on_differs_only_in_the_stamp():
+    # B_BG_MOVE reaches the card top's generics through gen_fk33_card.py (FK33_BG_LEVERS); in
+    # gen_jc_card.py's own outputs it is a stamp row and nothing else
+    on, off = _outputs(dict(_N1ON, JC_BG_LEVERS="1")), _outputs(_N1ON)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in added + removed), (kind, added, removed)
+        assert any(re.search(r"env\s+JC_BG_LEVERS\s*=\s*1$", l) for l in added), (kind, added)
+
+
+def test_n2_lever_reaches_jc_card_env_and_needs_norm_levers():
+    on_env = dict(_N1ON, JC_BG_LEVERS="1")
+    assert G.bg_levers({}) is False and G.bg_levers(_N1ON) is False
+    assert G.bg_levers(on_env) is True and G.bg_levers(dict(_NORMON, JC_BG_LEVERS="1")) is True
+    on = G.jc_card_env(on_env)
+    assert on["FK33_BG_LEVERS"] == "1"
+    assert {k: v for k, v in on.items() if k != "FK33_BG_LEVERS"} == G.jc_card_env(_N1ON)
+    assert ("env", "JC_BG_LEVERS", "1") in G.stamp_inputs(on_env)
+    assert all(n != "JC_BG_LEVERS" for _, n, _ in G.stamp_inputs(_N1ON))
+    for bad, msg in ((dict(_SWGON, JC_BG_LEVERS="1"), "JC_BG_LEVERS=1 needs JC_NORM_LEVERS=1"),
+                     ({"JC_BG_LEVERS": "1"}, "needs"),
+                     (dict(_NORMON, JC_BG_LEVERS="2"), "JC_BG_LEVERS='2'; it is 0 or 1")):
+        with pytest.raises(SystemExit) as e:
+            G.bg_levers(bad)
+        assert msg in str(e.value), (bad, e.value)
+
+
+def test_n2_lever_card_is_jc_compares_with_the_stamp_row_present_only_when_on(tmp_path):
+    import genstamp
+    on_env = dict(_N1ON, JC_BG_LEVERS="1")
+    rows_on = [("env", k, v) for k, v in sorted(G.jc_card_env(on_env).items())]
+    rows_off = [("env", k, v) for k, v in sorted(G.jc_card_env(_N1ON).items())]
+    for rows, env, want in ((rows_on, on_env, True), (rows_off, _N1ON, True),
+                            (rows_off, on_env, False), (rows_on, _N1ON, False)):
+        f = tmp_path / "c.vhd"
+        f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
+        assert G.card_is_jc(str(f), env)[0] is want, (env, want)

@@ -919,6 +919,18 @@ entity llama_top is
     B_GRP_WIDE    : boolean  := false;
     C_GRP_WIDE    : boolean  := false;
 
+    -- ---- N2 (plan 2026-12-02-jc-n2-b-movers; addendum
+    -- docs/superpowers/specs/2026-12-02-jc-n2-b-movers-design.md; spec 2026-12-02-jc-next-
+    -- fabric-lever-design section 3.1, lever 1): unit B's state SAVE and the NEXT layer's
+    -- LOAD run behind the sequencer (rtl/gdn_bsplit.vhd BG_MOVE, rtl/gdn_job_seq.vhd BG).
+    -- A prefetch is used only when its tag names the job's layer (else the job loads
+    -- synchronously); D drains the background before every tok_done (seq_desc_fetch's
+    -- bg_busy) and reports its errors (u_err(U_B), ERR_BG); the store's movers yield the
+    -- shared read channel to the norm gain fetch at a burst boundary (yielding the HBM port
+    -- pair to unit C is deferred to N3, ruling N2-R4).  Requires B_CLK_SPLIT
+    -- (CHK_B_BG_MOVE).  FALSE elaborates what the file did before it existed.
+    B_BG_MOVE     : boolean  := false;
+
     -- ---- B's recurrent state: on-chip for all layers, or tiered ----------
     -- FALSE keeps `stmem`/`semem`, which hold EVERY GDN layer's state at
     -- once.  MEASURED 2026-09-03: that is `stmem_t = NLY*STLY x
@@ -1234,6 +1246,11 @@ architecture rtl of llama_top is
   -- B_STATE_AXI arm; with no driver each keeps its initial value, which is
   -- the tie-off.
   signal bst_busy_i, bst_done_i, bst_err_i : std_logic := '0';
+  -- N2 (B_BG_MOVE): unit B's background window and error into D's drain, and the store
+  -- movers' yield (on b_aclk).  Constant '0' unless the lever is on.
+  signal b_bg_busy : std_logic := '0';
+  signal b_bg_err  : std_logic;
+  signal bst_ar_hold, bst_aw_hold : std_logic := '0';
   signal bst_arvalid_i, bst_rready_i, bst_awvalid_i : std_logic := '0';
   signal bst_wvalid_i, bst_wlast_i, bst_bready_i : std_logic := '0';
   signal bst_araddr_i, bst_awaddr_i : std_logic_vector(32 downto 0) := (others => '0');
@@ -1379,6 +1396,10 @@ architecture rtl of llama_top is
         * (boolean'pos(not B_CLK_SPLIT) + boolean'pos(not B_SRC_REAL));
   constant CHK_C_GRP_WIDE : natural :=
     0 - boolean'pos(C_GRP_WIDE) * boolean'pos(not C_REAL);
+  -- N2's pin: the background movers exist only in rtl/gdn_bsplit.vhd (B_CLK_SPLIT, which
+  -- itself requires the tiered store).
+  constant CHK_B_BG_MOVE : natural :=
+    0 - boolean'pos(B_BG_MOVE) * boolean'pos(not B_CLK_SPLIT);
 
   -- ---- D core ----------------------------------------------------------
   signal go_walk    : std_logic;
@@ -1897,6 +1918,11 @@ begin
     end process;
   end generate;
 
+  -- N2 (B_BG_MOVE): unit B's background error into D's token-end drain.  It is the same
+  -- level unit B's adapter drives on u_err(U_B) under the lever (the store's sticky error and
+  -- the token-boundary hazard flag); D reads it there at a B job's done and here at the drain.
+  b_bg_err <= u_err(U_B) when B_BG_MOVE else '0';
+
   -- The R channel's data for the norm gain fetch, B_CLK_SPLIT false: the port itself.
   gnfr : if not B_CLK_SPLIT generate
     nf_rdata <= bst_rdata;
@@ -1945,6 +1971,14 @@ begin
     sst_rvalid  <= bst_rvalid  and not own;
     x_arready   <= bst_arready and own;
     x_rvalid    <= bst_rvalid  and own;
+
+    -- N2 (B_BG_MOVE): the store's movers yield the read channel while the norm wants it.
+    -- `x_want` is already on b_aclk (b_nfx's synchroniser) and falls once the fetch is
+    -- done, so it is the hold itself: no hysteresis, no new crossing.  The read side only:
+    -- the channel is AR/R, and the save (write-only) does not block the norm.
+    gbgh : if B_BG_MOVE generate
+      bst_ar_hold <= x_want;
+    end generate;
 
     p_own : process(b_aclk) is
       variable n, m : integer;
@@ -2600,7 +2634,8 @@ begin
       chk_opcode => chk_opcode, chk_src => chk_src, chk_dst => chk_dst,
       chk_dst_off => chk_dst_off, chk_n_rows => chk_n_rows,
       u_start => u_start, u_ready => u_ready, u_done => u_done,
-      u_ack => u_ack, u_err => u_err, u_done_epoch => u_done_epoch);
+      u_ack => u_ack, u_err => u_err, u_done_epoch => u_done_epoch,
+      bg_busy => b_bg_busy, bg_err => b_bg_err);
 
   u_opdec : entity work.seq_opdec
     generic map(
@@ -7116,7 +7151,7 @@ begin
         B_RECUR_SLOTS => B_RECUR_SLOTS, B_L2_LANES => B_L2_LANES,
         B_SILU_LANES => B_SILU_LANES, B_RMS_LANES => B_RMS_LANES,
         B_NWIDE => B_NWIDE, B_NB_ENG => B_NB_ENG,
-        GRP_WIDE => B_GRP_WIDE, LANES => LANES, GA_W => GA_W)
+        GRP_WIDE => B_GRP_WIDE, LANES => LANES, GA_W => GA_W, BG_MOVE => B_BG_MOVE)
       port map(
         clk => clk, rst => rst,
         job_issue => job_issue, job_unit => job_unit, job_dst => job_dst,
@@ -7155,7 +7190,8 @@ begin
         bg_xdata => x_rdata, bg_edata => e_rdata,
         bg_we => bgw_we, bg_wreg => bgw_reg, bg_waddr => bgw_addr, bg_wbe => bgw_be,
         bg_wdata => bgw_data,
-        b_aclk => b_aclk, b_bclk => b_bclk);
+        b_aclk => b_aclk, b_bclk => b_bclk,
+        bg_busy => b_bg_busy, st_ar_hold => bst_ar_hold, st_aw_hold => bst_aw_hold);
   end generate gb_split;
 
   -- ======================================================================

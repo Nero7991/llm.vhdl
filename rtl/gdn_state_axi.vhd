@@ -180,6 +180,15 @@ entity gdn_state_axi is
     -- Both default '1': no crossing, today's behaviour.
     mw_room  : in  std_logic := '1';
     mr_avail : in  std_logic := '1';
+    -- YIELD AT A BURST BOUNDARY (plan 2026-12-02-jc-n2-b-movers; addendum section 5).
+    -- While `ar_hold` is high no NEW read address is raised; while `aw_hold` is high no
+    -- new write address.  An address already presented is never withdrawn (AXI: a
+    -- VALID stays up until its READY): ARVALID/AWVALID fall only on an accept edge, and
+    -- bursts in flight complete.  So the shared read channel (the norm gain fetch,
+    -- llama_top `gnmx`) and the B/C port grant see the store go quiet within one burst.
+    -- Both default '0': today's mover, statement for statement in effect.
+    ar_hold  : in  std_logic := '0';
+    aw_hold  : in  std_logic := '0';
 
     -- ---- the read master -------------------------------------------------
     r_arvalid : out std_logic;
@@ -439,9 +448,9 @@ begin
               req_v <= "00"; rq_i <= 0; asm_full <= '0'; pend <= 0;
               wf_wp <= 0; wf_rp <= 0; wf_cnt <= 0; wcred <= WFD; rb_i <= 0;
               if load_start = '1' then
-                st <= S_LOAD; arv_q <= '1'; rrd_q <= '1';
+                st <= S_LOAD; arv_q <= not ar_hold; rrd_q <= '1';
               else
-                st <= S_SAVE; awv_q <= '1'; brd_q <= '1';
+                st <= S_SAVE; awv_q <= not aw_hold; brd_q <= '1';
               end if;
             end if;
 
@@ -451,11 +460,12 @@ begin
             if arv_q = '1' and r_arready = '1' then
               ar_i  <= ar_i + 1;
               outst <= outst + 1;
-              -- keep AR asserted only if there is another burst AND room
-              if ar_i + 1 >= BURSTS or outst + 1 >= MAXOUT then
+              -- keep AR asserted only if there is another burst AND room (and no
+              -- yield is asked for: the accept edge is the burst boundary)
+              if ar_i + 1 >= BURSTS or outst + 1 >= MAXOUT or ar_hold = '1' then
                 arv_q <= '0';
               end if;
-            elsif arv_q = '0' and ar_i < BURSTS and outst < MAXOUT then
+            elsif arv_q = '0' and ar_i < BURSTS and outst < MAXOUT and ar_hold = '0' then
               arv_q <= '1';
             end if;
             -- `outst` is also decremented below on RLAST; the two never
@@ -606,10 +616,10 @@ begin
             -- producer meeting a finite queue.
             if awv_q = '1' and w_awready = '1' then
               aw_i <= aw_i + 1;
-              if aw_i + 1 >= BURSTS or (aw_i + 1) - bx_i >= MAXOUT then
+              if aw_i + 1 >= BURSTS or (aw_i + 1) - bx_i >= MAXOUT or aw_hold = '1' then
                 awv_q <= '0';
               end if;
-            elsif awv_q = '0' and aw_i < BURSTS and aw_i - bx_i < MAXOUT then
+            elsif awv_q = '0' and aw_i < BURSTS and aw_i - bx_i < MAXOUT and aw_hold = '0' then
               awv_q <= '1';
             end if;
 
@@ -759,4 +769,25 @@ begin
       end if;
     end if;
   end process;
+  -- N2 (plan 2026-12-02-jc-n2-b-movers): a simulation-only account of the yield.  One line
+  -- each time a read burst this mover could issue is held back by `ar_hold` (the norm gain
+  -- fetch wants the shared read channel), so a bench can show whether the yield ever engaged.
+  -- synthesis translate_off
+  yacct : process(clk) is
+    variable was  : boolean := false;
+    variable held : boolean;
+    variable n    : natural := 0;
+  begin
+    if rising_edge(clk) then
+      held := st = S_LOAD and arv_q = '0' and ar_i < BURSTS and outst < MAXOUT
+              and ar_hold = '1';
+      if held and not was then
+        n := n + 1;
+        report "gdn_state_axi: YIELD " & integer'image(n)
+             & " (a read burst held while the norm wants the channel)";
+      end if;
+      was := held;
+    end if;
+  end process;
+  -- synthesis translate_on
 end architecture;

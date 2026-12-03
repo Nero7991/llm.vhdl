@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -337,7 +337,9 @@ fi
 # norm lever.  BW: unit B's adapter on the group ports (FK33_BW_LEVERS=1: B_GRP_WIDE=true).
 # CW: unit C's (FK33_CW_LEVERS=1: C_GRP_WIDE=true).  AH: A's descriptor shape check by
 # bit-serial search (the engine cell's CONFIG.SHAPE_FAST, set by gen_jc_card.py's BD tcl).
-for _n1 in BW CW AH; do
+# plan 2026-12-02-jc-n2-b-movers Task 12: BG, unit B's background state movers
+# (FK33_BG_LEVERS=1: B_BG_MOVE=true), the same shape, built on the N1 card (the norm lever).
+for _n1 in BW CW AH BG; do
   _v="JC_${_n1}_LEVERS"
   [ "$RESUME" = 1 ] || echo "JCCARD_${_n1}_LEVERS $_v=${!_v:-(unset)}"
   case "${!_v:-0}" in 0|1) ;; *) jccard_fail "$_v=${!_v} is 0 or 1" ;; esac
@@ -345,6 +347,9 @@ for _n1 in BW CW AH; do
     jccard_fail "$_v=1 needs JC_NORM_LEVERS=1 (the N1 levers are built on top of the norm lever)"
   fi
 done
+if [ "${JC_BG_LEVERS:-0}" = 1 ]; then
+  echo "JCCARD_BG_PLAN generics=B_BG_MOVE:1 check=every_occurrence(refuse) gdn_bsplit=BG_MOVE:1 gdn_job_seq=BG:1"
+fi
 if [ "${JC_BW_LEVERS:-0}" = 1 ]; then
   echo "JCCARD_BW_PLAN generics=B_GRP_WIDE:1 check=every_occurrence(refuse) gdn_bsplit=GRP_WIDE:1"
 fi
@@ -454,6 +459,7 @@ else
     echo "jc_bw_levers=${JC_BW_LEVERS:-(unset)}"
     echo "jc_cw_levers=${JC_CW_LEVERS:-(unset)}"
     echo "jc_ah_levers=${JC_AH_LEVERS:-(unset)}"
+    echo "jc_bg_levers=${JC_BG_LEVERS:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
     echo "overconstrain_ns=$OC"
@@ -489,10 +495,12 @@ FK33_NORM_LEVERS_SET=()
 FK33_N1_LEVERS_SET=()
 [ "${JC_BW_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_BW_LEVERS=1)
 [ "${JC_CW_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_CW_LEVERS=1)
+# JC_BG_LEVERS=1 adds FK33_BG_LEVERS=1 (plan 2026-12-02-jc-n2-b-movers Task 12)
+[ "${JC_BG_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_BG_LEVERS=1)
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
   -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG \
-  -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS \
+  -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS \
   FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B "${FK33_A_LEVERS_SET[@]}" \
   "${FK33_B_LEVERS_SET[@]}" "${FK33_SWG_LEVERS_SET[@]}" "${FK33_NORM_LEVERS_SET[@]}" \
   "${FK33_N1_LEVERS_SET[@]}" \
@@ -501,7 +509,7 @@ GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS \
   -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
   -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS \
-  -u FK33_BW_LEVERS -u FK33_CW_LEVERS \
+  -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS \
   JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"

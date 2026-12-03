@@ -162,7 +162,17 @@ entity gdn_bsplit is
     -- bclk exactly as before).  LANES and GA_W are llama_top's.
     GRP_WIDE    : boolean  := false;
     LANES       : positive := 8;
-    GA_W        : positive := 12
+    GA_W        : positive := 12;
+    -- THE B BACKGROUND STATE MOVERS (plan 2026-12-02-jc-n2-b-movers; addendum
+    -- docs/superpowers/specs/2026-12-02-jc-n2-b-movers-design.md; spec 2026-12-02-jc-next-
+    -- fabric-lever-design section 3.1, lever 1).  llama_top's B_BG_MOVE.  FALSE: the job is
+    -- load, run, refill, save, done, as before, and every new output is a constant.  TRUE:
+    -- gdn_job_seq's BG (the job ends at the refill; the save of L and the prefetch of L+1
+    -- run behind it), the capture sequencer arms on the JOB window, a start carrying a
+    -- sequence reset or token advance while the background runs WAITS for it and raises the
+    -- hazard flag, `bg_busy` reaches D for its token-end drain, and u_err_b carries the
+    -- store's error and the hazard flag.
+    BG_MOVE     : boolean  := false
   );
   port(
     clk : in std_logic;
@@ -297,7 +307,17 @@ entity gdn_bsplit is
     -- ---- the split's two clocks (not in ooc_gdnadapt's seam) ----
     -- b_aclk: aclk_a, the store's movers and the bst_* master.  b_bclk: bclk, the block.
     b_aclk       : in  std_logic;
-    b_bclk       : in  std_logic
+    b_bclk       : in  std_logic;
+
+    -- ---- BG_MOVE (constants otherwise) ----
+    -- bg_busy: gdn_job_seq's whole window (job AND background), on clk through two
+    -- ASYNC_REG flops from a bclk register.  It rises within a few cycles of the start, long
+    -- before the job's done, and falls only after the save and the prefetch, so the
+    -- synchroniser's latency only ever delays its fall.  st_ar_hold / st_aw_hold: the
+    -- movers' yield, on b_aclk (gdn_state_store's ar_hold / aw_hold).
+    bg_busy      : out std_logic;
+    st_ar_hold   : in  std_logic := '0';
+    st_aw_hold   : in  std_logic := '0'
   );
 end entity;
 
@@ -458,6 +478,8 @@ architecture rtl of gdn_bsplit is
   signal xrr   : std_logic;
   signal sb1, sb2, se1, se2, sl1, sl2 : std_logic := '0';
   signal f_lost_q : std_logic := '0';
+  -- BG_MOVE: the background window and the hazard flag, into clk
+  signal sg1, sg2, sh1, sh2 : std_logic := '0';
 
   -- ================= b_bclk: the block, the sequencers, the store's memory side =======
   signal br1, br2, br3 : std_logic := '1';
@@ -535,6 +557,11 @@ architecture rtl of gdn_bsplit is
 
   signal gb_start : std_logic;
   signal js_b_start, js_busy, js_done, js_err : std_logic := '0';
+  -- BG_MOVE: the job window, the tag clear, the start's class, the registered window and
+  -- the hazard flag (bclk)
+  signal js_jbusy, js_inval, js_take : std_logic := '0';
+  signal js_oc : std_logic_vector(1 downto 0);
+  signal bgb_r, b_hz : std_logic := '0';
   signal js_ld, js_sv : std_logic := '0';
   signal js_layer : integer range 0 to NLY-1 := 0;
   signal js_cvw_en : std_logic := '0';
@@ -568,12 +595,20 @@ architecture rtl of gdn_bsplit is
   attribute async_reg of se2 : signal is "TRUE";
   attribute async_reg of sl1 : signal is "TRUE";
   attribute async_reg of sl2 : signal is "TRUE";
+  attribute async_reg of sg1 : signal is "TRUE";
+  attribute async_reg of sg2 : signal is "TRUE";
+  attribute async_reg of sh1 : signal is "TRUE";
+  attribute async_reg of sh2 : signal is "TRUE";
 begin
   -- ==== the seam, flattened as rtl/ooc_gdnadapt_top.vhd flattens it ===================
   job_b <= job_issue when to_integer(job_unit) = U_B else '0';
   u_ready_b      <= rdy;
   u_done_b       <= dn;
-  u_err_b        <= '0';
+  -- BG_MOVE: the store's error (sticky in the store, synchronised: se2) and the hazard flag
+  -- (sh2).  D captures u_err at a B job's done (ERR_UNIT), and reads bg_err at its token-end
+  -- drain (llama_top).  FALSE: tied low, as before (a store error never reached D).
+  u_err_b        <= (se2 or sh2) when BG_MOVE else '0';
+  bg_busy        <= sg2 when BG_MOVE else '0';
   u_done_epoch_b <= std_logic_vector(ep);
   u_y_exp_b      <= std_logic_vector(yexp);
   ur_en_b   <= ur_en_l;
@@ -629,6 +664,8 @@ begin
       se1 <= js_err;    se2 <= se1;
       sl1 <= b_lost;    sl2 <= sl1;
       if sl2 = '1' then f_lost_q <= '1'; end if;
+      sg1 <= bgb_r;     sg2 <= sg1;
+      sh1 <= b_hz;      sh2 <= sh1;
     end if;
   end process;
   xrr <= rst or xhold;
@@ -1108,9 +1145,77 @@ begin
   end process;
   -- synthesis translate_on
 
+  -- synthesis translate_off
+  -- THE BACKGROUND MOVERS' ACCOUNT, PER JOB (plan 2026-12-02-jc-n2-b-movers Task 4).  On
+  -- bclk, from the store's own start pulses (js_ld / js_sv), NOT from the tag: for every job
+  -- (b_start to job_busy's fall) the number of loads and saves the store started inside the
+  -- JOB window AFTER the sequencer took the start (`taken`; before it, a start held behind
+  -- the background waits, and that wait is reported as bgwait), and the job's class as
+  -- gdn_job_seq reported it.  BG_MOVE: a hit has NO load and no save after the take, a
+  -- cold or miss job exactly ONE load and no save; off: one load and one save, as ever.  A lever that silently stopped skipping the load, or
+  -- left the save in the foreground, fails here whatever the values do.  The running
+  -- totals are the spec's B_PREFETCH_MISS count (R2), in simulation.  Simulation only.
+  bgacct : process(b_bclk) is
+    variable inj, tkn : boolean := false;
+    variable nld, nsv, njob, nhit, nmiss, ncold : natural := 0;
+    variable cyc, t0, tw : natural := 0;
+    variable oc : std_logic_vector(1 downto 0);
+  begin
+    if rising_edge(b_bclk) then
+      cyc := cyc + 1;
+      if brst = '1' then
+        inj := false;
+      else
+        if b_start = '1' then
+          inj := true; tkn := false; nld := 0; nsv := 0; t0 := cyc; tw := 0;
+        end if;
+        if inj and js_take = '1' then
+          tkn := true; tw := cyc - t0;
+        end if;
+        if inj and tkn and js_jbusy = '1' then
+          if js_ld = '1' then nld := nld + 1; end if;
+          if js_sv = '1' then nsv := nsv + 1; end if;
+        end if;
+        if inj and bdone_p = '1' then
+          inj  := false;
+          njob := njob + 1;
+          oc   := js_oc;
+          if not BG_MOVE then
+            assert nld = 1 and nsv = 1
+              report "gdn_bsplit: BG_MOVE off but the job window held " & integer'image(nld)
+                   & " loads and " & integer'image(nsv) & " saves (want 1 and 1)"
+              severity failure;
+          elsif oc = "01" then
+            nhit := nhit + 1;
+            assert nld = 0 and nsv = 0
+              report "gdn_bsplit: a prefetch HIT whose job window still held "
+                   & integer'image(nld) & " loads and " & integer'image(nsv) & " saves"
+              severity failure;
+          else
+            if oc = "10" then nmiss := nmiss + 1; else ncold := ncold + 1; end if;
+            assert nld = 1 and nsv = 0
+              report "gdn_bsplit: a cold/miss job whose window held " & integer'image(nld)
+                   & " loads and " & integer'image(nsv) & " saves (want 1 and 0: the save "
+                   & "is the background's)"
+              severity failure;
+          end if;
+          report "gdn_bsplit: BG_JOB bg " & boolean'image(BG_MOVE)
+               & " layer " & integer'image(bj_layer)
+               & " class " & integer'image(to_integer(unsigned(oc)))
+               & " fg_loads " & integer'image(nld) & " fg_saves " & integer'image(nsv)
+               & " window_bclk " & integer'image(cyc - t0)
+               & " bgwait_bclk " & integer'image(tw)
+               & " jobs " & integer'image(njob) & " hits " & integer'image(nhit)
+               & " misses " & integer'image(nmiss) & " colds " & integer'image(ncold);
+        end if;
+      end if;
+    end if;
+  end process;
+  -- synthesis translate_on
+
   -- ==== b_bclk: the capture sequencer, the z handshake, the y sink (R27) ==============
   bq : process(b_bclk) is
-    type cs_t is (C_IDLE, C_FLAG, C_CAPW, C_CAPR, C_GO, C_ARM, C_RUN);
+    type cs_t is (C_IDLE, C_FLAG, C_CAPW, C_CAPR, C_GO, C_ARM, C_RUN, C_BGW);
     variable cs : cs_t := C_IDLE;
     variable seg, h, ycnt : natural := 0;
     variable zph : natural range 0 to 2 := 0;
@@ -1121,8 +1226,13 @@ begin
       b_srst_p <= '0';
       b_tadv_p <= '0';
       bdone_p  <= '0';
+      js_inval <= '0';
+      -- the registered window D's drain reads (a register, so the crossing has no logic
+      -- before its first flop)
+      if BG_MOVE then bgb_r <= js_busy; end if;
       if brst = '1' then
         cs := C_IDLE; z_valid <= '0'; zph := 0; ycnt := 0; ycnt_s <= 0;
+        b_hz <= '0';
       else
         -- The un-refusable y stream, outside the sequencer (gb_real's order).
         if y_valid = '1' then
@@ -1144,9 +1254,34 @@ begin
               bj_zexp  <= j_zexp;
               bj_alpe  <= j_alpe;
               bj_bete  <= j_bete;
-              b_srst_p <= j_srst;      -- applied first, before any capture
-              b_tadv_p <= j_tadv;
               seg := 0; h := 0; ycnt := 0; zph := 0;
+              if BG_MOVE and (j_srst = '1' or j_tadv = '1') and js_busy = '1' then
+                -- THE TOKEN-BOUNDARY REFUSAL.  A sequence reset or a token advance may only
+                -- be applied with the store idle: D drains the background before it raises
+                -- tok_done, so this start can only exist if that drain is broken.  It is
+                -- NOT applied over the background (the tap rotation and the tag clear wait
+                -- for it) and it is REPORTED (b_hz, sticky, into u_err_b).
+                b_hz <= '1';
+                -- synthesis translate_off
+                report "gdn_bsplit: a start carrying a sequence reset or token advance "
+                     & "arrived while the B background movers were still running; held "
+                     & "until they finish, hazard flag set" severity error;
+                -- synthesis translate_on
+                cs := C_BGW;
+              else
+                b_srst_p <= j_srst;      -- applied first, before any capture
+                b_tadv_p <= j_tadv;
+                if BG_MOVE then js_inval <= j_srst or j_tadv; end if;
+                cs := C_FLAG;
+              end if;
+            end if;
+
+          -- BG_MOVE: the flags of a held start, applied once the background is idle
+          when C_BGW =>
+            if js_busy = '0' then
+              b_srst_p <= j_srst;
+              b_tadv_p <= j_tadv;
+              js_inval <= j_srst or j_tadv;
               cs := C_FLAG;
             end if;
 
@@ -1172,11 +1307,13 @@ begin
             b_start <= '1';
             cs      := C_ARM;
 
+          -- the JOB window (gdn_job_seq's job_busy: busy itself unless BG_MOVE), armed on
+          -- its rise
           when C_ARM =>
-            if js_busy = '1' then cs := C_RUN; end if;
+            if js_jbusy = '1' then cs := C_RUN; end if;
 
           when C_RUN =>
-            if js_busy = '0' then
+            if js_jbusy = '0' then
               byexp <= b_yexp;
               assert ycnt = NY
                 report "gdn_bsplit: unit B produced " & integer'image(ycnt)
@@ -1298,6 +1435,7 @@ begin
       cv_seg => cv_seg, cv_grp => cv_grp, cv_x => st_cv_x,
       cvw_en => js_cvw_en, cvw_seg => js_cvw_seg, cvw_grp => js_cvw_grp,
       cvw_data => js_cvw_data, tok_adv => b_tadv_p,
+      ar_hold => st_ar_hold, aw_hold => st_aw_hold,
       r_arvalid => bst_arvalid_i, r_arready => sst_arready,
       r_araddr => bst_araddr_i, r_arlen => bst_arlen_i,
       r_arsize => bst_arsize_i, r_arburst => bst_arburst_i,
@@ -1321,11 +1459,13 @@ begin
 
   u_jobseq : entity work.gdn_job_seq
     generic map(VAL_HEADS => VH, DIM => DM, KEY_HEADS => KH,
-                KCONV => KC, CONV_LANES => B_CONV_LANES, LAYERS => NLY)
+                KCONV => KC, CONV_LANES => B_CONV_LANES, LAYERS => NLY,
+                BG => BG_MOVE)
     port map(
       clk => b_bclk, rst => brst,
       start => b_start, layer => bj_layer,
       busy => js_busy, done => open, err => open,
+      job_busy => js_jbusy, inval => js_inval, outcome => js_oc, taken => js_take,
       ss_load_start => js_ld, ss_save_start => js_sv,
       ss_layer => js_layer, ss_done => js_done, ss_err => js_err,
       cvw_en => js_cvw_en, cvw_seg => js_cvw_seg,

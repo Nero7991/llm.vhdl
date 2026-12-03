@@ -18,12 +18,16 @@ use work.llama_map_pkg.all;
 entity gdn_bsplit_x27 is
   generic(
     -- N1 (plan 2026-12-02-jc-n1-levers): gdn_bsplit's GRP_WIDE, the b_x27w row sets it
-    GRP_WIDE : boolean := false
+    GRP_WIDE : boolean := false;
+    -- N2 (plan 2026-12-02-jc-n2-b-movers): gdn_bsplit's BG_MOVE, the b_x27bg row sets it
+    BG_MOVE  : boolean := false
   );
   port(
     clk, rst, b_aclk, b_bclk : in std_logic;
     job_issue : in std_logic;
-    u_ready_b, u_done_b, bst_arvalid_i, bst_awvalid_i, bst_wvalid_i : out std_logic
+    u_ready_b, u_done_b, bst_arvalid_i, bst_awvalid_i, bst_wvalid_i : out std_logic;
+    u_err_b, bg_busy : out std_logic;
+    st_ar_hold : in std_logic
   );
 end entity;
 
@@ -34,13 +38,13 @@ begin
       SHAPE => mk_shape(QWEN38_27B, 1),
       B_SRC_REAL => true, B_STATE_AXI => true, B_CONST_HBM => true,
       B_RECUR_LANES => 16, B_NWIDE => true, B_NB_ENG => 3,
-      GRP_WIDE => GRP_WIDE)
+      GRP_WIDE => GRP_WIDE, BG_MOVE => BG_MOVE)
     port map(
       clk => clk, rst => rst,
       job_issue => job_issue, job_unit => to_unsigned(U_B, 3),
       job_dst => (others => '0'), job_n_rows => (others => '0'),
       job_epoch => (others => '0'), job_ordinal => (others => '0'),
-      u_ack_b => '0', u_ready_b => u_ready_b, u_done_b => u_done_b, u_err_b => open,
+      u_ack_b => '0', u_ready_b => u_ready_b, u_done_b => u_done_b, u_err_b => u_err_b,
       u_done_epoch_b => open, u_y_exp_b => open,
       el_rdata => (others => '0'),
       ur_en_b => open, ur_reg_b => open, ur_addr_b => open,
@@ -60,5 +64,6 @@ begin
       qkv_exp_0 => (others => '0'), qkv_exp_1 => (others => '0'),
       qkv_exp_2 => (others => '0'), tok_pos => 0,
       b_exp_region => open, b_exp_seg => open, f_lost_b => open,
-      b_aclk => b_aclk, b_bclk => b_bclk);
+      b_aclk => b_aclk, b_bclk => b_bclk,
+      bg_busy => bg_busy, st_ar_hold => st_ar_hold);
 end architecture;

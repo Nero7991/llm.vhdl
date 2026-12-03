@@ -295,6 +295,26 @@ proc b225_cdc_rules {bs bd {base_src {}}} {
   lappend r [list job_tk0  "^$b/j_tk0_reg/C\$"  "^$b/bj_tk0_reg/D\$"]
   lappend r [list job_srst "^$b/j_srst_reg/C\$" "^$b/b_srst_p_reg/D\$"]
   lappend r [list job_tadv "^$b/j_tadv_reg/C\$" "^$b/b_tadv_p_reg/D\$"]
+  # job_flags_bq (N2, B_BG_MOVE; ruling 2026-12-03, docs/debugging/2026-12-03_n2-cdc-unlisted.md):
+  # under BG_MOVE the start's class decides bq's next state on the crossed start
+  # (rtl/gdn_bsplit.vhd bq, C_IDLE on x_go: `(j_srst or j_tadv) and js_busy` picks C_BGW or
+  # C_FLAG; C_BGW re-reads both flags until js_busy falls), so j_srst / j_tadv now also reach
+  # bq's state and the logic synthesis hangs off it: bq.cs, b_hz, js_inval, and the z
+  # handshake's z_valid, bq.h, bq.zph, zra (and its replica) and u_mz's output-register CE.
+  # MEASURED jccard_n2a routed report_cdc: 92 rows, all "Max Delay Datapath Only" (b225_cdc's
+  # job-value bound covers -from j_* -to bclk, so these paths are under it).  The same held
+  # value class as job_srst: j_srst / j_tadv are written only in S_XGO and the clk side then
+  # waits in S_XW for the crossed done, which bq sends only from C_RUN, after C_BGW; so the
+  # two flags are constant over every bclk cycle in which bq's next state depends on them
+  # (C_IDLE with x_go, C_BGW).  The background movers never read j_*: they see the bclk
+  # pulses b_srst_p / b_tadv_p / js_inval.  SOURCE-SCOPED to the two flags and to exactly
+  # these destination registers; any other job value into them, or the flags into anything
+  # else, is not matched.  4th/5th: the cells, for the post-synthesis name check (zra's
+  # _rep replica and the BRAM's REGCE pin are not cell names a fresh synthesis has).
+  lappend r [list job_flags_bq "^$b/j_(srst|tadv)_reg/C\$" \
+    "^$b/(b_hz_reg/D|js_inval_reg/D|z_valid_reg/D|bq\\.(cs|h|zph)_reg$IX/D|zra_reg${IX}(_rep)?/(D|CE|R)|u_mz/mem_reg_\\d+/REGCEAREGCE)\$" \
+    "^$b/j_(srst|tadv)_reg\$" \
+    "^$b/(b_hz_reg|js_inval_reg|z_valid_reg|bq\\.(cs|h|zph)_reg$IX|zra_reg${IX}(_rep)?|u_mz/mem_reg_\\d+)\$"]
   lappend r [list done_yexp "^$b/byexp_reg$IX/C\$" "^$b/yexp_reg$IX/D\$"]
   lappend r [list static_state_base "^$base_src$IX/C\$" \
     "^$b/u_state/gsplit1\\.(u_dma|u_edma|u_cdma|gk\\d+\\.u_kdma)/base_q_reg/DSP_OUTPUT_INST/ALU_OUT$IX\$"]

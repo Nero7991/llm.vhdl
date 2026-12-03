@@ -308,6 +308,18 @@ proc jccard_n1_lever_checks {bw cw ah text} {
     [jccard_n1_mod_check {matvec_int4_desc_axi(?:__parameterized[0-9]+)?} SHAPE_FAST $ah $text]]
 }
 
+# ---- plan 2026-12-02-jc-n2-b-movers Task 13: the N2 lever -------------------------------------
+# jccard_n2_lever_checks <bg> <text>: JC_BG_LEVERS: fk33_llama_top's own B_BG_MOVE, every
+# gdn_bsplit's BG_MOVE and every gdn_job_seq's BG (jccard_n1_mod_check's rules: want 1 needs at
+# least one elaboration and every one bound to 1; want 0 refuses only a 1).
+proc jccard_n2_lever_checks {bg text} {
+  set top {fk33_llama_top(?:__parameterized[0-9]+)?}
+  return [list \
+    [jccard_n1_mod_check $top B_BG_MOVE $bg $text] \
+    [jccard_n1_mod_check {gdn_bsplit(?:__parameterized[0-9]+)?} BG_MOVE $bg $text] \
+    [jccard_n1_mod_check {gdn_job_seq(?:__parameterized[0-9]+)?} BG $bg $text]]
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -323,6 +335,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
   }
   # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
   # `tclsh jccard_levers.tcl n1_checks <bw> <cw> <ah> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl n2_checks <bg> <file>`: one CHECK line per check
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "n2_checks"} {
+    lassign $argv - bg f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_n2_lever_checks $bg $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
   if {[llength $argv] == 5 && [lindex $argv 0] eq "n1_checks"} {
     lassign $argv - bw cw ah f
     set fh [open $f]; set text [read $fh]; close $fh

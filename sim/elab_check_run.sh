@@ -127,9 +127,10 @@ row_top() {
     s_x27|s_xr27) echo gdn_state_store;;
     x_rl) echo gdn_bxfer;;
     g_h27) echo gdn_block;;
-    b_x27|b_x27w) echo gdn_bsplit_x27;;
+    b_x27|b_x27w|b_x27bg) echo gdn_bsplit_x27;;
+    j_bg) echo gdn_job_seq;;
     a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled|a_shf) echo matvec_int4_desc_axi;;
-    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0|d_nhbm|d_normw8|d_normw_nohbm|d_n1off|d_n1bw|d_n1cw|d_n1bc|d_n1bw_nosplit|d_n1cw_nocreal) echo fk33_llama_top;;
+    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0|d_nhbm|d_normw8|d_normw_nohbm|d_n1off|d_n1bw|d_n1cw|d_n1bc|d_n1bw_nosplit|d_n1cw_nocreal|d_n2off|d_n2bg|d_n2bg_nosplit) echo fk33_llama_top;;
     *) return 1;;
   esac
 }
@@ -137,7 +138,7 @@ row_extra() {
   # ONLY the teeth row reads the mutant directory.
   # b_x27 reads the wrapper that binds gdn_bsplit's record generic SHAPE to the 27B shape
   # (sim/elab_x27/gdn_bsplit_x27.vhd; the tree must carry sim/elab_x27/).
-  case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w) echo "$ROOT/sim/elab_x27";; *) echo "";; esac
+  case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
@@ -187,6 +188,11 @@ row_gen() {
     b_x27)    echo "";;
     # plan 2026-12-02-jc-n1-levers: gdn_bsplit's GRP_WIDE at the 27B shape (the wrapper's generic)
     b_x27w)   echo "GRP_WIDE=true";;
+    # plan 2026-12-02-jc-n2-b-movers: gdn_bsplit's BG_MOVE (with GRP_WIDE, the N2 card's B)
+    b_x27bg)  echo "GRP_WIDE=true BG_MOVE=true";;
+    # the sequencer alone at the 27B card's shape with BG (check_elab_rows names BG on
+    # gdn_job_seq: a row generic, not only a transitive one)
+    j_bg)     echo "VAL_HEADS=48 DIM=128 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYERS=48 BG=true";;
     g_h27)    echo "KEY_HEADS=16 VAL_HEADS=48 DIM=128 KCONV=4 LAYERS=48 CONV_LANES=4 RECUR_LANES=16 RECUR_SLOTS=16 L2_LANES=4 SILU_LANES=8 RMS_LANES=4 STRICT_PRODUCER=true NB_ENG=3";;
     s_h27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3";;
     s_x27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3 CLK_SPLIT=true";;
@@ -215,6 +221,13 @@ row_gen() {
     d_n1bc)   echo "$N1CARD B_GRP_WIDE=true C_GRP_WIDE=true";;
     d_n1bw_nosplit) echo "$(echo "$N1CARD" | sed 's/ B_CLK_SPLIT=true//') B_GRP_WIDE=true";;
     d_n1cw_nocreal) echo "$(echo "$N1CARD" | sed 's/ C_REAL=true/ C_REAL=false/') C_GRP_WIDE=true";;
+    # plan 2026-12-02-jc-n2-b-movers: B's background state movers over the N1 card.  d_n2off is
+    # the control (the N1 card itself); d_n2bg the N2 card (B_BG_MOVE); d_n2bg_nosplit must FAIL
+    # (CHK_B_BG_MOVE: B_BG_MOVE needs B_CLK_SPLIT; B_GRP_WIDE left off so its own pin, which
+    # also needs the split, cannot be the one that fires), the teeth of the pin.
+    d_n2off)  echo "$N1CARD B_GRP_WIDE=true C_GRP_WIDE=true";;
+    d_n2bg)   echo "$N1CARD B_GRP_WIDE=true C_GRP_WIDE=true B_BG_MOVE=true";;
+    d_n2bg_nosplit) echo "$(echo "$N1CARD" | sed 's/ B_CLK_SPLIT=true//') B_BG_MOVE=true";;
     *) return 1;;
   esac
 }
@@ -222,10 +235,10 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit) echo fail;; *) echo pass;; esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w}"
+ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg}"
 
 vivado_present() {
   local p e

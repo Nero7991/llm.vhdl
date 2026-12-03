@@ -557,3 +557,83 @@ def test_n1_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path
                        capture_output=True, text=True)
     lines = [l for l in r.stdout.splitlines() if "SHAPE_FAST" in l]
     assert lines and lines[0].split(" ")[3] == "0", r.stdout
+
+
+# ---- plan 2026-12-02-jc-n2-b-movers Task 13: the N2 lever's build-log check ------------------
+_REAL_N2_OFF = os.path.join(DATA, "vds_jccard_n1a_n2_off.txt")
+_N2_NAMES = ("fk33_llama_top.B_BG_MOVE", "gdn_bsplit.BG_MOVE", "gdn_job_seq.BG")
+
+
+def _n2(tmp_path, bg, text, tcl=None):
+    f = tmp_path / "n2.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", tcl or TCL, "n2_checks", str(bg), str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_N2_NAMES), out
+    return out
+
+
+def _real_n2(text, bg="1"):
+    """The real jccard_n1a trace with the N2 bind lines as a tree with the generics prints
+    them: under fk33_llama_top (after C_GRP_WIDE), gdn_bsplit (after GA_W, its last generic)
+    and gdn_job_seq (after LAYERS, its last)."""
+    def put(t, mod, after, line):
+        i = t.index("] synthesizing module '%s'" % mod)
+        j = t.index(after, i)
+        return t[:j + len(after)] + line + t[j + len(after):]
+    text = put(text, "fk33_llama_top", "\tParameter C_GRP_WIDE bound to: 1 - type: bool \n",
+               "\tParameter B_BG_MOVE bound to: %s - type: bool \n" % bg)
+    text = put(text, "gdn_bsplit", "\tParameter GA_W bound to: 12 - type: integer \n",
+               "\tParameter BG_MOVE bound to: %s - type: bool \n" % bg)
+    text = put(text, "gdn_job_seq", "\tParameter LAYERS bound to: 48 - type: integer \n",
+               "\tParameter BG bound to: %s - type: bool \n" % bg)
+    return text
+
+
+def test_n2_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_N2_OFF).read()
+    assert "done synthesizing module 'gdn_job_seq'" in text
+    c = _n2(tmp_path, 0, text)
+    assert all(v[1] for v in c.values()), c
+    c = _n2(tmp_path, 1, text)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_n2_shaped_on_trace_passes_on_and_is_refused_off(tmp_path):
+    on = _real_n2(open(_REAL_N2_OFF).read())
+    c = _n2(tmp_path, 1, on)
+    assert all(v[1] for v in c.values()), c
+    c = _n2(tmp_path, 0, on)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_n2_shaped_tree_with_generics_at_zero_passes_off(tmp_path):
+    off = _real_n2(open(_REAL_N2_OFF).read(), "0")
+    c = _n2(tmp_path, 0, off)
+    assert all(v[1] for v in c.values()), c
+
+
+def test_n2_each_module_is_its_own_check(tmp_path):
+    # the top bound on but gdn_job_seq's BG off (a generic not threaded through): refused there
+    mixed = _real_n2(open(_REAL_N2_OFF).read()).replace(
+        "\tParameter BG bound to: 1 - type: bool \n", "\tParameter BG bound to: 0 - type: bool \n")
+    c = _n2(tmp_path, 1, mixed)
+    assert c["fk33_llama_top.B_BG_MOVE"][1] and c["gdn_bsplit.BG_MOVE"][1], c
+    assert not c["gdn_job_seq.BG"][1], c
+
+
+def test_n2_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path):
+    # attribution control: with the `] synthesizing module` anchor dropped, gdn_job_seq's done
+    # line opens a second (empty) elaboration and the lever-on check must refuse it
+    src = open(TCL).read()
+    anchor = "{\\] synthesizing module '([^']+)'}"
+    assert src.count(anchor) == 1
+    mut = tmp_path / "mut.tcl"
+    mut.write_text(src.replace(anchor, "{synthesizing module '([^']+)'}"))
+    c = _n2(tmp_path, 1, _real_n2(open(_REAL_N2_OFF).read()), tcl=str(mut))
+    assert not c["gdn_job_seq.BG"][1], c

@@ -1287,3 +1287,64 @@ def test_n1_build_card_checks_the_trace_before_levers_ok():
     i = t.index("jccard_n1_lever_checks $_n1(BW) $_n1(CW) $_n1(AH) $logtxt")
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
     assert i < j < t.index('puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW)')
+
+
+# ---- plan 2026-12-02-jc-n2-b-movers Task 12: JC_BG_LEVERS -------------------------------------
+def _dry_n2(root, env):
+    e = dict(env)
+    for k in ("JC_SWG_LEVERS", "JC_NORM_LEVERS", "JC_BG_LEVERS") + _N1_KNOBS:
+        e.setdefault(k, "")
+    return _dry_env(root, e)
+
+
+def test_n2_lever_reaches_the_generators_with_its_plan_line(tmp_path):
+    r = _dry_n2(str(tmp_path / "a"), dict(_N1_NORM, JC_BW_LEVERS="1", JC_CW_LEVERS="1",
+                                          JC_AH_LEVERS="1", JC_BG_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_BG_LEVERS JC_BG_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_BG_PLAN generics=B_BG_MOVE:1 check=every_occurrence\(refuse\) "
+                     r"gdn_bsplit=BG_MOVE:1 gdn_job_seq=BG:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_NORM_LEVERS=1 FK33_BW_LEVERS=1 FK33_CW_LEVERS=1 FK33_BG_LEVERS=1 "
+                     r"python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+
+
+def test_n2_lever_alone_on_the_norm_lever_and_the_control(tmp_path):
+    r = _dry_n2(str(tmp_path / "s"), dict(_N1_NORM, JC_BG_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "JCCARD_BG_PLAN" in r.stdout and "FK33_BG_LEVERS=1 python3" in r.stdout
+    assert all("JCCARD_%s_PLAN" % k not in r.stdout for k in ("BW", "CW", "AH")), r.stdout
+    r = _dry_n2(str(tmp_path / "c"), dict(_N1_NORM, JC_BW_LEVERS="1", JC_CW_LEVERS="1",
+                                          JC_AH_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_BG_LEVERS JC_BG_LEVERS=\(unset\)$", r.stdout, re.M)
+    assert "JCCARD_BG_PLAN" not in r.stdout and "FK33_BG_LEVERS=1" not in r.stdout
+
+
+def test_n2_lever_refusals(tmp_path):
+    for n, (env, msg) in enumerate((
+            (dict(_NORM_SWG, JC_BG_LEVERS="1"), "JC_BG_LEVERS=1 needs JC_NORM_LEVERS=1"),
+            ({"JC_BG_LEVERS": "1"}, "JC_BG_LEVERS=1 needs JC_NORM_LEVERS=1"),
+            (dict(_N1_NORM, JC_BG_LEVERS="2"), "JC_BG_LEVERS=2 is 0 or 1"))):
+        r = _dry_n2(str(tmp_path / ("r%d" % n)), env)
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout,
+                                               re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+
+
+def test_n2_lever_unset_in_both_generator_commands_and_recorded(tmp_path):
+    r = _dry_n2(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_BG_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert re.search(r"-u FK33_BG_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout)
+    t = _run_card_text()
+    assert 'echo "jc_bg_levers=${JC_BG_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_BG_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t)
+
+
+def test_n2_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    assert 'regexp -line "^#\\\\s+env\\\\s+JC_BG_LEVERS' in t
+    i = t.index("jccard_n2_lever_checks $_n2bg $logtxt")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg')

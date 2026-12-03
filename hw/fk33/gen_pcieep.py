@@ -1375,8 +1375,11 @@ def _refuse_card_levers_mismatch(env=None):
     # plan 2026-12-02-jc-n1-levers Task 14: FK33_BW_LEVERS / FK33_CW_LEVERS (units B and C on
     # the group ports) are the Jungle Cat's only, exactly as FK33_NORM_LEVERS is.  Stamped only
     # when set, so an absent row is unset.
+    # plan 2026-12-02-jc-n2-b-movers Task 10: FK33_BG_LEVERS (unit B's background state movers)
+    # the same way.
     for lv, what in (("FK33_BW_LEVERS", "unit B's adapter on the group ports (B_GRP_WIDE)"),
-                     ("FK33_CW_LEVERS", "unit C's adapter on the group ports (C_GRP_WIDE)")):
+                     ("FK33_CW_LEVERS", "unit C's adapter on the group ports (C_GRP_WIDE)"),
+                     ("FK33_BG_LEVERS", "unit B's background state movers (B_BG_MOVE)")):
         card_v = genstamp.value(rows, "env", lv, default=None)
         env_v = env.get(lv) or None
         if "1" in (card_v, env_v) and (env.get(JC_IMPORT_MARKER) or None) != "1":
@@ -5376,7 +5379,8 @@ def norm_levers_teeth():
     print("NORMLEVERSTEETH control: the JC import with FK33_NORM_LEVERS=1 agreeing passes")
 
 def n1_levers_teeth():
-    """plan 2026-12-02-jc-n1-levers Task 14: FK33_BW_LEVERS=1 and FK33_CW_LEVERS=1 are each
+    """plan 2026-12-02-jc-n1-levers Task 14 (and 2026-12-02-jc-n2-b-movers Task 10, which adds
+    FK33_BG_LEVERS=1 to the loop): FK33_BW_LEVERS=1 and FK33_CW_LEVERS=1 are each
     refused on the plain FK33 path -- in this import's environment over an unset card stamp,
     and with a card wrapper stamped 1 and the environment agreeing but no JC import marker --
     and pass with the marker set and the two agreeing.  norm_levers_teeth's shape, once per
@@ -5390,11 +5394,12 @@ def n1_levers_teeth():
     def _clean():
         e = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
         for k in ("FK33_A_LEVERS", "FK33_B_LEVERS", "FK33_SWG_LEVERS", "FK33_NORM_LEVERS",
-                  "FK33_BW_LEVERS", "FK33_CW_LEVERS", JC_IMPORT_MARKER):
+                  "FK33_BW_LEVERS", "FK33_CW_LEVERS", "FK33_BG_LEVERS", JC_IMPORT_MARKER):
             e.pop(k, None)
         return e
 
-    for lv, gen in (("FK33_BW_LEVERS", "B_GRP_WIDE"), ("FK33_CW_LEVERS", "C_GRP_WIDE")):
+    for lv, gen in (("FK33_BW_LEVERS", "B_GRP_WIDE"), ("FK33_CW_LEVERS", "C_GRP_WIDE"),
+                    ("FK33_BG_LEVERS", "B_BG_MOVE")):
         tmp = tempfile.mkdtemp(prefix="n1leversteeth_")
         r = subprocess.run([sys.executable, me, "--emit-to", tmp],
                            env=dict(_clean(), **{lv: "1"}, **base),

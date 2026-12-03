@@ -390,3 +390,63 @@ def test_n1_levers_attribution_control_renders():
     r = _gen("--check", **dict(_JC27_ABSN, FK33_BW_LEVERS="1", FK33_CW_LEVERS="1"))
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- plan 2026-12-02-jc-n2-b-movers Task 9: FK33_BG_LEVERS ----------------------------------
+# The N2 lever sits on top of the norm lever (the N1 card).  Levers-off pins: every N1 render
+# above plus the N1 card itself (A, B, SwiGLU, norm, B wide and C wide), all with FK33_BG_LEVERS
+# unset, hashed from the generator BEFORE this change (n2's base eca7c473 = n1's
+# gen_fk33_card.py, the same helper; MEASURED 2026-12-02: jc27_absn_bc 976a68b0c0f53aa0, and
+# jc27_absn reproduced 39b329b9c4269fa7).
+_JC27_ABSN_BC = dict(_JC27_ABSN, FK33_BW_LEVERS="1", FK33_CW_LEVERS="1")
+_N2_OFF_SHA = dict(_N1_OFF_SHA, jc27_absn_bc=("976a68b0c0f53aa0", _JC27_ABSN_BC))
+
+
+@pytest.mark.parametrize("name", sorted(_N2_OFF_SHA))
+def test_n2_lever_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _N2_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "B_BG_MOVE" not in text and "FK33_BG_LEVERS" not in text
+
+
+def test_n2_lever_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path):
+    # attribution control: a levers-off render that bound B_BG_MOVE alone fails the pin
+    got, text = _stamped_at(tmp_path, "B_GRP_WIDE=true", extra=["--generic", "B_BG_MOVE=true"],
+                            **_JC27_ABSN_BC)
+    assert got != _N2_OFF_SHA["jc27_absn_bc"][0]
+    assert re.search(r"^\s+B_BG_MOVE\s+=> true,$", text, re.M)
+
+
+@pytest.mark.parametrize("base", ["absn", "absn_bc"])
+def test_n2_lever_on_binds_its_generic_and_stamps_only_then(tmp_path, base):
+    kv0 = _JC27_ABSN if base == "absn" else _JC27_ABSN_BC
+    (tmp_path / "on").mkdir()
+    got, on = _stamped_at(tmp_path / "on", "SWG_REAL=true", **dict(kv0, FK33_BG_LEVERS="1"))
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **kv0)
+    assert re.search(r"^\s+B_BG_MOVE\s+=> true,$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_BG_LEVERS\s*=\s*1$", on, re.M)
+    a, b = off.split("\n"), on.split("\n")
+    added = [l for l in b if l not in a]
+    removed = [l for l in a if l not in b]
+    code_added = [l for l in added if not l.startswith("--")]
+    assert [l for l in removed if not l.startswith("--")] == [], removed
+    assert len(code_added) == 1 and "B_BG_MOVE" in code_added[0], code_added
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(FK33_BG_LEVERS="1"), "FK33_BG_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+    (dict(_JC27_ABS, FK33_BG_LEVERS="1"), "FK33_BG_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+    (dict(_JC27_ABSN, FK33_BG_LEVERS="0"), "FK33_BG_LEVERS must be unset or 1"),
+], ids=["alone", "without_norm", "value_0"])
+def test_n2_lever_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_n2_lever_attribution_control_renders():
+    # the control: on top of the N1 card it renders (STALE against the committed file)
+    r = _gen("--check", **dict(_JC27_ABSN_BC, FK33_BG_LEVERS="1"))
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

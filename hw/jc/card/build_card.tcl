@@ -592,11 +592,33 @@ foreach chk [jccard_n1_lever_checks $_n1(BW) $_n1(CW) $_n1(AH) $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+# plan 2026-12-02-jc-n2-b-movers Task 13: JC_BG_LEVERS, read from the same GENSTAMP, stamped only
+# when set (an absent line is the lever off), needing the norm lever.  jccard_n2_lever_checks:
+# fk33_llama_top's own B_BG_MOVE, every gdn_bsplit's BG_MOVE and every gdn_job_seq's BG, 1 under
+# the lever with a missing line refused, absent or 0 otherwise.
+set _n2bg 0
+if {[regexp -line "^#\\s+env\\s+JC_BG_LEVERS\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
+  if {$_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_BG_LEVERS='$_t', not 0/1" }
+  set _n2bg [expr {$_t eq "1"}]
+}
+puts "JCCARD_BG_LEVERS_STAMP $_n2bg"
+if {$_n2bg && !$_nlv} { jcc_fail "JC_BG_LEVERS=1 on a BD without JC_NORM_LEVERS=1: the N2 lever is built on top of the norm lever" }
+set n2_ok {}
+foreach chk [jccard_n2_lever_checks $_n2bg $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend n2_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
+puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
 
 # ---- clocks and CDC -----------------------------------------------------------------
 source $repo/hw/jc/loader/jc_loader_timing.tcl

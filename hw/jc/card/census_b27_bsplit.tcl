@@ -17,6 +17,8 @@
 # The arms on1w and on3w are on1 and on3 with gdn_bsplit's GRP_WIDE on (N1, plan
 # 2026-12-02-jc-n1-levers: B_GRP_WIDE on the card); every arm also prints one ^BSMEM line
 # per adapter memory, so a memory that leaves block RAM shows as RAMB 0 and LUTRAM/FF > 0.
+# The arms on1wg and on3wg are on1w and on3w with gdn_bsplit's BG_MOVE on (N2, plan
+# 2026-12-02-jc-n2-b-movers: B_BG_MOVE on the card).
 #
 # Sentinels (anchored, every line prefixed):
 #   ^BSCENSUS_NONCE <v>                                 first line
@@ -40,7 +42,7 @@ if {$ni < 0} { bs_fail "no -nonce" }
 puts "BSCENSUS_NONCE [lindex $argv [expr {$ni + 1}]]"
 set ai [lsearch -exact $argv -arms]
 set ARMS [expr {$ai < 0 ? {on1 on3} : [lindex $argv [expr {$ai + 1}]]}]
-foreach a $ARMS { if {$a ni {on1 on3 on1w on3w}} { bs_fail "unknown arm '$a'" } }
+foreach a $ARMS { if {$a ni {on1 on3 on1w on3w on1wg on3wg}} { bs_fail "unknown arm '$a'" } }
 puts "BSCENSUS_ARMS $ARMS"
 set part xcvu35p-fsvh2104-2L-e
 file mkdir $out
@@ -79,8 +81,9 @@ proc bs_parse_mem {u} {
 
 set x7 {}
 foreach arm $ARMS {
-  set nb [dict get {on1 1 on3 3 on1w 1 on3w 3} $arm]
-  set gw [dict get {on1 false on3 false on1w true on3w true} $arm]
+  set nb [dict get {on1 1 on3 3 on1w 1 on3w 3 on1wg 1 on3wg 3} $arm]
+  set gw [dict get {on1 false on3 false on1w true on3w true on1wg true on3wg true} $arm]
+  set bg [dict get {on1 false on3 false on1w false on3w false on1wg true on3wg true} $arm]
   close_project -quiet
   create_project -in_memory -part $part
   foreach f $SRCS {
@@ -88,7 +91,7 @@ foreach arm $ARMS {
     read_vhdl -vhdl2008 $repo/$f
   }
   synth_design -top gdn_bsplit_census -part $part -mode out_of_context -generic NB_ENG=$nb \
-    -generic GRP_WIDE=$gw
+    -generic GRP_WIDE=$gw -generic BG_MOVE=$bg
   write_checkpoint -force $out/${arm}_gdn_bsplit.dcp
   report_utilization -hierarchical -file $out/${arm}_gdn_bsplit_hier.rpt
   set top [bs_parse [report_utilization -return_string]]
