@@ -443,6 +443,11 @@ entity tb_fk33_cardtop_ident is
     -- split the state-store slave `bst_slave` runs on `b_aclk`, so its latencies count aclk
     -- cycles (R30).
     B_CLK_SPLIT : boolean := false;
+    -- N1 (plan 2026-12-02-jc-n1-levers): llama_top's B_GRP_WIDE (needs B_CLK_SPLIT and
+    -- B_SRC_REAL) and C_GRP_WIDE (needs C_REAL).  Cycles move, values do not: a row that sets
+    -- either carries its parent's landmarks.
+    B_GRP_WIDE  : boolean := false;
+    C_GRP_WIDE  : boolean := false;
     ACLK_HALF   : time    := 0.5 ns;
     BCLK_HALF   : time    := 0.5 ns;
     BCLK_OFF    : time    := 0 ns;
@@ -1621,6 +1626,7 @@ begin
       C_REAL => C_REAL, B_STATE_AXI => B_STATE_AXI,
       A_DESC => A_DESC, A_N_JOBS => A_N_JOBS, B_NB_ENG => B_NB_ENG,
       B_CLK_SPLIT => B_CLK_SPLIT, B_RECUR_LANES => B_RECUR_LANES, B_NWIDE => B_NWIDE,
+      B_GRP_WIDE => B_GRP_WIDE, C_GRP_WIDE => C_GRP_WIDE,
       B_CONST_HBM => B_CONST_HBM, C_QKN_IMAGE => C_QKN_IMAGE,
       C_KV_BLOCK => KV_BLOCK, C_N_ROT => N_ROT, C_MAXPOS => MAXPOS,
       C_KV_AXI => KV_AXI, C_CTXLEN => NTOK,

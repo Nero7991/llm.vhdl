@@ -259,6 +259,11 @@
 #                               sim/llama_top_qkn_b4.hex) in place of the
 #                               ramp; TRACK F, 2026-09-18.  Same cost as
 #                               _bconst.
+#   tb_llama_top_bwide, _cwide  tb_llama_top_bsplit with unit B's / unit C's adapter on the
+#                               group ports (B_GRP_WIDE / C_GRP_WIDE, plan 2026-12-02-jc-n1-
+#                               levers); bsplit's landmarks.  _n1_jc0 / _n1_jc: the JC
+#                               composition (SwiGLU, norm, A drain wide) without and with both;
+#                               SLOW_TBS.
 #   tb_llama_top_bsplit*        tb_llama_top_bconst_normhbm's generics with B on
 #                               three clocks (B_CLK_SPLIT, rtl/gdn_bsplit.vhd) at
 #                               three clock ratios, and _rst across a one-cycle
@@ -1501,7 +1506,9 @@ SLOW_TBS="sim:tb_gdn_block sim:tb_gdn_block_vec sim:tb_gdn_emit_chain
           sim:tb_gdn_block_vec_h3 sim:tb_gdn_block_vec_h3c
           sim:tb_llama_top_bsplit sim:tb_llama_top_bsplit_r200
           sim:tb_llama_top_bsplit_c100 sim:tb_llama_top_bsplit_rst
-          sim:tb_llama_top_bsplit_seq"
+          sim:tb_llama_top_bsplit_seq
+          sim:tb_llama_top_bwide sim:tb_llama_top_cwide sim:tb_llama_top_n1_jc
+          sim:tb_llama_top_n1_jc0 sim:tb_fk33_cardtop_n1 sim:tb_matvec_fk33_desc_tiled_shf"
 # NORMALISED to single-space separated, and this is load bearing.  SLOW_TBS is
 # written across several lines for readability, so the separator between the
 # last entry on one line and the first on the next is a NEWLINE.  A membership
@@ -2393,6 +2400,13 @@ tb_timeout() {   # <suite:name> -> seconds for its `ghdl -r`; never below --time
     sim:tb_mv4i_tiled_hbmrst)        [ "$t" -lt 1800 ] && t=1800 ;;
     sim:tb_matvec_fk33_desc_tiled)   [ "$t" -lt 7200 ] && t=7200 ;;
     sim:tb_matvec_fk33_desc_tiled_xg) [ "$t" -lt 7200 ] && t=7200 ;;
+    # the descriptor shape search on the tiled bench (plan 2026-12-02-jc-n1-levers Task 10):
+    # the same bench, the same simulated time as _tiled
+    sim:tb_matvec_fk33_desc_tiled_shf) [ "$t" -lt 7200 ] && t=7200 ;;
+    # the N1 rows (plan 2026-12-02-jc-n1-levers Task 3): tb_llama_top_bsplit's shape, B on
+    # three clocks, 3 tokens; MEASURED 272-285 s each quiet (a scratch runner, analysis
+    # included), so bsplit_rst's margin for a loaded gate
+    sim:tb_llama_top_bwide|sim:tb_llama_top_cwide|sim:tb_llama_top_n1_jc|sim:tb_llama_top_n1_jc0|sim:tb_fk33_cardtop_n1) [ "$t" -lt 1800 ] && t=1800 ;;
     # B on three clocks across a one-cycle reset, two runs (plan 2026-11-23-b-lanes-nwide
     # Task 15): MEASURED 590 s through this runner beside four other GHDL runs.
     sim:tb_llama_top_bsplit_rst|sim:tb_llama_top_bsplit_seq) [ "$t" -lt 1800 ] && t=1800 ;;
@@ -2532,6 +2546,7 @@ tb_args() {   # extra `ghdl -r` arguments for $1
     # The a450 tiled A behind the same descriptor plane (plan 2026-11-12 Task 8).
     sim:tb_matvec_fk33_desc_tiled) echo "--stop-time=200ms --stop-delta=1000000" ;;
     sim:tb_matvec_fk33_desc_tiled_xg) echo "--stop-time=200ms --stop-delta=1000000" ;;
+    sim:tb_matvec_fk33_desc_tiled_shf) echo "--stop-time=200ms --stop-delta=1000000" ;;
     # sim/run_matvec.sh stages 4 and 4b, first row of each sweep.
     sim:tb_act_mem)          echo "-gELEMS=544 -gBLK=32 -gLANES=4 --stop-time=500ms" ;;
     sim:tb_axi_rd_port)      echo "-gMAXOUT=2 -gDEPTH=64 -gSTALL=3 --stop-time=200ms" ;;
@@ -2801,7 +2816,8 @@ tb_prereq() {   # <suite:name> -> a path that must be readable, or the row skips
   case "$1" in
     sim:tb_matvec_fk33|sim:tb_matvec_fk33_desc|\
     sim:tb_matvec_fk33_desc_dual|sim:tb_matvec_fk33_desc_xexp|\
-    sim:tb_matvec_fk33_desc_tiled|sim:tb_matvec_fk33_desc_tiled_xg)
+    sim:tb_matvec_fk33_desc_tiled|sim:tb_matvec_fk33_desc_tiled_xg|\
+    sim:tb_matvec_fk33_desc_tiled_shf)
       echo "${MV4I_FK33_FILE:-/mnt/storage/llama-models/qwen35-9b-mv4i/blk.11.attn_k.weight.mv4i}" ;;
     *) : ;;
   esac
@@ -2824,7 +2840,8 @@ tb_pass_marker() {
     # Printed only after all 22 cases have been judged and the failure count
     # asserted to zero, so a truncated run is a NOVERDICT rather than a pass.
     sim:tb_matvec_fk33_desc|sim:tb_matvec_fk33_desc_dual|sim:tb_matvec_fk33_desc_xexp|\
-    sim:tb_matvec_fk33_desc_tiled|sim:tb_matvec_fk33_desc_tiled_xg)
+    sim:tb_matvec_fk33_desc_tiled|sim:tb_matvec_fk33_desc_tiled_xg|\
+    sim:tb_matvec_fk33_desc_tiled_shf)
                          echo 'every checked mutation is refused' ;;
     sim:tb_hbm_tg)       echo 'recovers a known bandwidth at every port count' ;;
     # The tb/ suite states its verdict as "PASS:<unit>" almost everywhere and

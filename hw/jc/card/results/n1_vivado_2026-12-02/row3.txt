@@ -1,0 +1,70 @@
+# N1 Vivado row 3, 2026-12-02: hw/jc/card/ooc_ah_shape.tcl (fk33_engine = the card's eng cell, OOC, synth + opt/place/phys_opt/route_design).
+# Tree: row2 tree_off (n1 7d9cc3c0 + the constant guard, levers_off.patch applied); fk33_engine.vhd unchanged by either.
+# Clocks: core_clk 8.0 ns (clk_core 125 MHz on the card; shape_search runs on s_axi_aclk = core_clk), hbm_aclk 2.5 ns (aclk_a 400 MHz), asynchronous.
+# grep -cE 'opt_design|place_design|route_design' ooc_ah_shape.tcl = 4
+## arm off
+AHSHAPE_NONCE n1row3_off_1796259509
+AHSHAPE_ARM off SHAPE_FAST false core_ns 8.0 aclk_ns 2.5
+AHSHAPE_SYNTH_DONE
+AHSHAPE_ROUTE status fully_routed unrouted_nets 0
+AHSHAPE_WNS core_clk 1.309 WHS 0.019 FAILING 0
+AHSHAPE_WNS hbm_aclk 0.014 WHS 0.004 FAILING 0
+AHSHAPE_SS cells 0
+AHSHAPE_UTIL LUT 105633 FF 113015 RAMB36 193 RAMB18 2 DSP 1593
+AHSHAPE_DONE
+      2 	Parameter SHAPE_FAST bound to: 0 - type: bool 
+synth_design: Time (s): cpu = 00:03:09 ; elapsed = 00:03:34 . Memory (MB): peak = 6240.109 ; gain = 4907.984 ; free physical = 7860 ; free virtual = 60659
+route_design: Time (s): cpu = 00:13:54 ; elapsed = 00:04:14 . Memory (MB): peak = 9615.855 ; gain = 64.031 ; free physical = 3472 ; free virtual = 56981
+## arm shf
+AHSHAPE_NONCE n1row3_shf_1796260662
+AHSHAPE_ARM shf SHAPE_FAST true core_ns 8.0 aclk_ns 2.5
+AHSHAPE_SYNTH_DONE
+AHSHAPE_ROUTE status fully_routed unrouted_nets 0
+AHSHAPE_WNS core_clk 1.785 WHS 0.018 FAILING 0
+AHSHAPE_WNS hbm_aclk 0.082 WHS 0.004 FAILING 0
+AHSHAPE_SS cells 349 WNS 3.163 DATAPATH 4.563 LEVELS 10 START eng/gshf.u_ssc/p.b_reg[3]/C END eng/sh_prod_reg/DSP_A_B_DATA_INST/B[13]
+AHSHAPE_UTIL LUT 105771 FF 113317 RAMB36 193 RAMB18 2 DSP 1593
+AHSHAPE_DONE
+      2 	Parameter SHAPE_FAST bound to: 1 - type: bool 
+synth_design: Time (s): cpu = 00:03:10 ; elapsed = 00:03:37 . Memory (MB): peak = 6244.074 ; gain = 4911.945 ; free physical = 7748 ; free virtual = 60649
+route_design: Time (s): cpu = 00:12:58 ; elapsed = 00:04:05 . Memory (MB): peak = 9628.824 ; gain = 64.031 ; free physical = 3330 ; free virtual = 56930
+## worst routed setup paths per arm (report_timing_summary, first 3)
+-- off
+Slack (MET) :             1.309ns  (required time - arrival time)
+  Source:                 eng/g_tiled.dut/g_split.u/back/ns_r_reg[3]_rep__7/C
+  Destination:            eng/g_tiled.dut/g_split.u/back/em_shv_reg[42][2]/D
+  Path Group:             core_clk
+  Data Path Delay:        6.673ns  (logic 0.968ns (14.506%)  route 5.705ns (85.494%))
+  Logic Levels:           8  (CARRY8=2 LUT2=1 LUT3=1 LUT5=2 LUT6=2)
+Slack (MET) :             1.325ns  (required time - arrival time)
+  Source:                 eng/g_tiled.dut/g_split.u/back/y_mask2/DSP_A_B_DATA_INST/CLK
+  Destination:            eng/g_tiled.dut/g_split.u/back/y_mask_reg[11]/D
+  Path Group:             core_clk
+  Data Path Delay:        6.625ns  (logic 2.118ns (31.969%)  route 4.507ns (68.031%))
+  Logic Levels:           11  (CARRY8=5 DSP_ALU=1 DSP_M_DATA=1 DSP_MULTIPLIER=1 DSP_OUTPUT=1 DSP_PREADD_DATA=1 LUT5=1)
+Slack (MET) :             1.354ns  (required time - arrival time)
+  Source:                 eng/g_tiled.dut/g_split.u/back/ns_r_reg[3]_rep__7/C
+  Destination:            eng/g_tiled.dut/g_split.u/back/em_shv_reg[42][1]/D
+  Path Group:             core_clk
+  Data Path Delay:        6.627ns  (logic 1.063ns (16.041%)  route 5.564ns (83.959%))
+  Logic Levels:           8  (CARRY8=2 LUT2=1 LUT3=1 LUT5=2 LUT6=2)
+-- shf
+Slack (MET) :             1.785ns  (required time - arrival time)
+  Source:                 eng/dfetch/g_sc.fifo/ob_rp_reg[0]/C
+  Destination:            eng/dw_reg[2][18]/D
+  Path Group:             core_clk
+  Data Path Delay:        6.195ns  (logic 0.236ns (3.809%)  route 5.959ns (96.191%))
+  Logic Levels:           1  (RAMD32=1)
+Slack (MET) :             2.095ns  (required time - arrival time)
+  Source:                 eng/dw_reg[1][22]/C
+  Destination:            eng/g_tiled.dut/g_split.u/back/y_mask_reg[29]/D
+  Path Group:             core_clk
+  Data Path Delay:        5.885ns  (logic 1.085ns (18.438%)  route 4.800ns (81.562%))
+  Logic Levels:           5  (DSP_A_B_DATA=1 DSP_ALU=1 DSP_OUTPUT=1 LUT1=1 LUT5=1)
+Slack (MET) :             2.170ns  (required time - arrival time)
+  Source:                 eng/dfetch/g_sc.fifo/ob_rp_reg[0]/C
+  Destination:            eng/dw_reg[34][18]/D
+  Path Group:             core_clk
+  Data Path Delay:        5.810ns  (logic 0.236ns (4.062%)  route 5.574ns (95.938%))
+  Logic Levels:           1  (RAMD32=1)
+sampled_peak_current=11811115008 sampled_peak_swap=5949784064 last_memory.peak=11812069376 sys_min_MemAvailable=7716392960 sys_min_SwapFree=43729473536

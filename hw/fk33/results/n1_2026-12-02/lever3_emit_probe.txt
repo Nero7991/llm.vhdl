@@ -1,0 +1,17 @@
+N1PROBE mode 1 rows 48 beats_in 1 first_beat_in 131 last_beat_in 131 y_out 1 first_y_out 132 last_y_out 132 done 133
+N1PROBE mode 0 rows 50 beats_in 2 first_beat_in 118 last_beat_in 142 y_out 2 first_y_out 155 last_y_out 156 done 157
+N1PROBE mode 0 rows 50 beats_in 2 first_beat_in 134 last_beat_in 165 y_out 2 first_y_out 178 last_y_out 179 done 180
+N1PROBE mode 2 rows 144 beats_in 3 first_beat_in 91 last_beat_in 139 y_out 3 first_y_out 92 last_y_out 140 done 141
+N1PROBE mode 2 rows 144 beats_in 3 first_beat_in 132 last_beat_in 194 y_out 3 first_y_out 133 last_y_out 195 done 196
+N1PROBE mode 1 rows 97 beats_in 3 first_beat_in 105 last_beat_in 153 y_out 3 first_y_out 106 last_y_out 154 done 155
+N1PROBE mode 1 rows 97 beats_in 3 first_beat_in 138 last_beat_in 200 y_out 3 first_y_out 139 last_y_out 201 done 202
+N1PROBE mode 1 rows 10 beats_in 1 first_beat_in 128 last_beat_in 128 y_out 1 first_y_out 129 last_y_out 129 done 130
+N1PROBE mode 1 rows 10 beats_in 1 first_beat_in 151 last_beat_in 151 y_out 1 first_y_out 152 last_y_out 152 done 153
+N1PROBE mode 2 rows 10 beats_in 1 first_beat_in 78 last_beat_in 78 y_out 1 first_y_out 79 last_y_out 79 done 80
+N1PROBE mode 2 rows 10 beats_in 1 first_beat_in 152 last_beat_in 152 y_out 1 first_y_out 153 last_y_out 153 done 154
+N1PROBE mode 0 rows 200 beats_in 5 first_beat_in 50 last_beat_in 146 y_out 5 first_y_out 159 last_y_out 163 done 164
+N1PROBE mode 0 rows 200 beats_in 5 first_beat_in 132 last_beat_in 256 y_out 5 first_y_out 269 last_y_out 273 done 274
+N1PROBE mode 1 rows 1 beats_in 1 first_beat_in 127 last_beat_in 127 y_out 1 first_y_out 128 last_y_out 128 done 129
+N1PROBE mode 1 rows 1 beats_in 1 first_beat_in 131 last_beat_in 131 y_out 1 first_y_out 132 last_y_out 132 done 133
+N1PROBE mode 0 rows 60 beats_in 2 first_beat_in 101 last_beat_in 125 y_out 2 first_y_out 138 last_y_out 139 done 140
+N1PROBE mode 0 rows 60 beats_in 2 first_beat_in 142 last_beat_in 173 y_out 2 first_y_out 186 last_y_out 187 done 188

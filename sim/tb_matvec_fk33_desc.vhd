@@ -181,7 +181,11 @@ entity tb_matvec_fk33_desc is
     -- lane enables and x"DEAD" in the disabled lanes, idle gaps between groups)
     -- instead of the element port.  Needs TILED.  The values every case checks are the
     -- same, so a group load that lands one element wrong fails the element-exact oracle.
-    XG      : boolean := false
+    XG      : boolean := false;
+    -- plan 2026-12-02-jc-n1-levers Task 10: matvec_int4_desc_axi's SHAPE_FAST on BOTH DUTs
+    -- (the card geometry and the GRP = 2 arm the shape sweep drives).  Every case's verdict,
+    -- refusal code and value is the same; only S_SHAPE's dwell moves.
+    SHF     : boolean := false
   );
   port(
     -- Unconnected when this entity is the simulation top, which is how
@@ -690,6 +694,7 @@ begin
                 USE_XEXP_PORT => XEXP_PORT,
                 DUAL_CLK => DUAL, CB_STYLE => CB_STYLE, FAST_POP => FASTP,
                 A_TILED => TILED, A_CLK_SPLIT => SPLIT, A_X_WIDE => XG,
+                SHAPE_FAST => SHF,
                 C_S_AXI_ADDR_WIDTH => 8)
     port map(
       s_axi_aclk => clk, s_axi_aresetn => aresetn, m_aclk => mclk,
@@ -1004,6 +1009,7 @@ begin
                 FIFO_DEPTH => 64, MAXB => MAXB, MAXOUT => 2,
                 DESC_MAXB => 16, WDOG_LIMIT => 4096,
                 DUAL_CLK => false, CB_STYLE => CB_STYLE, FAST_POP => FASTP,
+                SHAPE_FAST => SHF,
                 C_S_AXI_ADDR_WIDTH => 8)
     port map(
       s_axi_aclk => clk, s_axi_aresetn => aresetn, m_aclk => clk,

@@ -458,3 +458,102 @@ def test_norm_teeth_the_unanchored_regex_refuses_the_real_off_trace(tmp_path):
     t.write_text(src.replace(_ANCHORED, _UNANCHORED))
     c = _norm(tmp_path, 0, open(_REAL_NORM_OFF).read(), tcl=str(t))
     assert not c["rmsnorm_bf_mem"][1] and "2 elaboration(s)" in c["rmsnorm_bf_mem"][2], c
+
+
+# ---- plan 2026-12-02-jc-n1-levers Task 17: the N1 levers' build-log check ------------------
+_REAL_N1_OFF = os.path.join(DATA, "vds_jccard_swgw1_n1_off.txt")
+_N1_NAMES = ("fk33_llama_top.B_GRP_WIDE", "gdn_bsplit.GRP_WIDE", "fk33_llama_top.C_GRP_WIDE",
+             "matvec_int4_desc_axi.SHAPE_FAST")
+
+
+def _n1(tmp_path, bw, cw, ah, text):
+    f = tmp_path / "n1.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", TCL, "n1_checks", str(bw), str(cw), str(ah), str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_N1_NAMES), out
+    return out
+
+
+def _real_n1(text, bw="1", cw="1", ah="1"):
+    """The real swgw1 trace with the N1 bind lines as a tree with the generics prints them:
+    under fk33_llama_top (after B_CLK_SPLIT's neighbours, B_SRC_REAL), gdn_bsplit (after
+    B_NB_ENG, its last generic before GRP_WIDE) and matvec_int4_desc_axi (after A_X_WIDE)."""
+    def put(t, mod, after, line):
+        # the first `after` line under module `mod`'s own synthesizing line
+        i = t.index("] synthesizing module '%s'" % mod)
+        j = t.index(after, i)
+        return t[:j + len(after)] + line + t[j + len(after):]
+    top = "\tParameter B_SRC_REAL bound to: 1 - type: bool \n"
+    i = text.index("synthesizing module 'fk33_llama_top'")
+    head, tail = text[:i], text[i:]
+    j = tail.index(top)
+    tail = tail[:j + len(top)] + ("\tParameter B_GRP_WIDE bound to: %s - type: bool \n"
+                                  "\tParameter C_GRP_WIDE bound to: %s - type: bool \n"
+                                  % (bw, cw)) + tail[j + len(top):]
+    text = head + tail
+    text = put(text, "gdn_bsplit", "\tParameter B_NB_ENG bound to: 1 - type: integer \n",
+               "\tParameter GRP_WIDE bound to: %s - type: bool \n" % bw)
+    text = put(text, "matvec_int4_desc_axi", "\tParameter A_X_WIDE bound to: 1 - type: bool \n",
+               "\tParameter SHAPE_FAST bound to: %s - type: bool \n" % ah)
+    return text
+
+
+def test_n1_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_N1_OFF).read()
+    assert "done synthesizing module 'matvec_int4_desc_axi'" in text
+    c = _n1(tmp_path, 0, 0, 0, text)
+    assert all(v[1] for v in c.values()), c
+    for k in range(3):                 # each lever alone refuses the real off trace
+        lv = [0, 0, 0]; lv[k] = 1
+        c = _n1(tmp_path, *lv, text)
+        assert not all(v[1] for v in c.values()), (lv, c)
+
+
+def test_n1_shaped_on_trace_passes_on_and_is_refused_off(tmp_path):
+    on = _real_n1(open(_REAL_N1_OFF).read())
+    c = _n1(tmp_path, 1, 1, 1, on)
+    assert all(v[1] for v in c.values()), c
+    c = _n1(tmp_path, 0, 0, 0, on)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_n1_shaped_tree_with_generics_at_zero_passes_off(tmp_path):
+    # a tree that HAS the generics, built with the levers off, prints them as 0
+    off = _real_n1(open(_REAL_N1_OFF).read(), "0", "0", "0")
+    c = _n1(tmp_path, 0, 0, 0, off)
+    assert all(v[1] for v in c.values()), c
+
+
+def test_n1_each_lever_is_its_own_check(tmp_path):
+    # bw on alone: only the two B checks flip; the top's B line must agree with gdn_bsplit's
+    t = _real_n1(open(_REAL_N1_OFF).read(), "1", "0", "0")
+    c = _n1(tmp_path, 1, 0, 0, t)
+    assert all(v[1] for v in c.values()), c
+    mixed = _real_n1(open(_REAL_N1_OFF).read(), "1", "0", "0").replace(
+        "\tParameter GRP_WIDE bound to: 1 - type: bool \n",
+        "\tParameter GRP_WIDE bound to: 0 - type: bool \n")
+    c = _n1(tmp_path, 1, 0, 0, mixed)
+    assert c["fk33_llama_top.B_GRP_WIDE"][1] and not c["gdn_bsplit.GRP_WIDE"][1], c
+
+
+def test_n1_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path):
+    # attribution control: with the `] synthesizing module` anchor dropped, the done line
+    # opens a second (empty) matvec elaboration and the lever-on check must refuse
+    src = open(TCL).read()
+    anchor = "{\\] synthesizing module '([^']+)'}"
+    assert src.count(anchor) == 1
+    mut = tmp_path / "mut.tcl"
+    mut.write_text(src.replace(anchor, "{synthesizing module '([^']+)'}"))
+    on = _real_n1(open(_REAL_N1_OFF).read())
+    f = tmp_path / "on.txt"
+    f.write_text(on)
+    r = subprocess.run(["tclsh", str(mut), "n1_checks", "1", "1", "1", str(f)],
+                       capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if "SHAPE_FAST" in l]
+    assert lines and lines[0].split(" ")[3] == "0", r.stdout

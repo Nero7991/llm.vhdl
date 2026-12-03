@@ -1203,3 +1203,87 @@ def test_norm_build_card_checks_the_trace_before_levers_ok():
     i = t.index("jccard_norm_lever_checks $_nlv $logtxt")
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
     assert i < j < t.index('puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv')
+
+
+# ---- plan 2026-12-02-jc-n1-levers Task 16: JC_BW_LEVERS / JC_CW_LEVERS / JC_AH_LEVERS -------
+_N1_NORM = dict(_NORM_SWG, JC_NORM_LEVERS="1")
+_N1_KNOBS = ("JC_BW_LEVERS", "JC_CW_LEVERS", "JC_AH_LEVERS")
+
+
+def _dry_n1(root, env):
+    e = dict(env)
+    for k in ("JC_SWG_LEVERS", "JC_NORM_LEVERS") + _N1_KNOBS:
+        e.setdefault(k, "")
+    return _dry_env(root, e)
+
+
+def test_n1_levers_reach_the_generators_with_their_plan_lines(tmp_path):
+    r = _dry_n1(str(tmp_path / "a"), dict(_N1_NORM, JC_BW_LEVERS="1", JC_CW_LEVERS="1",
+                                          JC_AH_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    for k in ("BW", "CW", "AH"):
+        assert re.search(r"^JCCARD_%s_LEVERS JC_%s_LEVERS=1$" % (k, k), r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_BW_PLAN generics=B_GRP_WIDE:1 check=every_occurrence\(refuse\) "
+                     r"gdn_bsplit=GRP_WIDE:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_CW_PLAN generics=C_GRP_WIDE:1 check=every_occurrence\(refuse\)$",
+                     r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_AH_PLAN bd=SHAPE_FAST:true check=every_occurrence\(refuse\) "
+                     r"matvec_int4_desc_axi=SHAPE_FAST:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_NORM_LEVERS=1 FK33_BW_LEVERS=1 FK33_CW_LEVERS=1 "
+                     r"python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+
+
+def test_n1_levers_each_alone_and_the_control(tmp_path):
+    for i, k in enumerate(_N1_KNOBS):
+        r = _dry_n1(str(tmp_path / ("s%d" % i)), dict(_N1_NORM, **{k: "1"}))
+        assert r.returncode == 0, r.stdout + r.stderr
+        short = k.split("_")[1]
+        assert "JCCARD_%s_PLAN" % short in r.stdout
+        others = [o.split("_")[1] for o in _N1_KNOBS if o != k]
+        assert all("JCCARD_%s_PLAN" % o not in r.stdout for o in others), r.stdout
+        fk = {"BW": "FK33_BW_LEVERS=1", "CW": "FK33_CW_LEVERS=1", "AH": None}[short]
+        for o in ("FK33_BW_LEVERS=1", "FK33_CW_LEVERS=1"):
+            assert (o in r.stdout) == (o == fk), (k, o, r.stdout)
+    # the control: the norm lever alone passes no N1 lever and prints no N1 plan
+    r = _dry_n1(str(tmp_path / "c"), _N1_NORM)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for k in ("BW", "CW", "AH"):
+        assert re.search(r"^JCCARD_%s_LEVERS JC_%s_LEVERS=\(unset\)$" % (k, k), r.stdout, re.M)
+        assert "JCCARD_%s_PLAN" % k not in r.stdout
+    assert "FK33_BW_LEVERS=1" not in r.stdout and "FK33_CW_LEVERS=1" not in r.stdout
+
+
+def test_n1_levers_refusals(tmp_path):
+    n = 0
+    for k in _N1_KNOBS:
+        for env, msg in ((dict(_NORM_SWG, **{k: "1"}), "%s=1 needs JC_NORM_LEVERS=1" % k),
+                         ({k: "1"}, "%s=1 needs JC_NORM_LEVERS=1" % k),
+                         (dict(_N1_NORM, **{k: "2"}), "%s=2 is 0 or 1" % k)):
+            r = _dry_n1(str(tmp_path / ("r%d" % n)), env)
+            n += 1
+            assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout,
+                                                   re.M), r.stdout
+            assert "gen_fk33_card.py" not in r.stdout, r.stdout
+
+
+def test_n1_levers_unset_in_both_generator_commands_and_recorded(tmp_path):
+    r = _dry_n1(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    for v in ("FK33_BW_LEVERS", "FK33_CW_LEVERS"):
+        assert re.search(r"-u %s\b.*python3 hw/fk33/gen_fk33_card\.py" % v, r.stdout), r.stdout
+        assert re.search(r"-u %s\b.*python3 hw/jc/card/gen_jc_card\.py" % v, r.stdout), r.stdout
+    t = _run_card_text()
+    for k in ("bw", "cw", "ah"):
+        assert 'echo "jc_%s_levers=${JC_%s_LEVERS:-(unset)}"' % (k, k.upper()) in t
+    for k in _N1_KNOBS:
+        assert re.search(r"for v in [^\n]*\b%s\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                         r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set" % k, t), k
+
+
+def test_n1_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    assert 'regexp -line "^#\\\\s+env\\\\s+JC_${_k}_LEVERS' in t
+    assert "rtl/shape_search.vhd rtl/matvec_int4_desc_axi.vhd" in t
+    i = t.index("jccard_n1_lever_checks $_n1(BW) $_n1(CW) $_n1(AH) $logtxt")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW)')

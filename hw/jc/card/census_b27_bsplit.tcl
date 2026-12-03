@@ -13,7 +13,10 @@
 #   vivado -mode batch -nojournal -notrace -log <outdir>/bsplit.log \
 #     -source hw/jc/card/census_b27_bsplit.tcl -tclargs <repo> <outdir> -nonce <value> \
 #     [-arms "on1 on3"]
-# -arms picks the levered arms to synthesise (default both; each is one full-B synthesis).
+# -arms picks the levered arms to synthesise (default on1 on3; each is one full-B synthesis).
+# The arms on1w and on3w are on1 and on3 with gdn_bsplit's GRP_WIDE on (N1, plan
+# 2026-12-02-jc-n1-levers: B_GRP_WIDE on the card); every arm also prints one ^BSMEM line
+# per adapter memory, so a memory that leaves block RAM shows as RAMB 0 and LUTRAM/FF > 0.
 #
 # Sentinels (anchored, every line prefixed):
 #   ^BSCENSUS_NONCE <v>                                 first line
@@ -21,6 +24,8 @@
 #   ^BSCENSUS <arm> <cell> LUT <n> FF <n> RAMB36 <n> RAMB18 <n> URAM <n> DSP <n>
 #       cell = gdn_bsplit (the whole top), u_gdn, u_state, u_jobseq (in context),
 #       bsplit_own (gdn_bsplit minus the three, DERIVED in one context)
+#   ^BSMEM <arm> <cell> LUT <n> LUTRAM <n> FF <n> RAMB36 <n> RAMB18 <n> URAM <n>
+#       cell = u_mq_cv, u_mq_q (qkv), u_mb, u_ma, u_mz, u_my (in context)
 #   ^BSCENSUS_SITES X7 LUT <n> FF <n> RAMB36 <n> URAM <n> DSP <n>
 #   ^BSCENSUS_FIT <on1|on3> X7 <resource> need <n> have <n> pct <p>
 #   ^BSCENSUS_VERDICT <on1|on3> X7 fits|no <resource list over 70 %>
@@ -35,7 +40,7 @@ if {$ni < 0} { bs_fail "no -nonce" }
 puts "BSCENSUS_NONCE [lindex $argv [expr {$ni + 1}]]"
 set ai [lsearch -exact $argv -arms]
 set ARMS [expr {$ai < 0 ? {on1 on3} : [lindex $argv [expr {$ai + 1}]]}]
-foreach a $ARMS { if {$a ni {on1 on3}} { bs_fail "unknown arm '$a'" } }
+foreach a $ARMS { if {$a ni {on1 on3 on1w on3w}} { bs_fail "unknown arm '$a'" } }
 puts "BSCENSUS_ARMS $ARMS"
 set part xcvu35p-fsvh2104-2L-e
 file mkdir $out
@@ -61,17 +66,29 @@ proc bs_parse {u} {
   }
   return $r
 }
+# the per-memory row: LUT as Memory added, so a memory that left block RAM is visible
+proc bs_parse_mem {u} {
+  set r {}
+  foreach {k pat} {LUT {CLB LUTs\*?} LUTRAM {LUT as Memory} FF {CLB Registers}
+                   RAMB36 {RAMB36/FIFO\*?} RAMB18 {RAMB18} URAM {URAM}} {
+    if {![regexp "\\|\\s*${pat}\\s*\\|\\s*(\[0-9.\]+)" $u -> v]} { bs_fail "no '$k' row in report_utilization" }
+    lappend r $k [expr {int($v)}]
+  }
+  return $r
+}
 
 set x7 {}
 foreach arm $ARMS {
-  set nb [dict get {on1 1 on3 3} $arm]
+  set nb [dict get {on1 1 on3 3 on1w 1 on3w 3} $arm]
+  set gw [dict get {on1 false on3 false on1w true on3w true} $arm]
   close_project -quiet
   create_project -in_memory -part $part
   foreach f $SRCS {
     if {![file exists $repo/$f]} { bs_fail "missing $repo/$f" }
     read_vhdl -vhdl2008 $repo/$f
   }
-  synth_design -top gdn_bsplit_census -part $part -mode out_of_context -generic NB_ENG=$nb
+  synth_design -top gdn_bsplit_census -part $part -mode out_of_context -generic NB_ENG=$nb \
+    -generic GRP_WIDE=$gw
   write_checkpoint -force $out/${arm}_gdn_bsplit.dcp
   report_utilization -hierarchical -file $out/${arm}_gdn_bsplit_hier.rpt
   set top [bs_parse [report_utilization -return_string]]
@@ -85,6 +102,11 @@ foreach arm $ARMS {
     dict for {k v} $s { dict incr own $k [expr {-$v}] }
   }
   puts "BSCENSUS $arm bsplit_own [join $own { }]"
+  foreach m {u_mq_cv u_mq_q u_mb u_ma u_mz u_my} {
+    set c [get_cells -quiet u/$m]
+    if {[llength $c] != 1} { puts "BSMEM $arm $m MISSING"; continue }
+    puts "BSMEM $arm $m [join [bs_parse_mem [report_utilization -cells $c -return_string]] { }]"
+  }
   set tot_$arm $top
   if {$x7 eq {}} {
     foreach y {0 1 2 3} {

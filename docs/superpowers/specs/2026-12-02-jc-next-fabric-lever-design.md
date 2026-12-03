@@ -349,3 +349,42 @@ Rulings:
 - Prefill: die A can run prompt token t+1 while die B runs t (inputs known); a host/loop change
   that would roughly double prompt rate, not decode tok/s. Not costed here.
 - The JC value of B_CONV_LANES (the q-memory word width for lever 2) was not confirmed.
+
+## 8. Measured during implementation (branch n1, 2026-12-02)
+
+Plan `docs/superpowers/plans/2026-12-02-jc-n1-levers.md`, ledger `n1-ledger.md` (worktree root).
+
+**Lever 3's premise (MEASURED, tb_mv4i_tiled probe, `hw/fk33/results/n1_2026-12-02/`)**: in BFP mode
+(every region-destined job) 6 of 6 jobs emit their first y beat after the last tile beat (one amax
+over all rows in `mv_back`). The drain under A's own window does not exist; it is dropped from N1
+(section 6 R3 resolved). Residuals, not built: drain under the emit phase (~42k per die, DERIVED
+upper bound) and drain under job n+1 (needs a dependency gate; Fable R3's "about half of 252k").
+
+**Lever 2 as built**: B's qkv writes are 4 elements a cycle (QGW = min(B_CONV_LANES, LANES); the q
+memories keep their 4-element word), one region group read every 2 cycles, z a whole group. GHDL
+(MEASURED, bench KH2 VH4 DM32): prefetch 74 and drain 18 cycles per job, equal to the model
+(QG x SUB + VH + 6; ceil(rows / LANES) + 2), against 401 / 130 narrow. At 27B (DERIVED from the
+same formulas): prefetch 1,280 x 2 + 48 + 6 = 2,614 against 16,489, drain 770 against 6,146:
+**-19,251 per job** (the spec's -20,560 assumed 8-wide qkv; the difference is 1,280 cycles of qkv
+plus constant terms). Die A 25 x 19,251 = 481,275; die B 23 x 19,251 = 442,773.
+
+**Lever 4 as built**: C's qg/kin/vin keep their arrays and read; the write is 8 elements a cycle;
+the y buffer is an act_mem_dp of BLK 8. GHDL (MEASURED): prefetch 26 and drain 11 per job equal
+to the model (C_GQ + C_GK + 6; ceil(rows / LANES) + 3), against 199 narrow. At 27B (DERIVED):
+1,536 + 128 + 6 = 1,670 against 14,343, drain 771 against 6,146: **-18,048 per job**, 144,384 per
+die (spec: -18,050).
+
+**Shape-check hoist as built**: the check stays on the job path (Fable Q4); SHAPE_FAST replaces the
+multiply-up loop by a bit-serial search (`rtl/shape_search.vhd`, exhaustive bench over n =
+0..17,408 at D 48 and 32). Dwell max(NB_R, NB_C) + 2 cycles per job (12 at 27B) against
+max(tiles, nblk) + 1. DERIVED from the 27B tensor shapes: die A 77,160 -> 3,672 (-73,488), die B
+-74,129.
+
+**Prediction for card N1** (DERIVED, clk_core 125 MHz as in section 5): die A 7,244,487 - 481,275 -
+144,384 - 73,488 = **6,545,340**; die B 7,077,838 - 442,773 - 144,384 - 74,129 = **6,416,552**;
+pair **9.64 tok/s** (spec 9.95: lever 3's -252k / -236k upper bounds removed, qkv 4-wide -32k per
+die, hoist added). Breakdown classes to read on silicon: B_JOB ~86.6k, C_JOB ~87.3k, A.ctl die A
+~435k.
+
+Knobs: `JC_BW_LEVERS`, `JC_CW_LEVERS`, `JC_AH_LEVERS` (each needs `JC_NORM_LEVERS=1`); build check
+`JCCARD_N1_LEVERS_OK`.

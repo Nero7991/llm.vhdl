@@ -1,0 +1,37 @@
+# N1 Vivado row 4, 2026-12-02: sim/elab_check_run.sh (synth_design -rtl), EC_ROWS as below, cap 11G, plus a 20 GB swap guard (never fired).
+# Root: rtl/ of the n1 worktree WITH this commit's C fix (byte-identical to the committed rtl), sim/elab_x27 with GRP_WIDE, gen/*_9b.hex. MODEL = the repo's (9B), as d_normw8.
+ELABCLASS_ENV host=Oren-Dell-Ubuntu root=/mnt/storage/fk33_builds/scratch/n1_vivado/row4/root out=/mnt/storage/fk33_builds/scratch/n1_vivado/row4/out cap=11G
+ELABCLASS_CGROUP systemd-run --user scope available, cap 11G
+ELABCLASS_ROW row=d_n1off top=fk33_llama_top verdict=PASS expect=pass wall_s=78 cgroup_peak_mb=5476 at_cap=no cgroup_swap_peak_mb=0 rc=0
+ELABCLASS_ROW row=d_n1bw top=fk33_llama_top verdict=PASS expect=pass wall_s=78 cgroup_peak_mb=5275 at_cap=no cgroup_swap_peak_mb=0 rc=0
+ELABCLASS_ROW row=d_n1cw top=fk33_llama_top verdict=PASS expect=pass wall_s=78 cgroup_peak_mb=5361 at_cap=no cgroup_swap_peak_mb=0 rc=0
+ELABCLASS_ROW row=d_n1bc top=fk33_llama_top verdict=PASS expect=pass wall_s=79 cgroup_peak_mb=5362 at_cap=no cgroup_swap_peak_mb=0 rc=0
+ELABCLASS_ROW row=d_n1bw_nosplit top=fk33_llama_top verdict=FAIL expect=fail wall_s=27 cgroup_peak_mb=2371 at_cap=no cgroup_swap_peak_mb=0 rc=1
+ERROR: [Synth 8-11323] assigned value '-1' out of range [/mnt/storage/fk33_builds/scratch/n1_vivado/row4/root/rtl/fk33_llama_top.vhd:1525]
+ERROR: [Synth 8-285] failed synthesizing module 'fk33_llama_top' [/mnt/storage/fk33_builds/scratch/n1_vivado/row4/root/rtl/fk33_llama_top.vhd:1378]
+ELABCLASS_ROW row=d_n1cw_nocreal top=fk33_llama_top verdict=FAIL expect=fail wall_s=27 cgroup_peak_mb=2364 at_cap=no cgroup_swap_peak_mb=0 rc=1
+ERROR: [Synth 8-11323] assigned value '-1' out of range [/mnt/storage/fk33_builds/scratch/n1_vivado/row4/root/rtl/fk33_llama_top.vhd:1528]
+ERROR: [Synth 8-285] failed synthesizing module 'fk33_llama_top' [/mnt/storage/fk33_builds/scratch/n1_vivado/row4/root/rtl/fk33_llama_top.vhd:1378]
+ELABCLASS_ROW row=a_shf top=matvec_int4_desc_axi verdict=PASS expect=pass wall_s=42 cgroup_peak_mb=3101 at_cap=no cgroup_swap_peak_mb=0 rc=0
+ELABCLASS_ROW row=b_x27w top=gdn_bsplit_x27 verdict=PASS expect=pass wall_s=45 cgroup_peak_mb=3429 at_cap=no cgroup_swap_peak_mb=0 rc=0
+ELABCLASS_ALLDONE rc=0
+## refusal lines: fk33_llama_top.vhd:1525 is CHK_B_GRP_WIDE, :1528 is CHK_C_GRP_WIDE
+  -- C's group faces exist only in the real attention adapter (C_REAL).
+  constant CHK_B_GRP_WIDE : natural :=
+    0 - boolean'pos(B_GRP_WIDE)
+        * (boolean'pos(not B_CLK_SPLIT) + boolean'pos(not B_SRC_REAL));
+  constant CHK_C_GRP_WIDE : natural :=
+## Parameter lines per passing row
+d_n1off:  Parameter B_CLK_SPLIT bound to: 1 - type: bool ; Parameter C_REAL bound to: 1 - type: bool ; Parameter GRP_WIDE bound to: 0 - type: bool ;
+d_n1bw:  Parameter B_CLK_SPLIT bound to: 1 - type: bool ; Parameter B_GRP_WIDE bound to: 1 - type: bool ; Parameter C_REAL bound to: 1 - type: bool ; Parameter GRP_WIDE bound to: 1 - type: bool ;
+d_n1cw:  Parameter B_CLK_SPLIT bound to: 1 - type: bool ; Parameter C_GRP_WIDE bound to: 1 - type: bool ; Parameter C_REAL bound to: 1 - type: bool ; Parameter GRP_WIDE bound to: 0 - type: bool ;
+d_n1bc:  Parameter B_CLK_SPLIT bound to: 1 - type: bool ; Parameter B_GRP_WIDE bound to: 1 - type: bool ; Parameter C_GRP_WIDE bound to: 1 - type: bool ; Parameter C_REAL bound to: 1 - type: bool ; Parameter GRP_WIDE bound to: 1 - type: bool ;
+a_shf:  Parameter SHAPE_FAST bound to: 1 - type: bool ;
+b_x27w:  Parameter GRP_WIDE bound to: 1 - type: bool ;
+## sim/check_elab_rows.py
+ELABROWS PASS: 63 boolean generic names, 37 with an arm no synthesiser has been given, all accounted for (17 elaboration rows, 2 OOC-covered, 13 exempt, 5 on entities nothing instantiates).
+## teeth / attribution control: the same rows on the PRE-FIX rtl (7d9cc3c0's llama_top.vhd and fk33_llama_top.vhd, everything else identical)
+ELABCLASS_ROW row=d_n1off top=fk33_llama_top verdict=FAIL expect=pass wall_s=51 cgroup_peak_mb=4388 at_cap=no cgroup_swap_peak_mb=0 rc=1
+ERROR: [Synth 8-3391] Unable to infer a block/distributed RAM for 'gcr.qg_buf_reg' because the memory pattern used is not supported. Failed to dissolve the memory into bits because the number of bits (131072) is too large. Use 'set_param synth.elaboration.rodinMoreOptions {rt::set_parameter dissolveMemorySizeLimit 131072}' to allow the memory to be dissolved into individual bits
+ELABCLASS_ROW row=d_n1cw top=fk33_llama_top verdict=FAIL expect=pass wall_s=51 cgroup_peak_mb=4382 at_cap=no cgroup_swap_peak_mb=0 rc=1
+ERROR: [Synth 8-3391] Unable to infer a block/distributed RAM for 'gcr.qg_buf_reg' because the memory pattern used is not supported. Failed to dissolve the memory into bits because the number of bits (131072) is too large. Use 'set_param synth.elaboration.rodinMoreOptions {rt::set_parameter dissolveMemorySizeLimit 131072}' to allow the memory to be dissolved into individual bits

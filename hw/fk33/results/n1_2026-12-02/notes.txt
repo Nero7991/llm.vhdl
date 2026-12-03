@@ -1,0 +1,24 @@
+N1, 2026-12-02 (plan docs/superpowers/plans/2026-12-02-jc-n1-levers.md Task 1).
+
+QUESTION (spec 2026-12-02-jc-next-fabric-lever-design section 3.3, R3): does the tiled A
+(rtl/mv4i_tiled.vhd -> mv4i_tcore -> mv_back) complete y rows progressively, so A's region-file
+drain could run under its own compute window?
+
+ANSWER: NO, in BFP mode (out_mode 0), which is every region-destined A job on the card
+(tools/gen_layer_program.py Step default out_mode 0; only the lm_head windows are raw mode 1).
+mv_back sends BFP beats to ybuf and the masked max fold, then B_DRAIN -> B_SCAN (ns_r from the
+max over ALL rows) -> B_EMIT, one 48-row beat per clk cycle.  No row has a value before the last
+tile, because every row is shifted by the one block exponent.
+
+MEASURED (GHDL, tb_mv4i_tiled, the probe in lever3_probe.diff.txt added to rtl/mv_back.vhd in a
+scratch snapshot only; cycles from the start's go_r): lever3_emit_probe.txt.  Mode 0: 6 of 6 jobs
+emit their first y beat AFTER their last tile beat (e.g. rows 200: tile beats in at 50..146,
+y out at 159..163, done 164).  Modes 1 and 2 (raw/partial): each y beat one cycle after its
+tile beat.  The run was stopped after the first bench's jobs had printed (the evidence is
+complete; the bench's own verdict is the regress gate's, unchanged by this probe).
+
+RULING (n1-ledger.md): the drain-under-own-window lever is dropped from N1.  Residuals recorded,
+not built: (a) drain under the emit phase, at most ceil(rows/48) cycles per job, about 42k per
+die A per token (DERIVED: the spec's 252,304 drain cycles are ceil(rows/8)+2 summed, so the emit
+phase is about a sixth); (b) drain of y(n) under job n+1's window when n+1 does not read y(n),
+needs a dependency gate in ga_desc and a wrong-dependency mutant (Fable consult Q3).

@@ -16,6 +16,10 @@ use work.model_cfg_pkg.all;
 use work.llama_map_pkg.all;
 
 entity gdn_bsplit_x27 is
+  generic(
+    -- N1 (plan 2026-12-02-jc-n1-levers): gdn_bsplit's GRP_WIDE, the b_x27w row sets it
+    GRP_WIDE : boolean := false
+  );
   port(
     clk, rst, b_aclk, b_bclk : in std_logic;
     job_issue : in std_logic;
@@ -29,7 +33,8 @@ begin
     generic map(
       SHAPE => mk_shape(QWEN38_27B, 1),
       B_SRC_REAL => true, B_STATE_AXI => true, B_CONST_HBM => true,
-      B_RECUR_LANES => 16, B_NWIDE => true, B_NB_ENG => 3)
+      B_RECUR_LANES => 16, B_NWIDE => true, B_NB_ENG => 3,
+      GRP_WIDE => GRP_WIDE)
     port map(
       clk => clk, rst => rst,
       job_issue => job_issue, job_unit => to_unsigned(U_B, 3),

@@ -229,6 +229,8 @@ update_compile_order -fileset sources_1
 #    below), which the tiled files need: rtl/mv_tile.vhd and rtl/mv_dist.vhd read their
 #    own out ports.  rtl/a_util_ctr.vhd is Task 1's addition: it must be
 #    here, or the engine elaborates against stale port counts.
+# rtl/shape_search.vhd (plan 2026-12-02-jc-n1-levers Task 11): matvec_int4_desc_axi's
+# SHAPE_FAST searches, a component bound only under JC_AH_LEVERS=1; unread otherwise.
 # The a450 tiled A (plan 2026-11-12, Task 8): matvec_int4_desc_axi instantiates
 # mv4i_tiled as a component under A_TILED, so its files are listed here; with A_TILED
 # false Vivado never elaborates them.
@@ -240,7 +242,7 @@ set ENG_SRCS {
   rtl/mv_lfifo.vhd rtl/mv_tile.vhd rtl/mv_xbcast.vhd rtl/act_mem_dp.vhd rtl/mv_dist.vhd
   rtl/mv_rlink.vhd rtl/mv_rchain.vhd rtl/mv_rcross.vhd rtl/mv_tsync.vhd rtl/mv_afast.vhd
   rtl/mv_back.vhd rtl/mv4i_tcore.vhd rtl/mv4i_tiled.vhd
-  rtl/a_util_ctr.vhd rtl/matvec_int4_desc_axi.vhd
+  rtl/a_util_ctr.vhd rtl/shape_search.vhd rtl/matvec_int4_desc_axi.vhd
 }
 foreach f $ENG_SRCS { add_files -norecurse $repo/$f }
 add_files -norecurse $repo/hw/fk33/rtl/fk33_engine.vhd
@@ -566,10 +568,35 @@ foreach chk [jccard_norm_lever_checks $_nlv $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+# plan 2026-12-02-jc-n1-levers Task 17: JC_BW_LEVERS / JC_CW_LEVERS / JC_AH_LEVERS, read from
+# the same GENSTAMP, each stamped only when set (an absent line is the lever off), each needing
+# the norm lever.  jccard_n1_lever_checks: fk33_llama_top's own B_GRP_WIDE / C_GRP_WIDE, every
+# gdn_bsplit's GRP_WIDE and every matvec_int4_desc_axi's SHAPE_FAST (the engine's .vds), 1 under
+# its lever with a missing line refused, absent or 0 otherwise.
+foreach _k {BW CW AH} {
+  set _n1($_k) 0
+  if {[regexp -line "^#\\s+env\\s+JC_${_k}_LEVERS\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
+    if {$_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_${_k}_LEVERS='$_t', not 0/1" }
+    set _n1($_k) [expr {$_t eq "1"}]
+  }
+  puts "JCCARD_${_k}_LEVERS_STAMP $_n1($_k)"
+  if {$_n1($_k) && !$_nlv} { jcc_fail "JC_${_k}_LEVERS=1 on a BD without JC_NORM_LEVERS=1: the N1 levers are built on top of the norm lever" }
+}
+set n1_ok {}
+foreach chk [jccard_n1_lever_checks $_n1(BW) $_n1(CW) $_n1(AH) $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend n1_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
+puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
 
 # ---- clocks and CDC -----------------------------------------------------------------
 source $repo/hw/jc/loader/jc_loader_timing.tcl

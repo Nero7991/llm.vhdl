@@ -906,6 +906,19 @@ entity llama_top is
     -- otherwise).  DEFAULT FALSE: every existing bench and build is unchanged.
     B_CLK_SPLIT   : boolean  := false;
 
+    -- ---- N1 (plan 2026-12-02-jc-n1-levers; spec 2026-12-02-jc-next-fabric-lever-design
+    -- section 3.2, lever 2, and 3.3, lever 4): units B and C on the region file's group
+    -- ports, the SWG_WIDE / NORM_WIDE pattern a third and fourth time.
+    -- B_GRP_WIDE: rtl/gdn_bsplit.vhd's GRP_WIDE.  q/k/v paired with z and beta with alpha on
+    -- the group READ port, one group address in two operand regions; y drained a group a
+    -- cycle on the group WRITE port.  Requires B_CLK_SPLIT and B_SRC_REAL (CHK_B_GRP_WIDE).
+    -- C_GRP_WIDE: `gcr`'s prefetch reads R_QG a group a cycle and R_KIN paired with R_VIN,
+    -- and its y drains a group a cycle.  attn_block's read faces are untouched (the
+    -- buffers are written LANES elements a cycle and read as before).  Requires C_REAL.
+    -- Both FALSE elaborate what the file did before they existed.
+    B_GRP_WIDE    : boolean  := false;
+    C_GRP_WIDE    : boolean  := false;
+
     -- ---- B's recurrent state: on-chip for all layers, or tiered ----------
     -- FALSE keeps `stmem`/`semem`, which hold EVERY GDN layer's state at
     -- once.  MEASURED 2026-09-03: that is `stmem_t = NLY*STLY x
@@ -1357,6 +1370,16 @@ architecture rtl of llama_top is
            + (LANES mod NORM_LANES) + (16 mod NORM_LANES)
            + (SHAPE.hidden mod LANES));
 
+  -- N1's elaboration pins (plan 2026-12-02-jc-n1-levers Task 6), against the configuration
+  -- ASKED for.  B's group faces exist only in rtl/gdn_bsplit.vhd (B_CLK_SPLIT), and only its
+  -- real-input arm reads q/k/v/beta/alpha (B_SRC_REAL); gdn_bsplit pins its own geometry.
+  -- C's group faces exist only in the real attention adapter (C_REAL).
+  constant CHK_B_GRP_WIDE : natural :=
+    0 - boolean'pos(B_GRP_WIDE)
+        * (boolean'pos(not B_CLK_SPLIT) + boolean'pos(not B_SRC_REAL));
+  constant CHK_C_GRP_WIDE : natural :=
+    0 - boolean'pos(C_GRP_WIDE) * boolean'pos(not C_REAL);
+
   -- ---- D core ----------------------------------------------------------
   signal go_walk    : std_logic;
   -- `tok_done` is a PORT and this file has to act on it, so the driver is an
@@ -1591,6 +1614,31 @@ architecture rtl of llama_top is
   signal nrw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal nrw_data : std_logic_vector(LANES*MANT_W-1 downto 0)
                   := (others => '0');
+  -- N1: unit B's (B_GRP_WIDE) and unit C's (C_GRP_WIDE) group faces, declared here for the
+  -- reason `nrr_*` are, and tied off so every other configuration presents a constant.  A
+  -- group READ names its own two operand regions (`*gr_rega`, `*gr_regb`), which `rgreg`
+  -- turns into the region file's (`rg_rega`, `rg_regb`); the write names its region.
+  signal bgr_en   : std_logic := '0';
+  signal bgr_rega, bgr_regb : unsigned(7 downto 0) := (others => '0');
+  signal bgr_addr : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal bgw_we   : std_logic := '0';
+  signal bgw_reg  : unsigned(7 downto 0) := (others => '0');
+  signal bgw_addr : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal bgw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
+  signal bgw_data : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+  signal cgr_en   : std_logic := '0';
+  signal cgr_rega, cgr_regb : unsigned(7 downto 0) := (others => '0');
+  signal cgr_addr : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal cgw_we   : std_logic := '0';
+  signal cgw_reg  : unsigned(7 downto 0) := (others => '0');
+  signal cgw_addr : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal cgw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
+  signal cgw_data : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+  -- THE GROUP READ PORT'S TWO OPERAND REGIONS, as the region file sees them.  Until N1 they
+  -- were `v_reg_a`/`v_reg_b` read directly (the D-vec operands; A_X_WIDE's `ar_reg` is the
+  -- card top's own arm).  `rgreg` below; `v_reg_a`/`v_reg_b` in every cycle while both
+  -- N1 generics are false.
+  signal rg_rega, rg_regb : unsigned(7 downto 0) := (others => '0');
   signal vres_exp : signed(EXP_W-1 downto 0);
 
   -- ======================================================================
@@ -2023,7 +2071,9 @@ begin
   wgmux : process(act_unit, act_vop, aw_we, aw_reg, aw_addr, aw_be, aw_data,
                   vw_we, vw_addr, vw_be, vw_data, v_reg_d,
                   sw_we, sw_addr, sw_be, sw_data,
-                  nrw_we, nrw_addr, nrw_be, nrw_data) is
+                  nrw_we, nrw_addr, nrw_be, nrw_data,
+                  bgw_we, bgw_reg, bgw_addr, bgw_be, bgw_data,
+                  cgw_we, cgw_reg, cgw_addr, cgw_be, cgw_data) is
   begin
     if A_DRAIN_WIDE and act_unit = U_A then
       w_we   <= aw_we;
@@ -2046,6 +2096,21 @@ begin
       w_addr <= nrw_addr;
       w_be   <= nrw_be;
       w_data <= nrw_data;
+    -- N1: unit B's y drain and unit C's (B_GRP_WIDE, C_GRP_WIDE).  Selected on `act_unit`
+    -- alone, A's rule: each owns the port for its whole job, and each names its own
+    -- destination region (the job's dst), which is not `v_reg_d`.
+    elsif B_GRP_WIDE and act_unit = U_B then
+      w_we   <= bgw_we;
+      wg_reg <= bgw_reg;
+      w_addr <= bgw_addr;
+      w_be   <= bgw_be;
+      w_data <= bgw_data;
+    elsif C_GRP_WIDE and act_unit = U_C then
+      w_we   <= cgw_we;
+      wg_reg <= cgw_reg;
+      w_addr <= cgw_addr;
+      w_be   <= cgw_be;
+      w_data <= cgw_data;
     else
       w_we   <= vw_we;
       wg_reg <= v_reg_d;
@@ -2062,7 +2127,7 @@ begin
   -- false this process reduces to two wires -- textually what the file had.
   -- ----------------------------------------------------------------------
   rgmux : process(act_unit, act_vop, swr_en, swr_addr, vrd_en, vrd_addr,
-                  ar_en, ar_addr, nrr_en, nrr_addr) is
+                  ar_en, ar_addr, nrr_en, nrr_addr, bgr_en, bgr_addr, cgr_en, cgr_addr) is
   begin
     if A_X_WIDE and act_unit = U_A then
       r_en   <= ar_en;
@@ -2073,9 +2138,31 @@ begin
     elsif NORM_WIDE and act_unit = U_V and act_vop = V_NORM then
       r_en   <= nrr_en;
       r_addr <= nrr_addr;
+    elsif B_GRP_WIDE and act_unit = U_B then
+      r_en   <= bgr_en;
+      r_addr <= bgr_addr;
+    elsif C_GRP_WIDE and act_unit = U_C then
+      r_en   <= cgr_en;
+      r_addr <= cgr_addr;
     else
       r_en   <= vrd_en;
       r_addr <= vrd_addr;
+    end if;
+  end process;
+
+  -- THE GROUP READ PORT'S OPERAND REGIONS (N1).  Same selection rule as `rgmux`'s B and C
+  -- arms; `v_reg_a`/`v_reg_b` otherwise, which is what `memp` read before this existed.
+  rgreg : process(act_unit, v_reg_a, v_reg_b, bgr_rega, bgr_regb, cgr_rega, cgr_regb) is
+  begin
+    if B_GRP_WIDE and act_unit = U_B then
+      rg_rega <= bgr_rega;
+      rg_regb <= bgr_regb;
+    elsif C_GRP_WIDE and act_unit = U_C then
+      rg_rega <= cgr_rega;
+      rg_regb <= cgr_regb;
+    else
+      rg_rega <= v_reg_a;
+      rg_regb <= v_reg_b;
     end if;
   end process;
 
@@ -2121,10 +2208,12 @@ begin
   -- ----------------------------------------------------------------------
   greq : process(clk) is
     variable nw : natural;
-    variable a_sel, s_sel, ar_sel, n_sel : boolean;
+    variable a_sel, s_sel, ar_sel, n_sel, b_sel, c_sel : boolean;
   begin
     if rising_edge(clk) then
       a_sel := A_DRAIN_WIDE and act_unit = U_A;
+      b_sel := B_GRP_WIDE and act_unit = U_B;
+      c_sel := C_GRP_WIDE and act_unit = U_C;
       ar_sel := A_X_WIDE and act_unit = U_A;
       assert not (ar_en = '1' and not ar_sel)
         report "llama_top: unit A requested the group READ port while the mux was "
@@ -2137,6 +2226,8 @@ begin
       if vw_we = '1' then nw := nw + 1; end if;
       if sw_we = '1' then nw := nw + 1; end if;
       if nrw_we = '1' then nw := nw + 1; end if;
+      if bgw_we = '1' then nw := nw + 1; end if;
+      if cgw_we = '1' then nw := nw + 1; end if;
       assert nw <= 1
         report "llama_top: two clients requested the group WRITE port in "
              & "the same cycle.  The mux honours one of them and the other "
@@ -2165,7 +2256,19 @@ begin
         report "llama_top: seq_vec_res requested the group READ port while "
              & "the mux was pointing at the norm adapter."
         severity failure;
-      assert not (vw_we = '1' and (a_sel or s_sel or n_sel))
+      assert not ((bgw_we = '1' or bgr_en = '1') and not b_sel)
+        report "llama_top: unit B requested a group port while the mux was pointing "
+             & "elsewhere.  Its beat was DROPPED or its read consumes another's address."
+        severity failure;
+      assert not ((cgw_we = '1' or cgr_en = '1') and not c_sel)
+        report "llama_top: unit C requested a group port while the mux was pointing "
+             & "elsewhere.  Its beat was DROPPED or its read consumes another's address."
+        severity failure;
+      assert not (vrd_en = '1' and (b_sel or c_sel))
+        report "llama_top: seq_vec_res requested the group READ port while the mux was "
+             & "pointing at unit B or C."
+        severity failure;
+      assert not (vw_we = '1' and (a_sel or s_sel or n_sel or b_sel or c_sel))
         report "llama_top: seq_vec_res requested the group WRITE port while "
              & "the mux was pointing at another client.  A residual beat "
              & "was DROPPED, and the residual is the block spine."
@@ -2203,6 +2306,18 @@ begin
                  & "requesting the group WRITE port and the port is not "
                  & "carrying its beat.  The mux honoured somebody else."
             severity failure;
+        elsif bgw_we = '1' then
+          assert w_we = '1' and wg_reg = bgw_reg and w_addr = bgw_addr
+                 and w_be = bgw_be and w_data = bgw_data
+            report "llama_top: unit B was the only client requesting the group WRITE "
+                 & "port and the port is not carrying its beat."
+            severity failure;
+        elsif cgw_we = '1' then
+          assert w_we = '1' and wg_reg = cgw_reg and w_addr = cgw_addr
+                 and w_be = cgw_be and w_data = cgw_data
+            report "llama_top: unit C was the only client requesting the group WRITE "
+                 & "port and the port is not carrying its beat."
+            severity failure;
         elsif nrw_we = '1' then
           assert w_we = '1' and wg_reg = v_reg_d and w_addr = nrw_addr
                  and w_be = nrw_be and w_data = nrw_data
@@ -2234,6 +2349,20 @@ begin
             report "llama_top: the SwiGLU adapter was the only client "
                  & "requesting the group READ port and the port is not "
                  & "carrying its address."
+            severity failure;
+        elsif bgr_en = '1' then
+          -- the address AND both operand regions: a read of the right group in the wrong
+          -- region is the same dropped request in another shape
+          assert r_en = '1' and r_addr = bgr_addr
+                 and rg_rega = bgr_rega and rg_regb = bgr_regb
+            report "llama_top: unit B was the only client requesting the group READ port "
+                 & "and the port is not carrying its address and regions."
+            severity failure;
+        elsif cgr_en = '1' then
+          assert r_en = '1' and r_addr = cgr_addr
+                 and rg_rega = cgr_rega and rg_regb = cgr_regb
+            report "llama_top: unit C was the only client requesting the group READ port "
+                 & "and the port is not carrying its address and regions."
             severity failure;
         elsif nrr_en = '1' then
           assert r_en = '1' and r_addr = nrr_addr
@@ -2415,14 +2544,14 @@ begin
       -- The D-vec group read: ONE address, TWO operand regions.
       if r_en = '1' then
         for i in 0 to LANES-1 loop
-          a := to_integer(unsigned(v_reg_a(6 downto 0)))*REGMAX
+          a := to_integer(unsigned(rg_rega(6 downto 0)))*REGMAX
                + to_integer(r_addr)*LANES + i;
           if a < NREGION*REGMAX then
             x_rdata((i+1)*MANT_W-1 downto i*MANT_W) <= std_logic_vector(mem(a));
           else
             x_rdata((i+1)*MANT_W-1 downto i*MANT_W) <= (others => '0');
           end if;
-          a := to_integer(unsigned(v_reg_b(6 downto 0)))*REGMAX
+          a := to_integer(unsigned(rg_regb(6 downto 0)))*REGMAX
                + to_integer(r_addr)*LANES + i;
           if a < NREGION*REGMAX then
             e_rdata((i+1)*MANT_W-1 downto i*MANT_W) <= std_logic_vector(mem(a));
@@ -6986,7 +7115,8 @@ begin
         B_CONV_LANES => B_CONV_LANES, B_RECUR_LANES => B_RECUR_LANES,
         B_RECUR_SLOTS => B_RECUR_SLOTS, B_L2_LANES => B_L2_LANES,
         B_SILU_LANES => B_SILU_LANES, B_RMS_LANES => B_RMS_LANES,
-        B_NWIDE => B_NWIDE, B_NB_ENG => B_NB_ENG)
+        B_NWIDE => B_NWIDE, B_NB_ENG => B_NB_ENG,
+        GRP_WIDE => B_GRP_WIDE, LANES => LANES, GA_W => GA_W)
       port map(
         clk => clk, rst => rst,
         job_issue => job_issue, job_unit => job_unit, job_dst => job_dst,
@@ -7021,6 +7151,10 @@ begin
         qkv_exp_0 => qkv_exp(0), qkv_exp_1 => qkv_exp(1), qkv_exp_2 => qkv_exp(2),
         tok_pos => tok_pos, b_exp_region => b_exp_region, b_exp_seg => b_exp_seg,
         f_lost_b => f_lost_b,
+        bg_ren => bgr_en, bg_rega => bgr_rega, bg_regb => bgr_regb, bg_raddr => bgr_addr,
+        bg_xdata => x_rdata, bg_edata => e_rdata,
+        bg_we => bgw_we, bg_wreg => bgw_reg, bg_waddr => bgw_addr, bg_wbe => bgw_be,
+        bg_wdata => bgw_data,
         b_aclk => b_aclk, b_bclk => b_bclk);
   end generate gb_split;
 
@@ -7436,6 +7570,38 @@ begin
     signal qg_e8, kin_e8, vin_e8 : signed(7 downto 0) := (others => '0');
     constant QKN_E8 : signed(7 downto 0) := to_signed(C_QKN_EXP, 8);
     constant Y_RDY  : std_logic := '1';
+
+    -- C_GRP_WIDE (plan 2026-12-02-jc-n1-levers Task 7): group counts, and the y buffer as a
+    -- word-wide memory (element write by y_index, a LANES-element word read by the drain).
+    constant C_GQ  : positive := (QGN + LANES - 1) / LANES;
+    constant C_GK  : positive := (KVN + LANES - 1) / LANES;
+    constant C_GY  : positive := (YN + LANES - 1) / LANES;
+    signal cyb_we  : std_logic;
+    signal cyb_wa  : std_logic_vector(clog2(YN)-1 downto 0);
+    signal cyb_wd  : std_logic_vector(15 downto 0);
+    signal cyb_ra  : natural range 0 to C_GY-1 := 0;
+    signal cyb_rav : std_logic_vector(clog2(C_GY)-1 downto 0);
+    signal cyb_rd  : std_logic_vector(LANES*16-1 downto 0) := (others => '0');
+    -- C_GRP_WIDE's planes (Vivado row 2, 2026-12-02): an element array written LANES
+    -- elements a cycle is a pattern Vivado cannot map (Synth 8-3391 on gcr.qg_buf_reg), so
+    -- under the lever each plane is a memory of LANES-element words, written a word a cycle
+    -- in its own process and read a word at a time with the element picked by a lane index
+    -- registered beside the word.  Read latency and the hold on re = '0' are the narrow
+    -- arm's: both registers update only when re = '1'.
+    type cwd_t is array (natural range <>) of std_logic_vector(LANES*MANT_W-1 downto 0);
+    signal qgw_mem : cwd_t(0 to C_GQ-1);
+    signal kiw_mem : cwd_t(0 to C_GK-1);
+    signal viw_mem : cwd_t(0 to C_GK-1);
+    attribute ram_style : string;
+    attribute ram_style of qgw_mem : signal is "block";
+    attribute ram_style of kiw_mem : signal is "block";
+    attribute ram_style of viw_mem : signal is "block";
+    signal qgw_we, kvw_we : std_logic := '0';
+    signal qgw_wa : natural range 0 to C_GQ-1 := 0;
+    signal kvw_wa : natural range 0 to C_GK-1 := 0;
+    signal qgw_wd, kiw_wd, viw_wd : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    signal qgw_rw, kiw_rw, viw_rw : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    signal qgw_ln, kiw_ln, viw_ln : natural range 0 to LANES-1 := 0;
   begin
     u_ready(U_C) <= rdy;
     u_done(U_C)  <= dn;
@@ -7509,14 +7675,53 @@ begin
     -- ---- A's activation memory, served from the prefetched planes.
     -- The HOLD is the contract, not an optimisation: updating
     -- unconditionally lets a unit read at the wrong instant and pass.
-    amem : process(clk) is
-    begin
-      if rising_edge(clk) then
-        if qg_re  = '1' then qg_rdata  <= qg_buf(to_integer(qg_raddr));   end if;
-        if kin_re = '1' then kin_rdata <= kin_buf(to_integer(kin_raddr)); end if;
-        if vin_re = '1' then vin_rdata <= vin_buf(to_integer(vin_raddr)); end if;
-      end if;
-    end process;
+    gamn : if not C_GRP_WIDE generate
+      amem : process(clk) is
+      begin
+        if rising_edge(clk) then
+          if qg_re  = '1' then qg_rdata  <= qg_buf(to_integer(qg_raddr));   end if;
+          if kin_re = '1' then kin_rdata <= kin_buf(to_integer(kin_raddr)); end if;
+          if vin_re = '1' then vin_rdata <= vin_buf(to_integer(vin_raddr)); end if;
+        end if;
+      end process;
+    end generate;
+    -- C_GRP_WIDE: the same port contract from the word memories (one process per memory,
+    -- UG901's simple dual-port single-clock shape)
+    gamw : if C_GRP_WIDE generate
+      qgwm : process(clk) is
+      begin
+        if rising_edge(clk) then
+          if qgw_we = '1' then qgw_mem(qgw_wa) <= qgw_wd; end if;
+          if qg_re = '1' then
+            qgw_rw <= qgw_mem(to_integer(qg_raddr) / LANES);
+            qgw_ln <= to_integer(qg_raddr) mod LANES;
+          end if;
+        end if;
+      end process;
+      kiwm : process(clk) is
+      begin
+        if rising_edge(clk) then
+          if kvw_we = '1' then kiw_mem(kvw_wa) <= kiw_wd; end if;
+          if kin_re = '1' then
+            kiw_rw <= kiw_mem(to_integer(kin_raddr) / LANES);
+            kiw_ln <= to_integer(kin_raddr) mod LANES;
+          end if;
+        end if;
+      end process;
+      viwm : process(clk) is
+      begin
+        if rising_edge(clk) then
+          if kvw_we = '1' then viw_mem(kvw_wa) <= viw_wd; end if;
+          if vin_re = '1' then
+            viw_rw <= viw_mem(to_integer(vin_raddr) / LANES);
+            viw_ln <= to_integer(vin_raddr) mod LANES;
+          end if;
+        end if;
+      end process;
+      qg_rdata  <= signed(qgw_rw((qgw_ln+1)*MANT_W-1 downto qgw_ln*MANT_W));
+      kin_rdata <= signed(kiw_rw((kiw_ln+1)*MANT_W-1 downto kiw_ln*MANT_W));
+      vin_rdata <= signed(viw_rw((viw_ln+1)*MANT_W-1 downto viw_ln*MANT_W));
+    end generate;
 
     -- ======================================================================
     -- THE KV CACHE, TWO WAYS.
@@ -7865,17 +8070,85 @@ begin
         err => c_err, rope_sat => c_ropes, kv_sat => c_kvs, y_sat => c_ys,
         z_sat => c_zs, rescale_max => c_rsmax, dbg_ep_lost => c_eplost);
 
+    -- C_GRP_WIDE's y buffer: written on the y stream's own cycle (the edge the narrow
+    -- arm's `yb` variable takes it), read a word at a time by S_WDRAIN.  Not built otherwise.
+    gcyb : if C_GRP_WIDE generate
+      cyb_we  <= '1' when y_valid = '1' and to_integer(y_index) < YN else '0';
+      cyb_wa  <= std_logic_vector(resize(y_index, clog2(YN)));
+      cyb_rav <= std_logic_vector(to_unsigned(cyb_ra, clog2(C_GY)));
+      cyb_wd  <= std_logic_vector(resize(y_mant, 16));
+      u_cyb : entity work.act_mem_dp
+        generic map(ELEMS => YN, BLK => LANES, W => 16, GL => 1)
+        port map(wclk => clk, we => cyb_we, waddr => cyb_wa,
+                 wdata => cyb_wd,
+                 rclk => clk, rbaddr => cyb_rav, rdata => cyb_rd);
+    end generate;
+
+    -- synthesis translate_off
+    -- THE C ADAPTER'S CYCLE MODEL, CHECKED PER JOB (plan 2026-12-02-jc-n1-levers Task 8), in
+    -- both configurations: issue edge to `c_start` (the prefetch) and `c_done` to `dn` (the
+    -- drain).  Narrow QGN + 2*KVN + 7 and j_rows + 2 (the spec's 20,488 adapter model at the
+    -- 27B shape); wide C_GQ + C_GK + 6 and ceil(j_rows/LANES) + 3.  Simulation only.
+    ccyc : process(clk) is
+      variable cyc, t0, t1, pre, rows : integer := 0;
+      variable inj, ran, dr : boolean := false;
+      variable wpre, wdr : integer;
+    begin
+      if rising_edge(clk) then
+        cyc := cyc + 1;
+        if rst = '1' then
+          inj := false; ran := false; dr := false;
+        else
+          if job_issue_oh(U_C) = '1' then
+            t0 := cyc; inj := true; ran := false; dr := false;
+            rows := to_integer(job_n_rows(15 downto 0));
+          end if;
+          if inj and c_start = '1' then
+            pre := cyc - t0; ran := true;
+          end if;
+          if inj and ran and not dr and c_done = '1' then
+            t1 := cyc; dr := true;
+          end if;
+          if inj and dr and dn = '1' then
+            if C_GRP_WIDE then
+              wpre := C_GQ + C_GK + 6;
+              wdr  := (rows + LANES - 1) / LANES + 3;
+            else
+              wpre := QGN + 2*KVN + 7;
+              wdr  := rows + 2;
+            end if;
+            report "llama_top: CW_CYC wide " & boolean'image(C_GRP_WIDE)
+                 & " pre " & integer'image(pre) & " want " & integer'image(wpre)
+                 & " drain " & integer'image(cyc - t1) & " want " & integer'image(wdr)
+                 & " rows " & integer'image(rows);
+            assert pre = wpre and cyc - t1 = wdr
+              report "llama_top: the C adapter's prefetch or drain is not the cycle model's "
+                   & "(CW_CYC above)."
+              severity failure;
+            inj := false;
+          end if;
+        end if;
+      end if;
+    end process;
+    -- synthesis translate_on
+
     cp : process(clk) is
-      type st_t is (S_IDLE, S_QGRD, S_KRD, S_VRD, S_GO, S_RUN, S_DRAIN, S_DONE);
+      type st_t is (S_IDLE, S_QGRD, S_KRD, S_VRD, S_GO, S_RUN, S_DRAIN, S_DONE,
+                    S_WQG, S_WKV, S_WVE, S_WDW, S_WDRAIN);
       variable st : st_t := S_IDLE;
       variable yb : buf_t(0 to YN-1);
       variable j_dst, j_rows, j_lay : natural := 0;
       variable k, r, ycnt : natural := 0;
       variable e_said : boolean := false;
+      variable j_ng : natural := 0;
     begin
       if rising_edge(clk) then
         ur_en(U_C) <= '0';
         uw_en(U_C) <= '0';
+        cgr_en     <= '0';
+        cgw_we     <= '0';
+        qgw_we     <= '0';
+        kvw_we     <= '0';
         c_start    <= '0';
         c_dack     <= '0';
 
@@ -7920,7 +8193,9 @@ begin
             ycnt    := 0;
             c_exp_region <= to_unsigned(R_QG, 8);
             c_exp_seg    <= "00";
-            st := S_QGRD;
+            j_ng := (j_rows + LANES - 1) / LANES;
+            cyb_ra <= 0;
+            if C_GRP_WIDE then st := S_WQG; else st := S_QGRD; end if;
             assert j_rows = YN
               report "llama_top: the C job asked for " & integer'image(j_rows)
                    & " rows and attn_block emits " & integer'image(YN)
@@ -7936,7 +8211,8 @@ begin
               report "llama_top: unit C emitted a y element outside its run "
                    & "window." severity error;
             end if;
-            if to_integer(y_index) < YN then
+            -- (C_GRP_WIDE: the act_mem_dp `u_cyb` takes it instead; one writer per memory)
+            if not C_GRP_WIDE and to_integer(y_index) < YN then
               yb(to_integer(y_index)) := y_mant;
             end if;
             ycnt := ycnt + 1;
@@ -7977,7 +8253,7 @@ begin
                 ur_reg(U_C)  <= R_QG;
                 ur_addr(U_C) <= k;
               end if;
-              if k >= 2 then qg_buf(k-2) <= el_rdata; end if;
+              if k >= 2 and not C_GRP_WIDE then qg_buf(k-2) <= el_rdata; end if;
               if k = QGN+1 then
                 assert exp_rd_valid = '1'
                   report "llama_top: unit C read R_QG's exponent before "
@@ -7995,7 +8271,7 @@ begin
                 ur_reg(U_C)  <= R_KIN;
                 ur_addr(U_C) <= k;
               end if;
-              if k >= 2 then kin_buf(k-2) <= el_rdata; end if;
+              if k >= 2 and not C_GRP_WIDE then kin_buf(k-2) <= el_rdata; end if;
               if k = KVN+1 then
                 assert exp_rd_valid = '1'
                   report "llama_top: unit C read R_KIN's exponent before "
@@ -8013,7 +8289,7 @@ begin
                 ur_reg(U_C)  <= R_VIN;
                 ur_addr(U_C) <= k;
               end if;
-              if k >= 2 then vin_buf(k-2) <= el_rdata; end if;
+              if k >= 2 and not C_GRP_WIDE then vin_buf(k-2) <= el_rdata; end if;
               if k = KVN+1 then
                 assert exp_rd_valid = '1'
                   report "llama_top: unit C read R_VIN's exponent before "
@@ -8046,8 +8322,81 @@ begin
                     severity error;
                 end if;
                 r  := 0;
-                st := S_DRAIN;
+                if C_GRP_WIDE then st := S_WDW; else st := S_DRAIN; end if;
               end if;
+
+            -- ==== C_GRP_WIDE (plan 2026-12-02-jc-n1-levers Task 7) ======================
+            -- q|gate, a group of R_QG a cycle, LANES consecutive elements written into
+            -- qg_buf per cycle (the write-wider shape: the array and its `amem` read are the
+            -- narrow arm's, so attn_block's one-cycle read contract is untouched).  Data two
+            -- edges after the request, as the element port's.
+            when S_WQG =>
+              if k < C_GQ then
+                cgr_en   <= '1';
+                cgr_rega <= to_unsigned(R_QG, 8);
+                cgr_regb <= to_unsigned(R_QG, 8);
+                cgr_addr <= to_unsigned(k, GA_W);
+              end if;
+              if C_GRP_WIDE and k >= 2 then   -- word k-2 of q|gate (qgwm writes it next edge)
+                qgw_we <= '1'; qgw_wa <= k-2; qgw_wd <= x_rdata;
+              end if;
+              if k = C_GQ+1 then
+                assert exp_rd_valid = '1'
+                  report "llama_top: unit C read R_QG's exponent before "
+                       & "anything captured it." severity error;
+                qg_e <= exp_rd_data;
+                c_exp_region <= to_unsigned(R_KIN, 8);
+                k := 0; st := S_WKV;
+              else
+                k := k + 1;
+              end if;
+
+            -- K paired with V: ONE group address, R_KIN on x_rdata and R_VIN on e_rdata
+            when S_WKV =>
+              if k < C_GK then
+                cgr_en   <= '1';
+                cgr_rega <= to_unsigned(R_KIN, 8);
+                cgr_regb <= to_unsigned(R_VIN, 8);
+                cgr_addr <= to_unsigned(k, GA_W);
+              end if;
+              if C_GRP_WIDE and k >= 2 then   -- word k-2 of K and of V
+                kvw_we <= '1'; kvw_wa <= k-2; kiw_wd <= x_rdata; viw_wd <= e_rdata;
+              end if;
+              if k = C_GK+1 then
+                assert exp_rd_valid = '1'
+                  report "llama_top: unit C read R_KIN's exponent before "
+                       & "anything captured it." severity error;
+                kin_e <= exp_rd_data;
+                c_exp_region <= to_unsigned(R_VIN, 8);
+                k := 0; st := S_WVE;
+              else
+                k := k + 1;
+              end if;
+
+            -- V's exponent, one edge after the exponent region changed
+            when S_WVE =>
+              assert exp_rd_valid = '1'
+                report "llama_top: unit C read R_VIN's exponent before "
+                     & "anything captured it." severity error;
+              vin_e <= exp_rd_data;
+              st := S_GO;
+
+            -- one edge for the last y element's write to land before word 0 is read
+            when S_WDW =>
+              if C_GY > 1 then cyb_ra <= 1; end if;
+              st := S_WDRAIN;
+
+            -- y, a group of LANES rows a cycle from u_cyb's word r (two ahead, as B's)
+            when S_WDRAIN =>
+              cgw_we   <= '1';
+              cgw_reg  <= to_unsigned(j_dst, 8);
+              cgw_addr <= to_unsigned(r, GA_W);
+              cgw_data <= cyb_rd;
+              for i in 0 to LANES-1 loop
+                if r*LANES + i < j_rows then cgw_be(i) <= '1'; else cgw_be(i) <= '0'; end if;
+              end loop;
+              if r + 2 < C_GY then cyb_ra <= r + 2; end if;
+              if r = j_ng-1 then st := S_DONE; else r := r + 1; end if;
 
             when S_DRAIN =>
               uw_en(U_C)   <= '1';

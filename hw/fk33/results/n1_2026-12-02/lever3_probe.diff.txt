@@ -1,0 +1,45 @@
+--- /dev/fd/63	2026-12-02 06:54:22.672101493 -0700
++++ rtl/mv_back.vhd	2026-12-02 06:43:00.186694242 -0700
+@@ -306,6 +306,42 @@
+     end if;
+   end process;
+ 
++  -- N1 SCRATCH PROBE (not committed): when does each y beat leave, against the tiles?
++  -- synthesis translate_off
++  n1probe : process(clk)
++    variable cyc, t_go, t_first_bt, t_last_bt, t_first_y, t_last_y, nbt, ny : integer := 0;
++    variable run : boolean := false;
++  begin
++    if rising_edge(clk) then
++      cyc := cyc + 1;
++      if go_r = '1' then
++        run := true; t_go := cyc; t_first_bt := -1; t_last_bt := -1; t_first_y := -1;
++        t_last_y := -1; nbt := 0; ny := 0;
++      end if;
++      if run then
++        if bt_v = '1' then
++          if t_first_bt < 0 then t_first_bt := cyc - t_go; end if;
++          t_last_bt := cyc - t_go; nbt := nbt + 1;
++        end if;
++        if y_we = '1' then
++          if t_first_y < 0 then t_first_y := cyc - t_go; end if;
++          t_last_y := cyc - t_go; ny := ny + 1;
++        end if;
++        if done = '1' then
++          report "N1PROBE mode " & integer'image(to_integer(unsigned(md_r)))
++               & " rows " & integer'image(rows_r) & " beats_in " & integer'image(nbt)
++               & " first_beat_in " & integer'image(t_first_bt)
++               & " last_beat_in " & integer'image(t_last_bt)
++               & " y_out " & integer'image(ny)
++               & " first_y_out " & integer'image(t_first_y)
++               & " last_y_out " & integer'image(t_last_y)
++               & " done " & integer'image(cyc - t_go);
++          run := false;
++        end if;
++      end if;
++    end if;
++  end process;
++  -- synthesis translate_on
+   y_exp <= (w_exp + x_exp)               when out_mode = "10" else
+            (w_exp + x_exp - os_r - ns_r) when out_mode = "00" else
+            (w_exp + x_exp - os_r);

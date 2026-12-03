@@ -302,3 +302,91 @@ def test_norm_levers_attribution_control_renders():
     r = _gen("--check", **dict(_JC27_ABS, FK33_NORM_LEVERS="1"))
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- plan 2026-12-02-jc-n1-levers Task 13: FK33_BW_LEVERS / FK33_CW_LEVERS -----------------
+# Each lever sits on top of the norm lever.  Levers-off pins: every render above plus the JC
+# card with A, B, SwiGLU and norm levers, all with both N1 knobs unset, hashed from the
+# generator BEFORE this change (e7e1fc7e's gen_fk33_card.py, the merge base of branch n1, the
+# same helper; MEASURED 2026-12-02: jc27_absn below, and the five above reproduced).
+_JC27_ABSN = dict(_JC27_ABS, FK33_NORM_LEVERS="1")
+_N1_OFF_SHA = dict(_NORM_OFF_SHA, jc27_absn=("39b329b9c4269fa7", _JC27_ABSN))
+_N1 = {"bw": ("FK33_BW_LEVERS", "B_GRP_WIDE", "B_CONST_HBM=true"),
+       "cw": ("FK33_CW_LEVERS", "C_GRP_WIDE", "C_REAL=true")}
+
+
+def _stamped_at(tmp_path, site, extra=None, **kv):
+    """_stamped, with `extra` planted after `site` in ARGS."""
+    code = (_STAMPED % dict(here=HERE, repo=REPO, tmp=str(tmp_path), extra=extra or [])
+            ).replace('args.index("SWG_REAL=true")', 'args.index(%r)' % site)
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=_clean_env(**kv),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.strip().split("\n")[-1], open(str(tmp_path / "out.vhd")).read()
+
+
+@pytest.mark.parametrize("name", sorted(_N1_OFF_SHA))
+def test_n1_levers_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _N1_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    for lv in _N1.values():
+        assert lv[0] not in text and lv[1] not in text
+
+
+@pytest.mark.parametrize("lv", sorted(_N1))
+def test_n1_levers_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path, lv):
+    # attribution control: a levers-off render that bound the generic alone fails the pin
+    env, gen, site = _N1[lv]
+    got, text = _stamped_at(tmp_path, site, extra=["--generic", gen + "=true"], **_JC27_ABSN)
+    assert got != _N1_OFF_SHA["jc27_absn"][0]
+    assert re.search(r"^\s+%s\s+=> true,$" % gen, text, re.M)
+
+
+@pytest.mark.parametrize("lv", sorted(_N1))
+def test_n1_lever_on_binds_its_generic_and_stamps_only_then(tmp_path, lv):
+    env, gen, site = _N1[lv]
+    (tmp_path / "on").mkdir()
+    got, on = _stamped_at(tmp_path / "on", site, **dict(_JC27_ABSN, **{env: "1"}))
+    _, off = _stamped_at(tmp_path, site, **_JC27_ABSN)
+    assert got != _N1_OFF_SHA["jc27_absn"][0]
+    assert re.search(r"^\s+%s\s+=> true,$" % gen, on, re.M)
+    assert re.search(r"^--\s+env\s+%s\s*=\s*1$" % env, on, re.M)
+    a, b = off.split("\n"), on.split("\n")
+    added = [l for l in b if l not in a]
+    removed = [l for l in a if l not in b]
+    code_added = [l for l in added if not l.startswith("--")]
+    assert [l for l in removed if not l.startswith("--")] == [], removed
+    assert len(code_added) == 1 and gen in code_added[0], code_added
+    other = [v for k, v in _N1.items() if k != lv][0]
+    assert other[1] not in on and other[0] not in on
+
+
+def test_n1_levers_both_on_bind_both(tmp_path):
+    got, on = _stamped_at(tmp_path, "SWG_REAL=true",
+                          **dict(_JC27_ABSN, FK33_BW_LEVERS="1", FK33_CW_LEVERS="1"))
+    for env, gen, _ in _N1.values():
+        assert re.search(r"^\s+%s\s+=> true,$" % gen, on, re.M)
+        assert re.search(r"^--\s+env\s+%s\s*=\s*1$" % env, on, re.M)
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(FK33_BW_LEVERS="1"), "FK33_BW_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+    (dict(_JC27_ABS, FK33_BW_LEVERS="1"), "FK33_BW_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+    (dict(_JC27_ABSN, FK33_BW_LEVERS="2"), "FK33_BW_LEVERS must be unset or 1"),
+    (dict(FK33_CW_LEVERS="1"), "FK33_CW_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+    (dict(_JC27_ABS, FK33_CW_LEVERS="1"), "FK33_CW_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+    (dict(_JC27_ABSN, FK33_CW_LEVERS="yes"), "FK33_CW_LEVERS must be unset or 1"),
+], ids=["bw_alone", "bw_without_norm", "bw_value_2", "cw_alone", "cw_without_norm",
+        "cw_value_yes"])
+def test_n1_levers_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_n1_levers_attribution_control_renders():
+    # the control: on top of the norm lever both render (STALE against the committed file)
+    r = _gen("--check", **dict(_JC27_ABSN, FK33_BW_LEVERS="1", FK33_CW_LEVERS="1"))
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

@@ -269,6 +269,45 @@ proc jccard_norm_lever_checks {levers text} {
   return $out
 }
 
+# ---- plan 2026-12-02-jc-n1-levers Task 17: the N1 levers ---------------------------------
+# jccard_n1_mod_check <modre> <generic> <want 0|1> <text>: {name value ok detail} for one
+# generic of every elaboration of a module (anchored on `] synthesizing module`, never the
+# unanchored form that also matches Vivado's `done synthesizing module` line, 0c6646b6).
+# want 1: at least one elaboration, and every one binds the generic to 1 (a missing line is
+# refused: an absence proves nothing).  want 0: every elaboration binds it 0 or does not name
+# it (a tree from before the generic existed); zero elaborations is not refused here, because
+# the module's presence is the B/A checks' business, not the lever's.
+proc jccard_n1_mod_check {modre gen want text} {
+  set mods [jccard_module_params $modre $text]
+  set vals {}
+  set bad 0
+  foreach d $mods {
+    set v [expr {[dict exists $d $gen] ? [lindex [dict get $d $gen] 0] : "(missing)"}]
+    lappend vals $v
+    if {$want} {
+      if {[jccard_lever_bool $v] != 1} { set bad 1 }
+    } else {
+      if {$v ne "(missing)" && [jccard_lever_bool $v] != 0} { set bad 1 }
+    }
+  }
+  if {$want && [llength $mods] == 0} { set bad 1 }
+  set name [lindex [split $modre "("] 0]
+  return [list "$name.$gen" $want [expr {!$bad}] "$name x[llength $mods]: {[join $vals { }]}"]
+}
+
+# jccard_n1_lever_checks <bw> <cw> <ah> <text>: JC_BW_LEVERS (fk33_llama_top's B_GRP_WIDE and
+# every gdn_bsplit's GRP_WIDE), JC_CW_LEVERS (fk33_llama_top's C_GRP_WIDE) and JC_AH_LEVERS
+# (every matvec_int4_desc_axi's SHAPE_FAST, the engine's own .vds).  The top's own lines, the
+# norm check's reason.
+proc jccard_n1_lever_checks {bw cw ah text} {
+  set top {fk33_llama_top(?:__parameterized[0-9]+)?}
+  return [list \
+    [jccard_n1_mod_check $top B_GRP_WIDE $bw $text] \
+    [jccard_n1_mod_check {gdn_bsplit(?:__parameterized[0-9]+)?} GRP_WIDE $bw $text] \
+    [jccard_n1_mod_check $top C_GRP_WIDE $cw $text] \
+    [jccard_n1_mod_check {matvec_int4_desc_axi(?:__parameterized[0-9]+)?} SHAPE_FAST $ah $text]]
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -283,6 +322,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     exit 0
   }
   # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl n1_checks <bw> <cw> <ah> <file>`: one CHECK line per check
+  if {[llength $argv] == 5 && [lindex $argv 0] eq "n1_checks"} {
+    lassign $argv - bw cw ah f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_n1_lever_checks $bw $cw $ah $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
   # `tclsh jccard_levers.tcl norm_checks <levers 0|1> <file>`: one CHECK line per check
   if {[llength $argv] == 3 && [lindex $argv 0] eq "norm_checks"} {
     lassign $argv - lv f

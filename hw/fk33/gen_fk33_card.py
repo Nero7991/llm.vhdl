@@ -658,6 +658,31 @@ if NORM_LEVERS_ENV == "1":
     ARGS[_i + 1:_i + 1] = ["--generic", "NORM_WIDE=true",
                            "--generic", "NORM_LANES=8"]
 
+# THE N1 LEVERS (plan docs/superpowers/plans/2026-12-02-jc-n1-levers.md; spec
+# docs/superpowers/specs/2026-12-02-jc-next-fabric-lever-design.md sections 3.2 and 3.3):
+# FK33_BW_LEVERS=1 binds B_GRP_WIDE => true (unit B's adapter on the region file's group ports,
+# rtl/gdn_bsplit.vhd GRP_WIDE) and FK33_CW_LEVERS=1 binds C_GRP_WIDE => true (unit C's).  Values
+# are bit-identical (sim/tb_llama_top_bwide.vhd, _cwide, _n1_jc pinned to their parents'
+# landmarks); only the cycles move.  One knob per lever (n1 ledger, Fable Q5), each built on top
+# of the norm lever (the shared wgmux/rgmux arms), so each needs FK33_NORM_LEVERS=1; the
+# Jungle Cat card only (gen_jc_card.py JC_BW_LEVERS / JC_CW_LEVERS); gen_pcieep.py refuses both
+# on the plain FK33 path.  STAMPED ONLY WHEN SET, for FK33_SWG_LEVERS's reason.
+BW_LEVERS_ENV = os.environ.get("FK33_BW_LEVERS") or None
+CW_LEVERS_ENV = os.environ.get("FK33_CW_LEVERS") or None
+for _n, _v in (("FK33_BW_LEVERS", BW_LEVERS_ENV), ("FK33_CW_LEVERS", CW_LEVERS_ENV)):
+    if _v not in (None, "1"):
+        sys.exit("%s must be unset or 1, got %r" % (_n, _v))
+    if _v == "1" and NORM_LEVERS_ENV != "1":
+        sys.exit("%s=1 needs FK33_NORM_LEVERS=1: the N1 levers are built on the Jungle Cat "
+                 "levers card only, on top of the norm lever (JC_BW_LEVERS / JC_CW_LEVERS need "
+                 "JC_NORM_LEVERS=1)" % _n)
+if BW_LEVERS_ENV == "1":
+    _i = ARGS.index("B_CONST_HBM=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "B_GRP_WIDE=true"]
+if CW_LEVERS_ENV == "1":
+    _i = ARGS.index("C_REAL=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "C_GRP_WIDE=true"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -680,6 +705,10 @@ if SWG_LEVERS_ENV == "1":                     # stamped only when set: see the l
     STAMP_INPUTS.append(("env", "FK33_SWG_LEVERS", SWG_LEVERS_ENV))
 if NORM_LEVERS_ENV == "1":                    # stamped only when set: see the lever above
     STAMP_INPUTS.append(("env", "FK33_NORM_LEVERS", NORM_LEVERS_ENV))
+if BW_LEVERS_ENV == "1":                      # stamped only when set: see the N1 levers
+    STAMP_INPUTS.append(("env", "FK33_BW_LEVERS", BW_LEVERS_ENV))
+if CW_LEVERS_ENV == "1":
+    STAMP_INPUTS.append(("env", "FK33_CW_LEVERS", CW_LEVERS_ENV))
 
 
 def stamp_cmd(inputs):

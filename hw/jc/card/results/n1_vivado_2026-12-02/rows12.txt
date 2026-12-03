@@ -1,0 +1,170 @@
+# N1 Vivado rows 1-2, 2026-12-02, worktree n1 at 7d9cc3c0 + this commit's census edits. Sentinel lines verbatim.
+# Vivado 2023.2, xcvu35p-fsvh2104-2L-e, synthesis only. One Vivado at a time, each under
+# hw/jc/loader/run_capped.sh MemoryHigh=11G, swap kill 20 GB. Trees snapshotted to /mnt/storage/fk33_builds/scratch/n1_vivado.
+## row 1: census_b27_bsplit.tcl -arms "on1 on1w" (gdn_bsplit at 27B, NB_ENG 1 = the card; on1w = GRP_WIDE)
+BSCENSUS_NONCE n1row1_1796257434
+BSCENSUS_ARMS on1 on1w
+BSCENSUS on1 gdn_bsplit LUT 79288 FF 54113 RAMB36 90 RAMB18 130 URAM 50 DSP 196
+BSCENSUS on1 u_gdn LUT 66082 FF 42552 RAMB36 24 RAMB18 14 URAM 2 DSP 189
+BSCENSUS on1 u_state LUT 11285 FF 10402 RAMB36 14 RAMB18 114 URAM 48 DSP 7
+BSCENSUS on1 u_jobseq LUT 55 FF 79 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BSCENSUS on1 bsplit_own LUT 1866 FF 1080 RAMB36 52 RAMB18 2 URAM 0 DSP 0
+BSMEM on1 u_mq_cv LUT 32 LUTRAM 0 FF 0 RAMB36 8 RAMB18 0 URAM 0
+BSMEM on1 u_mq_q LUT 18 LUTRAM 0 FF 0 RAMB36 8 RAMB18 0 URAM 0
+BSMEM on1 u_mb LUT 93 LUTRAM 0 FF 0 RAMB36 0 RAMB18 1 URAM 0
+BSMEM on1 u_ma LUT 95 LUTRAM 0 FF 0 RAMB36 0 RAMB18 1 URAM 0
+BSMEM on1 u_mz LUT 209 LUTRAM 0 FF 0 RAMB36 32 RAMB18 0 URAM 0
+BSMEM on1 u_my LUT 4 LUTRAM 0 FF 0 RAMB36 4 RAMB18 0 URAM 0
+BSCENSUS_SITES X7 LUT 50880 FF 101760 RAMB36 96 URAM 0 DSP 180
+BSCENSUS on1w gdn_bsplit LUT 79176 FF 54067 RAMB36 90 RAMB18 130 URAM 50 DSP 196
+BSCENSUS on1w u_gdn LUT 65839 FF 42298 RAMB36 24 RAMB18 14 URAM 2 DSP 189
+BSCENSUS on1w u_state LUT 11281 FF 10404 RAMB36 14 RAMB18 114 URAM 48 DSP 7
+BSCENSUS on1w u_jobseq LUT 56 FF 79 RAMB36 0 RAMB18 0 URAM 0 DSP 0
+BSCENSUS on1w bsplit_own LUT 2000 FF 1286 RAMB36 52 RAMB18 2 URAM 0 DSP 0
+BSMEM on1w u_mq_cv LUT 32 LUTRAM 0 FF 0 RAMB36 8 RAMB18 0 URAM 0
+BSMEM on1w u_mq_q LUT 38 LUTRAM 0 FF 0 RAMB36 8 RAMB18 0 URAM 0
+BSMEM on1w u_mb LUT 93 LUTRAM 0 FF 0 RAMB36 0 RAMB18 1 URAM 0
+BSMEM on1w u_ma LUT 95 LUTRAM 0 FF 0 RAMB36 0 RAMB18 1 URAM 0
+BSMEM on1w u_mz LUT 237 LUTRAM 0 FF 0 RAMB36 32 RAMB18 0 URAM 0
+BSMEM on1w u_my LUT 4 LUTRAM 0 FF 0 RAMB36 4 RAMB18 0 URAM 0
+BSCENSUS_FIT on1 X7 LUT need 79288 have 50880 pct 155.8
+BSCENSUS_FIT on1 X7 FF need 54113 have 101760 pct 53.2
+BSCENSUS_FIT on1 X7 RAMB36 need 155 have 96 pct 161.5
+BSCENSUS_FIT on1 X7 URAM need 50 have 0 pct 1000000000.0
+BSCENSUS_FIT on1 X7 DSP need 196 have 180 pct 108.9
+BSCENSUS_VERDICT on1 X7 no LUT RAMB36 URAM DSP
+BSCENSUS_FIT on1w X7 LUT need 79176 have 50880 pct 155.6
+BSCENSUS_FIT on1w X7 FF need 54067 have 101760 pct 53.1
+BSCENSUS_FIT on1w X7 RAMB36 need 155 have 96 pct 161.5
+BSCENSUS_FIT on1w X7 URAM need 50 have 0 pct 1000000000.0
+BSCENSUS_FIT on1w X7 DSP need 196 have 180 pct 108.9
+BSCENSUS_VERDICT on1w X7 no LUT RAMB36 URAM DSP
+BSCENSUS_DONE
+## row 1 Parameter lines (the arm's generic reached gdn_bsplit)
+      2 	Parameter GRP_WIDE bound to: 0 - type: bool 
+      2 	Parameter GRP_WIDE bound to: 1 - type: bool 
+## row 1 Block RAM Final Mapping Report, adapter memories (arm on1, then on1w)
+|gdn_bsplit_census    | mem_reg               | 48 x 2048(WRITE_FIRST) | W |   | 48 x 2048(WRITE_FIRST) |   | R | Port A and B     | 0      | 32     |                 | 
+|u_mq_cv              | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mq_q               | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mb                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_ma                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_my                 | mem_reg               | 6 K x 16(NO_CHANGE)    | W |   | 6 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 0      | 4      | 2,1,1           | 
+--
+|gdn_bsplit_census    | mem_reg               | 48 x 2048(WRITE_FIRST) | W |   | 48 x 2048(WRITE_FIRST) |   | R | Port A and B     | 0      | 32     |                 | 
+|u_mq_cv              | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mq_q               | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mb                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_ma                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_my                 | mem_reg               | 768 x 128(WRITE_FIRST) | W |   | 768 x 128(WRITE_FIRST) |   | R | Port A and B     | 0      | 4      |                 | 
+--
+sampled_peak_current=11811176448 sampled_peak_swap=3476176896 last_memory.peak=11811893248 sys_min_MemAvailable=8202162176 sys_min_SwapFree=46186668032
+## row 2: census_n1_card.tcl (the JC card module jcc_card_0 = fk33_card over fk33_llama_top at 27B, levers_off.patch, generators with the card's env)
+## try 1 (tree at 7d9cc3c0): arms off and n1 both FAIL
+N1CENSUS_NONCE n1row2_n1_1796257925
+N1CENSUS_GEN B_GRP_WIDE true
+N1CENSUS_GEN C_GRP_WIDE true
+ERROR: [Synth 8-3391] Unable to infer a block/distributed RAM for 'gcr.qg_buf_reg' because the memory pattern used is not supported. Failed to dissolve the memory into bits because the number of bits (196608) is too large. Use 'set_param synth.elaboration.rodinMoreOptions {rt::set_parameter dissolveMemorySizeLimit 196608}' to allow the memory to be dissolved into individual bits
+ERROR: [Common 17-69] Command failed: Vivado Synthesis failed
+N1CENSUS_NONCE n1row2_off_1796257877
+N1CENSUS_GEN B_GRP_WIDE (default)
+N1CENSUS_GEN C_GRP_WIDE (default)
+ERROR: [Synth 8-3391] Unable to infer a block/distributed RAM for 'gcr.qg_buf_reg' because the memory pattern used is not supported. Failed to dissolve the memory into bits because the number of bits (196608) is too large. Use 'set_param synth.elaboration.rodinMoreOptions {rt::set_parameter dissolveMemorySizeLimit 196608}' to allow the memory to be dissolved into individual bits
+ERROR: [Common 17-69] Command failed: Vivado Synthesis failed
+## try 2: constant guard on the wide writes (arm off, arm bw = B_GRP_WIDE only); try 3: + word-memory planes (arm cfix = B and C wide, the N1 card)
+N1CENSUS_NONCE n1row2_off_1796258052
+N1CENSUS_GEN B_GRP_WIDE (default)
+N1CENSUS_GEN C_GRP_WIDE (default)
+N1CENSUS off TOTAL LUT 257994 LUTRAM 29242 FF 220657 RAMB36 337 RAMB18 196 URAM 50 DSP 589
+N1MEM off qg_buf RAMB36 6 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM off kin_buf RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM off vin_buf RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM off u_cyb RAMB36 0 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM off u_mq_cv RAMB36 8 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM off u_mq_q RAMB36 8 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM off u_mb RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM off u_ma RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM off u_mz RAMB36 32 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM off u_my RAMB36 4 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1CENSUS_DONE
+N1CENSUS_NONCE n1row2_cfix_1796259029
+N1CENSUS_GEN B_GRP_WIDE true
+N1CENSUS_GEN C_GRP_WIDE true
+N1CENSUS cfix TOTAL LUT 256159 LUTRAM 26170 FF 221259 RAMB36 346 RAMB18 194 URAM 50 DSP 588
+N1MEM cfix qg_buf RAMB36 0 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix kin_buf RAMB36 0 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix vin_buf RAMB36 0 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_cyb RAMB36 4 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_mq_cv RAMB36 8 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_mq_q RAMB36 8 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_mb RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_ma RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_mz RAMB36 32 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM cfix u_my RAMB36 4 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1CENSUS_DONE
+N1CENSUS_NONCE n1row2_bw_1796258535
+N1CENSUS_GEN B_GRP_WIDE true
+N1CENSUS_GEN C_GRP_WIDE (default)
+N1CENSUS bw TOTAL LUT 258743 LUTRAM 29242 FF 220953 RAMB36 337 RAMB18 196 URAM 50 DSP 588
+N1MEM bw qg_buf RAMB36 6 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM bw kin_buf RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM bw vin_buf RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_cyb RAMB36 0 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_mq_cv RAMB36 8 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_mq_q RAMB36 8 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_mb RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_ma RAMB36 0 RAMB18 1 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_mz RAMB36 32 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1MEM bw u_my RAMB36 4 RAMB18 0 LUTRAM_MACROS 0 FF 0
+N1CENSUS_DONE
+## row 2 Parameter lines
+off: 
+bw:  Parameter B_GRP_WIDE bound to: 1 - type: bool ;
+cfix:  Parameter B_GRP_WIDE bound to: 1 - type: bool ; Parameter C_GRP_WIDE bound to: 1 - type: bool ;
+## row 2 Block RAM Final Mapping Report, gcr and B adapter rows
+-- off
+|u_mq_cv              | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mq_q               | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mb                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_ma                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_my                 | mem_reg               | 6 K x 16(NO_CHANGE)    | W |   | 6 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 0      | 4      | 2,1,1           | 
+|fk33_llama_top__GCB2 | gcr.vin_buf_reg       | 1 K x 16(READ_FIRST)   | W |   | 1 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 1      | 0      | 1               | 
+|fk33_llama_top__GCB2 | gcr.kin_buf_reg       | 1 K x 16(READ_FIRST)   | W |   | 1 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 1      | 0      | 1               | 
+|fk33_llama_top__GCB2 | gcr.qg_buf_reg        | 12 K x 16(READ_FIRST)  | W |   | 12 K x 16(WRITE_FIRST) |   | R | Port A and B     | 1      | 6      | 3,2,1,1         | 
+-- bw
+|u_mq_cv              | mem_reg                 | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mq_q               | mem_reg                 | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mb                 | mem_reg                 | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_ma                 | mem_reg                 | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_my                 | mem_reg                 | 768 x 128(WRITE_FIRST) | W |   | 768 x 128(WRITE_FIRST) |   | R | Port A and B     | 0      | 4      |                 | 
+|fk33_llama_top__GCB3 | gcr.vin_buf_reg         | 1 K x 16(READ_FIRST)   | W |   | 1 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 1      | 0      | 1               | 
+|fk33_llama_top__GCB3 | gcr.kin_buf_reg         | 1 K x 16(READ_FIRST)   | W |   | 1 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 1      | 0      | 1               | 
+|fk33_llama_top__GCB3 | gcr.qg_buf_reg          | 12 K x 16(READ_FIRST)  | W |   | 12 K x 16(WRITE_FIRST) |   | R | Port A and B     | 1      | 6      | 3,2,1,1         | 
+-- cfix
+|u_mq_cv              | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mq_q               | mem_reg               | 2 K x 64(WRITE_FIRST)  | W |   | 2 K x 64(WRITE_FIRST)  |   | R | Port A and B     | 0      | 8      |                 | 
+|u_mb                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_ma                 | mem_reg               | 48 x 16(WRITE_FIRST)   |   | R | 48 x 16(NO_CHANGE)     | W |   | Port A and B     | 1      | 0      | 1               | 
+|u_my                 | mem_reg               | 768 x 128(WRITE_FIRST) | W |   | 768 x 128(WRITE_FIRST) |   | R | Port A and B     | 0      | 4      |                 | 
+|fk33_llama_top__GCB0 | gcr.gamw.qgw_mem_reg  | 1 K x 128(READ_FIRST)  | W |   | 1 K x 128(WRITE_FIRST) |   | R | Port A and B     | 1      | 7      | 2,2,2,1,1       | 
+|fk33_llama_top__GCB0 | gcr.gamw.kiw_mem_reg  | 128 x 128(READ_FIRST)  | W |   | 128 x 128(WRITE_FIRST) |   | R | Port A and B     | 0      | 2      |                 | 
+|fk33_llama_top__GCB0 | gcr.gamw.viw_mem_reg  | 128 x 128(READ_FIRST)  | W |   | 128 x 128(WRITE_FIRST) |   | R | Port A and B     | 0      | 2      |                 | 
+|\gcr.gcyb.u_cyb      | mem_reg               | 768 x 128(READ_FIRST)  | W |   | 768 x 128(WRITE_FIRST) |   | R | Port A and B     | 0      | 4      |                 | 
+## jccard_normw1 jcc_card_0 (the card on silicon, same configuration as arm off): utilization and gcr rows
+| CLB LUTs*                  | 257288 |     0 |          0 |    871680 | 29.52 |
+|   LUT as Memory            |  29242 |     0 |          0 |    403200 |  7.25 |
+| CLB Registers              | 220337 |     0 |          0 |   1743360 | 12.64 |
+|   RAMB36/FIFO*    |  337 |     0 |          0 |      1344 | 25.07 |
+|   RAMB18          |  196 |     0 |          0 |      2688 |  7.29 |
+| URAM              |   50 |     0 |          0 |       640 |  7.81 |
+| DSPs           |  589 |     0 |          0 |      5952 |  9.90 |
+|fk33_llama_top__GCB3 | gcr.vin_buf_reg         | 1 K x 16(READ_FIRST)   | W |   | 1 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 1      | 0      | 1               | 
+|fk33_llama_top__GCB3 | gcr.kin_buf_reg         | 1 K x 16(READ_FIRST)   | W |   | 1 K x 16(WRITE_FIRST)  |   | R | Port A and B     | 1      | 0      | 1               | 
+|fk33_llama_top__GCB3 | gcr.qg_buf_reg          | 12 K x 16(READ_FIRST)  | W |   | 12 K x 16(WRITE_FIRST) |   | R | Port A and B     | 1      | 6      | 3,2,1,1         | 
+## row 2 memory
+sampled_peak_current=3794071552 sampled_peak_swap=0 last_memory.peak=3799973888 sys_min_MemAvailable=15863738368 sys_min_SwapFree=49660862464
+sampled_peak_current=11811155968 sampled_peak_swap=5058088960 last_memory.peak=11812151296 sys_min_MemAvailable=7801769984 sys_min_SwapFree=44612349952
+sampled_peak_current=11811221504 sampled_peak_swap=5871181824 last_memory.peak=11812352000 sys_min_MemAvailable=7573458944 sys_min_SwapFree=43798700032
+synth_design: Time (s): cpu = 00:06:49 ; elapsed = 00:06:59 . Memory (MB): peak = 6016.648 ; gain = 4672.938 ; free physical = 8433 ; free virtual = 61134
+synth_design: Time (s): cpu = 00:06:41 ; elapsed = 00:06:51 . Memory (MB): peak = 6076.344 ; gain = 4743.594 ; free physical = 8613 ; free virtual = 61360
+synth_design: Time (s): cpu = 00:06:42 ; elapsed = 00:06:54 . Memory (MB): peak = 5982.711 ; gain = 4642.523 ; free physical = 8175 ; free virtual = 60909

@@ -149,7 +149,20 @@ entity gdn_bsplit is
     -- and Vivado then terminates abnormally (signal 11).  This generic is the
     -- control that separates "the block is unsynthesisable" from "the block is
     -- unsynthesisable AT THIS SIZE", which are different findings.
-    MAXROWS_OVR : natural := 0
+    MAXROWS_OVR : natural := 0;
+    -- THE B ADAPTER ON THE REGION FILE'S GROUP PORTS (plan 2026-12-02-jc-n1-levers Task 5;
+    -- spec 2026-12-02-jc-next-fabric-lever-design section 3.2, lever 2).  llama_top's
+    -- B_GRP_WIDE.  FALSE: `bp` reads one element a cycle over the element port, as before,
+    -- and every bg_* output is a constant.  TRUE: q/k/v and z are read as LANES-element
+    -- groups of R_QKV and R_Z at ONE group address (the group read port's two operand
+    -- regions), beta with alpha the same way, and y is drained a group a cycle through the
+    -- group write port.  Only clk_core logic changes: every bclk-side read face (the conv
+    -- taps, the column refill, the scalars, z) sees the same memories at the same word
+    -- widths, except u_my's word (LANES elements under the lever, written per element on
+    -- bclk exactly as before).  LANES and GA_W are llama_top's.
+    GRP_WIDE    : boolean  := false;
+    LANES       : positive := 8;
+    GA_W        : positive := 12
   );
   port(
     clk : in std_logic;
@@ -266,6 +279,21 @@ entity gdn_bsplit is
     b_exp_seg    : out unsigned(1 downto 0);
     f_lost_b     : out std_logic;
 
+    -- ---- GRP_WIDE: the group faces (constants when GRP_WIDE is false) ----
+    -- read: ONE group address, two operand regions; data two edges after the request, as
+    -- the element port's.  write: one region, LANES lanes, per-lane enables.
+    bg_ren       : out std_logic;
+    bg_rega      : out unsigned(7 downto 0);
+    bg_regb      : out unsigned(7 downto 0);
+    bg_raddr     : out unsigned(GA_W-1 downto 0);
+    bg_xdata     : in  std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    bg_edata     : in  std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    bg_we        : out std_logic;
+    bg_wreg      : out unsigned(7 downto 0);
+    bg_waddr     : out unsigned(GA_W-1 downto 0);
+    bg_wbe       : out std_logic_vector(LANES-1 downto 0);
+    bg_wdata     : out std_logic_vector(LANES*MANT_W-1 downto 0);
+
     -- ---- the split's two clocks (not in ooc_gdnadapt's seam) ----
     -- b_aclk: aclk_a, the store's movers and the bst_* master.  b_bclk: bclk, the block.
     b_aclk       : in  std_logic;
@@ -289,6 +317,33 @@ architecture rtl of gdn_bsplit is
   constant bad_bsplit_needs_state_axi   : natural := 0 - boolean'pos(not B_STATE_AXI);
   constant bad_bsplit_qkv_not_lane_aligned : natural
          := 0 - boolean'pos(((KH*DM) mod CL) /= 0 or ((VH*DM) mod CL) /= 0);
+
+  -- GRP_WIDE's geometry.  QGL: elements per qkv memory write -- the conv lane count, capped
+  -- at LANES (ruling in the n1 ledger, Fable Q1: the qkv words stay CL elements so no bclk
+  -- read face changes; at CL 4 a region group feeds two writes).  SUB: writes per group.
+  -- ZGL: z elements per write (u_mz's word is DM elements).  YBLK: u_my's word.
+  function pick(c : boolean; a, b : positive) return positive is
+  begin
+    if c then return a; end if;
+    return b;
+  end function;
+  constant QGL  : positive := pick(GRP_WIDE, minimum(CL, LANES), 1);
+  constant SUB  : positive := LANES / QGL;
+  constant ZGL  : positive := pick(GRP_WIDE, LANES, 1);
+  constant YBLK : positive := pick(GRP_WIDE, LANES, 1);
+  constant QG   : positive := (QKVN + LANES - 1) / LANES;  -- qkv groups
+  constant ZG   : positive := (VH*DM + LANES - 1) / LANES; -- z groups
+  constant YW   : positive := (VH*DM + YBLK - 1) / YBLK;   -- y words
+  -- the lever's pins, against the configuration asked for (CHK_SWG_WIDE's idiom): the
+  -- qkv write must nest in both the group and the qkv word; z is paired with qkv so it may
+  -- not be longer; z groups must not straddle u_mz's DM-element word; the stand-in arm
+  -- (B_SRC_REAL false) reads only z and has no group path.
+  constant bad_bwide_lane_nest : natural
+         := 0 - boolean'pos(GRP_WIDE) * ((LANES mod minimum(CL, LANES)) + (CL mod minimum(CL, LANES)));
+  constant bad_bwide_z_longer_than_qkv : natural
+         := 0 - boolean'pos(GRP_WIDE and VH*DM > QKVN);
+  constant bad_bwide_z_word : natural := 0 - boolean'pos(GRP_WIDE) * (DM mod LANES);
+  constant bad_bwide_needs_src_real : natural := 0 - boolean'pos(GRP_WIDE and not B_SRC_REAL);
 
   constant QW  : positive := QKVN / CL;        -- qkv words of CL elements
   constant QB1 : natural  := (KH*DM) / CL;     -- first word of segment k
@@ -326,11 +381,25 @@ architecture rtl of gdn_bsplit is
 
   type qexp_t is array (0 to 2) of signed(7 downto 0);
 
+  -- u_my's word as a LANES-lane group.  A function and not a slice: with GRP_WIDE false the
+  -- word is ONE element and a LANES-wide slice of it would be out of range in text that is
+  -- never executed, which a synthesis front end may still refuse.
+  function ygrp(v : std_logic_vector) return std_logic_vector is
+    variable r : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    variable t : std_logic_vector(v'length-1 downto 0) := v;
+  begin
+    for i in 0 to LANES*MANT_W-1 loop
+      if i < v'length then r(i) := t(i); end if;
+    end loop;
+    return r;
+  end function;
+
   -- address widths of the five memories
   constant AW_Q  : natural := clog2(QKVN);     -- qkv element write address
   constant RW_Q  : natural := clog2(QW);       -- qkv word read address
   constant AW_V  : natural := clog2(VH);       -- alpha/beta (one element per word)
   constant AW_Y  : natural := clog2(NY);       -- z element write, y element both ports
+  constant AW_YR : natural := clog2(YW);       -- y word read (AW_Y when YBLK is 1)
 
   -- ================= clk (clk_core): the adapter ======================================
   signal rdy  : std_logic := '1';
@@ -363,8 +432,25 @@ architecture rtl of gdn_bsplit is
   signal x_dn   : std_logic;
   -- the y drain's read address (one element of prefetch)
   signal yra : natural range 0 to NY-1 := 0;
-  signal yra_v : std_logic_vector(AW_Y-1 downto 0);
-  signal yrd : std_logic_vector(15 downto 0);
+  signal yra_v : std_logic_vector(AW_YR-1 downto 0);
+  signal yrd : std_logic_vector(YBLK*16-1 downto 0);
+  -- GRP_WIDE: the group faces' registers and the memories' group writes
+  signal bg_ren_l, bg_we_l : std_logic := '0';
+  signal bg_rega_l, bg_regb_l, bg_wreg_l : unsigned(7 downto 0) := (others => '0');
+  signal bg_raddr_l, bg_waddr_l : unsigned(GA_W-1 downto 0) := (others => '0');
+  signal bg_wbe_l   : std_logic_vector(LANES-1 downto 0) := (others => '0');
+  signal bg_wdata_l : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+  signal mq_we : std_logic;
+  signal mq_gwe, mz_gwe, mb_gwe, ma_gwe : std_logic := '0';
+  signal mq_gaddr, mz_gaddr, mb_gaddr, ma_gaddr : std_logic_vector(15 downto 0)
+         := (others => '0');
+  signal mq_gdata : std_logic_vector(QGL*16-1 downto 0) := (others => '0');
+  signal mz_gdata : std_logic_vector(ZGL*16-1 downto 0) := (others => '0');
+  signal mz_gbe   : std_logic_vector(ZGL-1 downto 0) := (others => '0');
+  signal mb_gdata, ma_gdata : std_logic_vector(15 downto 0) := (others => '0');
+  -- (constants as signals: GHDL 1.0 mcode dies, trans.adb:553, on an aggregate actual)
+  signal mq_gbe : std_logic_vector(QGL-1 downto 0) := (others => '1');
+  signal one_be : std_logic_vector(0 downto 0) := "1";
   -- resets and level synchronisers into clk
   signal bs1, bs2 : std_logic := '1';
   signal xhold : std_logic := '1';
@@ -500,6 +586,15 @@ begin
   b_exp_region <= exp_reg_l;
   b_exp_seg    <= exp_seg_l;
   f_lost_b     <= f_lost_q;
+  bg_ren   <= bg_ren_l;
+  bg_rega  <= bg_rega_l;
+  bg_regb  <= bg_regb_l;
+  bg_raddr <= bg_raddr_l;
+  bg_we    <= bg_we_l;
+  bg_wreg  <= bg_wreg_l;
+  bg_waddr <= bg_waddr_l;
+  bg_wbe   <= bg_wbe_l;
+  bg_wdata <= bg_wdata_l;
 
   -- ==== resets ========================================================================
   brp : process(b_bclk) is
@@ -579,39 +674,49 @@ begin
 
   -- qkv, read by the conv tap face (cv_seg/cv_grp: the address registered by the memory
   -- on the edge cvq_* are, data the cycle after, as cvaddr_p/cvdata_p gave) ...
+  -- (GRP_WIDE: written QGL elements a cycle through the group port; the element write is
+  -- held at '0' by construction, so act_mem_dp's one-writer rule holds structurally.)
+  mq_we <= m_we_q when not GRP_WIDE else '0';
   u_mq_cv : entity work.act_mem_dp
-    generic map(ELEMS => QKVN, BLK => CL, W => 16, GL => 1)
-    port map(wclk => clk, we => m_we_q, waddr => mq_wa, wdata => m_data,
+    generic map(ELEMS => QKVN, BLK => CL, W => 16, GL => QGL)
+    port map(wclk => clk, we => mq_we, waddr => mq_wa, wdata => m_data,
+             gwe => mq_gwe, gaddr => mq_gaddr, gdata => mq_gdata, gbe => mq_gbe,
              rclk => b_bclk, rbaddr => cv_wa_v, rdata => qrd_cv);
   -- ... and by gdn_job_seq's column refill (q_seg/q_grp: registered data, as qcol_p gave).
   -- Two copies with one reader each: one read site per memory keeps it a BRAM template.
   u_mq_q : entity work.act_mem_dp
-    generic map(ELEMS => QKVN, BLK => CL, W => 16, GL => 1)
-    port map(wclk => clk, we => m_we_q, waddr => mq_wa, wdata => m_data,
+    generic map(ELEMS => QKVN, BLK => CL, W => 16, GL => QGL)
+    port map(wclk => clk, we => mq_we, waddr => mq_wa, wdata => m_data,
+             gwe => mq_gwe, gaddr => mq_gaddr, gdata => mq_gdata, gbe => mq_gbe,
              rclk => b_bclk, rbaddr => q_wa_v, rdata => qrd_q);
   -- beta and alpha, read at sc_head (data the cycle after, as scq/scdrv gave).
   u_mb : entity work.act_mem_dp
     generic map(ELEMS => VH, BLK => 1, W => 16, GL => 1)
     port map(wclk => clk, we => m_we_b, waddr => mv_wa, wdata => m_data,
+             gwe => mb_gwe, gaddr => mb_gaddr, gdata => mb_gdata, gbe => one_be,
              rclk => b_bclk, rbaddr => sc_head_v, rdata => berd);
   u_ma : entity work.act_mem_dp
     generic map(ELEMS => VH, BLK => 1, W => 16, GL => 1)
     port map(wclk => clk, we => m_we_a, waddr => mv_wa, wdata => m_data,
+             gwe => ma_gwe, gaddr => ma_gaddr, gdata => ma_gdata, gbe => one_be,
              rclk => b_bclk, rbaddr => sc_head_v, rdata => alrd);
   -- z, one word of DM elements per value head (gb_real's zbw).
   u_mz : entity work.act_mem_dp
-    generic map(ELEMS => NY, BLK => DM, W => 16, GL => 1)
+    generic map(ELEMS => NY, BLK => DM, W => 16, GL => ZGL)
     port map(wclk => clk, we => m_we_z, waddr => mz_wa, wdata => m_data,
+             gwe => mz_gwe, gaddr => mz_gaddr, gdata => mz_gdata, gbe => mz_gbe,
              rclk => b_bclk, rbaddr => zra_v, rdata => zrd);
   -- y, written by the block's un-refusable stream, drained on clk (gb_real's ybs).
+  -- (GRP_WIDE: a word of LANES elements, so the drain reads a whole group a cycle; the
+  -- bclk side still writes one element per y_valid through the element port.)
   u_my : entity work.act_mem_dp
-    generic map(ELEMS => NY, BLK => 1, W => 16, GL => 1)
+    generic map(ELEMS => NY, BLK => YBLK, W => 16, GL => 1)
     port map(wclk => b_bclk, we => y_we, waddr => yw_a, wdata => std_logic_vector(y_mant),
              rclk => clk, rbaddr => yra_v, rdata => yrd);
 
   sc_head_v <= std_logic_vector(to_unsigned(sc_head, AW_V));
   zra_v     <= std_logic_vector(to_unsigned(zra, clog2(VH)));
-  yra_v     <= std_logic_vector(to_unsigned(yra, AW_Y));
+  yra_v     <= std_logic_vector(to_unsigned(yra, AW_YR));
   y_we      <= '1' when y_valid = '1' and ycnt_s < NY else '0';
   yw_a      <= std_logic_vector(to_unsigned(ycnt_s mod 2**AW_Y, AW_Y));
   cv_wa_v   <= std_logic_vector(to_unsigned(cv_wa, RW_Q));
@@ -636,16 +741,25 @@ begin
 
   -- ==== clk: the adapter (gb_real's bp, buffers moved out) ============================
   bp : process(clk) is
-    type st_t is (S_IDLE, S_QRD, S_BRD, S_ARD, S_ZRD, S_XGO, S_XW, S_DRAIN, S_DONE);
+    type st_t is (S_IDLE, S_QRD, S_BRD, S_ARD, S_ZRD, S_XGO, S_XW, S_DRAIN, S_DONE,
+                  S_WQZ, S_WBA, S_WAE, S_WDRAIN);
     variable st : st_t := S_IDLE;
     variable j_dst, j_rows, j_lay : natural := 0;
     variable k : natural := 0;
+    -- GRP_WIDE: issue counters (group, sub-write) and write counters, the write stream being
+    -- the issue stream two edges later; j_ng the drain's group count
+    variable ig, iss, wg, ws, j_ng : natural := 0;
+    variable xv : std_logic_vector(LANES*MANT_W-1 downto 0);
+    variable qh, eh : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    variable wd : natural;
   begin
     if rising_edge(clk) then
       ur_en_l <= '0';
       uw_en_l <= '0';
       m_we_q <= '0'; m_we_b <= '0'; m_we_a <= '0'; m_we_z <= '0';
       x_go_p <= '0';
+      bg_ren_l <= '0'; bg_we_l <= '0';
+      mq_gwe <= '0'; mz_gwe <= '0'; mb_gwe <= '0'; ma_gwe <= '0';
       -- the sticky flags (cleared below when a start carries them)
       if b_seq_rst = '1' then f_srst <= '1'; end if;
       if tok_done_i = '1' and tok_ack = '1' then
@@ -674,7 +788,14 @@ begin
           rdy     <= '0';
           k       := 0;
           yra     <= 0;
-          if B_SRC_REAL then
+          ig := 0; iss := 0; wg := 0; ws := 0;
+          j_ng := (j_rows + LANES - 1) / LANES;
+          if GRP_WIDE then
+            -- z's exponent is read at the end of S_WQZ (B_SRC_REAL is pinned true)
+            st := S_WQZ;
+            exp_reg_l <= to_unsigned(R_Z, 8);
+            exp_seg_l <= "00";
+          elsif B_SRC_REAL then
             st := S_QRD;
             exp_reg_l <= to_unsigned(R_QKV, 8);
             exp_seg_l <= "00";
@@ -798,8 +919,13 @@ begin
             if x_dn = '1' then
               k    := 0;
               yexp <= resize(byexp, EXP_W);
+              if GRP_WIDE then
+                if YW > 1 then yra <= 1; end if;
+                if j_dst < NREGION then st := S_WDRAIN; else st := S_DONE; end if;
+              else
               if NY > 1 then yra <= 1; end if;
               if j_dst < NREGION then st := S_DRAIN; else st := S_DONE; end if;
+              end if;
             end if;
 
           when S_DRAIN =>
@@ -809,6 +935,114 @@ begin
             if k < NY then uw_data_l <= resize(signed(yrd), MANT_W); end if;
             if k + 2 < NY then yra <= k + 2; end if;
             if k = j_rows-1 then st := S_DONE; else k := k + 1; end if;
+
+          -- ==== GRP_WIDE (plan 2026-12-02-jc-n1-levers Task 5) ============================
+          -- q/k/v and z, ONE group address in TWO regions (R_QKV, R_Z).  A group is read
+          -- every SUB cycles; its data arrives two edges later on bg_xdata / bg_edata and is
+          -- written QGL qkv elements a cycle into both qkv memories (word wg*SUB+ws, the same
+          -- word the element loop's element addresses land in), and on its first sub-write
+          -- the z group whole into u_mz while z has groups left (ZG <= QG by the pin; the
+          -- groups past z are read as the region file's pad and NOT written: Fable Q6.1).
+          when S_WQZ =>
+            if ig < QG and iss = 0 then
+              bg_ren_l   <= '1';
+              bg_rega_l  <= to_unsigned(R_QKV, 8);
+              bg_regb_l  <= to_unsigned(R_Z, 8);
+              bg_raddr_l <= to_unsigned(ig, GA_W);
+            end if;
+            if iss = SUB-1 then iss := 0; ig := ig + 1; else iss := iss + 1; end if;
+            if k >= 2 then
+              if ws = 0 then
+                xv := bg_xdata;
+                qh := bg_xdata;
+                if wg < ZG then
+                  mz_gwe   <= '1';
+                  mz_gaddr <= std_logic_vector(to_unsigned(wg, 16));
+                  mz_gdata <= bg_edata(ZGL*16-1 downto 0);
+                  for i in 0 to ZGL-1 loop
+                    if wg*LANES + i < NY then mz_gbe(i) <= '1'; else mz_gbe(i) <= '0'; end if;
+                  end loop;
+                end if;
+              else
+                xv := qh;
+              end if;
+              wd := wg*SUB + ws;
+              if wd < QKVN / QGL then
+                mq_gwe   <= '1';
+                mq_gaddr <= std_logic_vector(to_unsigned(wd, 16));
+                mq_gdata <= xv((ws+1)*QGL*16-1 downto ws*QGL*16);
+              end if;
+              if ws = SUB-1 then ws := 0; wg := wg + 1; else ws := ws + 1; end if;
+            end if;
+            if k = QG*SUB + 1 then
+              z_exp_c <= resize(exp_rd_data, 8);
+              k := 0; ig := 0; wg := 0; iss := 0; ws := 0;
+              exp_reg_l <= to_unsigned(R_BETA, 8);
+              st := S_WBA;
+            else
+              k := k + 1;
+            end if;
+
+          -- beta with alpha, ONE group address in R_BETA and R_ALPHA; each memory takes one
+          -- element a cycle through its own group port (GL 1), so the two fill in parallel.
+          when S_WBA =>
+            if k < VH and iss = 0 then
+              bg_ren_l   <= '1';
+              bg_rega_l  <= to_unsigned(R_BETA, 8);
+              bg_regb_l  <= to_unsigned(R_ALPHA, 8);
+              bg_raddr_l <= to_unsigned(ig, GA_W);
+              ig := ig + 1;
+            end if;
+            if iss = LANES-1 then iss := 0; else iss := iss + 1; end if;
+            if k >= 2 then
+              if ws = 0 then
+                qh := bg_xdata; eh := bg_edata;
+              end if;
+              if ws = 0 then xv := bg_xdata; else xv := qh; end if;
+              mb_gwe   <= '1';
+              mb_gaddr <= std_logic_vector(to_unsigned(k-2, 16));
+              mb_gdata <= xv((ws+1)*16-1 downto ws*16);
+              if ws = 0 then xv := bg_edata; else xv := eh; end if;
+              ma_gwe   <= '1';
+              ma_gaddr <= std_logic_vector(to_unsigned(k-2, 16));
+              ma_gdata <= xv((ws+1)*16-1 downto ws*16);
+              if ws = LANES-1 then ws := 0; else ws := ws + 1; end if;
+            end if;
+            if k = VH+1 then
+              assert exp_rd_valid = '1'
+                report "gdn_bsplit: unit B read R_BETA's exponent before "
+                     & "anything captured it."
+                severity error;
+              bet_e <= resize(exp_rd_data, 8);
+              k := 0;
+              exp_reg_l <= to_unsigned(R_ALPHA, 8);
+              st := S_WAE;
+            else
+              k := k + 1;
+            end if;
+
+          -- alpha's exponent, one edge after the exponent region changed (the read is
+          -- combinational from the registered region, as every phase boundary above)
+          when S_WAE =>
+            assert exp_rd_valid = '1'
+              report "gdn_bsplit: unit B read R_ALPHA's exponent before "
+                   & "anything captured it."
+              severity error;
+            alp_e <= resize(exp_rd_data, 8);
+            st := S_XGO;
+
+          -- y, a group of LANES rows a cycle from u_my's word k (prefetched two ahead, as
+          -- S_DRAIN prefetches an element), lanes past j_rows masked
+          when S_WDRAIN =>
+            bg_we_l    <= '1';
+            bg_wreg_l  <= to_unsigned(j_dst, 8);
+            bg_waddr_l <= to_unsigned(k, GA_W);
+            bg_wdata_l <= ygrp(yrd);
+            for i in 0 to LANES-1 loop
+              if k*LANES + i < j_rows then bg_wbe_l(i) <= '1'; else bg_wbe_l(i) <= '0'; end if;
+            end loop;
+            if k + 2 < YW then yra <= k + 2; end if;
+            if k = j_ng-1 then st := S_DONE; else k := k + 1; end if;
 
           when S_DONE =>
             dn <= '1';
@@ -821,6 +1055,58 @@ begin
       end if;
     end if;
   end process;
+
+  -- synthesis translate_off
+  -- THE ADAPTER'S CYCLE MODEL, CHECKED PER JOB (plan 2026-12-02-jc-n1-levers Task 8).  From
+  -- the issue edge to the start pulse (the prefetch) and from the crossed done to `dn` (the
+  -- drain), against the state machine's own arithmetic, in BOTH configurations: narrow
+  -- QKVN + 2*VH + NY + 9 and j_rows + 2 (the spec's 22,634 model at the 27B shape), wide
+  -- QG*SUB + VH + 6 and ceil(j_rows/LANES) + 2.  A wide arm that falls back to fewer lanes,
+  -- reads late or stalls fails the row here instead of passing slow.  B_SRC_REAL only (the
+  -- stand-in arm reads z alone and is not modelled).  Simulation only.
+  bcyc : process(clk) is
+    variable cyc, t0, t1, pre, rows : integer := 0;
+    variable inj, dr : boolean := false;
+    variable wpre, wdr : integer;
+  begin
+    if rising_edge(clk) then
+      cyc := cyc + 1;
+      if rst = '1' then
+        inj := false; dr := false;
+      else
+        if job_b = '1' then
+          t0 := cyc; inj := true;
+          rows := to_integer(job_n_rows(15 downto 0));
+        end if;
+        if inj and x_go_p = '1' then
+          pre := cyc - t0;
+        end if;
+        if inj and x_dn = '1' then
+          t1 := cyc; dr := true;
+        end if;
+        if inj and dr and dn = '1' then
+          if GRP_WIDE then
+            wpre := QG*SUB + VH + 6;
+            wdr  := (rows + LANES - 1) / LANES + 2;
+          else
+            wpre := QKVN + 2*VH + NY + 9;
+            wdr  := rows + 2;
+          end if;
+          report "gdn_bsplit: BW_CYC wide " & boolean'image(GRP_WIDE)
+               & " pre " & integer'image(pre) & " want " & integer'image(wpre)
+               & " drain " & integer'image(cyc - t1) & " want " & integer'image(wdr)
+               & " rows " & integer'image(rows);
+          assert not B_SRC_REAL or (pre = wpre and cyc - t1 = wdr)
+            report "gdn_bsplit: the B adapter's prefetch or drain is not the cycle model's "
+                 & "(BW_CYC above).  A lever that moves no number must still move the cycles "
+                 & "it claims."
+            severity failure;
+          inj := false; dr := false;
+        end if;
+      end if;
+    end if;
+  end process;
+  -- synthesis translate_on
 
   -- ==== b_bclk: the capture sequencer, the z handshake, the y sink (R27) ==============
   bq : process(b_bclk) is

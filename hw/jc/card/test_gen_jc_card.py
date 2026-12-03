@@ -1465,3 +1465,95 @@ def test_norm_levers_card_is_jc_compares_with_the_stamp_row_present_only_when_on
         f = tmp_path / "c.vhd"
         f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
         assert G.card_is_jc(str(f), env)[0] is want, (env, want)
+
+
+# ---- plan 2026-12-02-jc-n1-levers Task 15: JC_BW_LEVERS / JC_CW_LEVERS / JC_AH_LEVERS -----
+# sha256[:16] of every output with the norm lever on and the N1 knobs off, from the generator
+# BEFORE this change (e7e1fc7e, the merge base of branch n1, MEASURED 2026-12-02 in a
+# git-archive snapshot that also reproduced _NORM_OFF_SHA); with the pins above they pin every
+# N1-levers-off card.
+_N1_OFF_SHA = {("normon", "tcl"): "a8745624769992b9", ("normon", "xdc"): "9d810156e30a03a8",
+               ("normon", "top"): "38bff90ee58ea59c"}
+_N1_KNOBS = ("JC_BW_LEVERS", "JC_CW_LEVERS", "JC_AH_LEVERS")
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_n1_levers_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + list(_SWG_OFF_ENVS.items()) + [("swgon", _SWGON)]
+            + [("normon", _NORMON)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, **{k: value for k in _N1_KNOBS})
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+@pytest.mark.parametrize("knob", _N1_KNOBS)
+def test_n1_levers_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch, knob):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs", lambda env=None: real(env) + [("env", knob, None)])
+    for kind, t in _outputs(_NORMON).items():
+        assert _sha16(t) != _N1_OFF_SHA[("normon", kind)], kind
+
+
+@pytest.mark.parametrize("knob", ["JC_BW_LEVERS", "JC_CW_LEVERS"])
+def test_n1_bw_cw_on_differs_only_in_the_stamp(knob):
+    # B and C reach the card top's generics through gen_fk33_card.py (FK33_BW/CW_LEVERS); in
+    # gen_jc_card.py's own outputs they are stamp rows and nothing else
+    on, off = _outputs(dict(_NORMON, **{knob: "1"})), _outputs(_NORMON)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in added + removed), (kind, added, removed)
+        assert any(re.search(r"env\s+%s\s*=\s*1$" % knob, l) for l in added), (kind, added)
+
+
+def test_n1_ah_on_sets_and_reads_back_shape_fast_and_nothing_else():
+    on, off = _outputs(dict(_NORMON, JC_AH_LEVERS="1")), _outputs(_NORMON)
+    for kind in ("xdc", "top"):
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        assert all(re.match(r"^(#|--)", l) for l in b if l not in a), kind
+    a, b = off["tcl"].split("\n"), on["tcl"].split("\n")
+    code = [l for l in b if l not in a and not l.startswith("#")]
+    assert code == ["set_property CONFIG.SHAPE_FAST {true} [get_bd_cells %s]" % P.ENG_CELL,
+                    "jcc_want %s SHAPE_FAST true" % P.ENG_CELL], code
+    assert [l for l in a if l not in b and not l.startswith("#")] == []
+    assert "SHAPE_FAST" not in off["tcl"]
+
+
+@pytest.mark.parametrize("knob,fk33", [("JC_BW_LEVERS", "FK33_BW_LEVERS"),
+                                       ("JC_CW_LEVERS", "FK33_CW_LEVERS"),
+                                       ("JC_AH_LEVERS", None)])
+def test_n1_levers_reach_jc_card_env_and_need_norm_levers(knob, fk33):
+    fn = {"JC_BW_LEVERS": G.bw_levers, "JC_CW_LEVERS": G.cw_levers,
+          "JC_AH_LEVERS": G.ah_levers}[knob]
+    on_env = dict(_NORMON, **{knob: "1"})
+    assert fn({}) is False and fn(_NORMON) is False and fn(on_env) is True
+    on = G.jc_card_env(on_env)
+    if fk33:
+        assert on[fk33] == "1"
+        assert {k: v for k, v in on.items() if k != fk33} == G.jc_card_env(_NORMON)
+    else:
+        assert on == G.jc_card_env(_NORMON)     # the hoist is the engine's, not the card top's
+    assert ("env", knob, "1") in G.stamp_inputs(on_env)
+    assert all(n != knob for _, n, _ in G.stamp_inputs(_NORMON))
+    for bad, msg in ((dict(_SWGON, **{knob: "1"}), "%s=1 needs JC_NORM_LEVERS=1" % knob),
+                     ({knob: "1"}, "needs"),
+                     (dict(_NORMON, **{knob: "2"}), "%s='2'; it is 0 or 1" % knob)):
+        with pytest.raises(SystemExit) as e:
+            fn(bad)
+        assert msg in str(e.value), (bad, e.value)
+
+
+def test_n1_levers_card_is_jc_compares_with_the_stamp_rows_present_only_when_on(tmp_path):
+    import genstamp
+    on_env = dict(_NORMON, JC_BW_LEVERS="1", JC_CW_LEVERS="1")
+    rows_on = [("env", k, v) for k, v in sorted(G.jc_card_env(on_env).items())]
+    rows_off = [("env", k, v) for k, v in sorted(G.jc_card_env(_NORMON).items())]
+    for rows, env, want in ((rows_on, on_env, True), (rows_off, _NORMON, True),
+                            (rows_off, on_env, False), (rows_on, _NORMON, False)):
+        f = tmp_path / "c.vhd"
+        f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
+        assert G.card_is_jc(str(f), env)[0] is want, (env, want)

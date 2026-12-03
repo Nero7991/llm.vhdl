@@ -150,6 +150,10 @@ def stamp_inputs(env=None):
     swg = [("env", SWG_LEVERS_ENV, "1")] if swg_levers(env) else []
     # JC_NORM_LEVERS the same way (spec 2026-12-02-jc-norm-wide-design section 2 item 7).
     swg += [("env", NORM_LEVERS_ENV, "1")] if norm_levers(env) else []
+    # the N1 knobs the same way (plan 2026-12-02-jc-n1-levers Task 15)
+    swg += [("env", BW_LEVERS_ENV, "1")] if bw_levers(env) else []
+    swg += [("env", CW_LEVERS_ENV, "1")] if cw_levers(env) else []
+    swg += [("env", AH_LEVERS_ENV, "1")] if ah_levers(env) else []
     return swg + [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
             ("env", B_LEVERS_ENV, env.get(B_LEVERS_ENV) or None),
             ("env", B_NB_ENG_ENV, env.get(B_NB_ENG_ENV) or None),
@@ -464,6 +468,40 @@ def norm_levers(env=None):
     return lv
 
 
+BW_LEVERS_ENV = "JC_BW_LEVERS"
+CW_LEVERS_ENV = "JC_CW_LEVERS"
+AH_LEVERS_ENV = "JC_AH_LEVERS"
+
+
+def _n1_flag(env, name):
+    """An N1 knob (plan 2026-12-02-jc-n1-levers): 0/1, and 1 needs JC_NORM_LEVERS=1 (the N1
+    card is built on the norm lever's card, whose wgmux/rgmux arms B and C join)."""
+    env = os.environ if env is None else env
+    lv = _flag(env, name)
+    if lv and not norm_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the N1 levers are built on top of the norm lever"
+                 % (name, NORM_LEVERS_ENV))
+    return lv
+
+
+def bw_levers(env=None):
+    """JC_BW_LEVERS=1: unit B's adapter on the region file's group ports (FK33_BW_LEVERS=1 for
+    gen_fk33_card.py: B_GRP_WIDE=true on the card top; rtl/gdn_bsplit.vhd GRP_WIDE)."""
+    return _n1_flag(env, BW_LEVERS_ENV)
+
+
+def cw_levers(env=None):
+    """JC_CW_LEVERS=1: unit C's adapter on the region file's group ports (FK33_CW_LEVERS=1
+    for gen_fk33_card.py: C_GRP_WIDE=true on the card top)."""
+    return _n1_flag(env, CW_LEVERS_ENV)
+
+
+def ah_levers(env=None):
+    """JC_AH_LEVERS=1: A's descriptor shape check by bit-serial search (the engine cell's
+    CONFIG.SHAPE_FAST, rtl/matvec_int4_desc_axi.vhd); nothing in the card top changes."""
+    return _n1_flag(env, AH_LEVERS_ENV)
+
+
 # lever H's head engine count on the card (plan 2026-11-23-b-lanes-nwide R31, P4).  The 27B
 # shape admits 1 or 3 (VAL_HEADS 48, KEY_HEADS 16, R19), but spec rev 4 section 2.8
 # (2026-11-30) retires NB_ENG 3 for this card: the levers card is NB_ENG 1, B in SLR0, at
@@ -562,6 +600,10 @@ def jc_card_env(env=None):
         want["FK33_SWG_LEVERS"] = "1"
     if norm_levers(env):
         want["FK33_NORM_LEVERS"] = "1"
+    if bw_levers(env):
+        want["FK33_BW_LEVERS"] = "1"
+    if cw_levers(env):
+        want["FK33_CW_LEVERS"] = "1"
     return want
 
 
@@ -1100,6 +1142,14 @@ def eng_lines(P, env=None):
         "jcc_want %s A_CLK_SPLIT %s" % (P.ENG_CELL, str(split).lower()),
         "jcc_want %s A_X_WIDE %s" % (P.ENG_CELL, str(a_levers(env)).lower()),
         "",
+    ] + ([
+        "# A's descriptor shape check by bit-serial search (JC_AH_LEVERS, plan",
+        "# 2026-12-02-jc-n1-levers Task 15), set and read back.  Emitted only when on, so a",
+        "# levers-off block design is byte-identical to before.",
+        "set_property CONFIG.SHAPE_FAST {true} [get_bd_cells %s]" % P.ENG_CELL,
+        "jcc_want %s SHAPE_FAST true" % P.ENG_CELL,
+        "",
+    ] if ah_levers(env) else []) + [
 
         "# ON THIS BOARD core_clk AND hbm_aclk ARE THE SAME NET, clk_core.  The engine's",
         "# internal crossing (axi_rd_port's async FIFO) is still present and is crossed",
@@ -1684,7 +1734,8 @@ def load_pcieep(mhz):
     os.environ.pop(JC_IMPORT_MARKER, None)
     for name, on in (("FK33_A_LEVERS", a_levers()), ("FK33_B_LEVERS", b_levers()),
                      ("FK33_SWG_LEVERS", swg_levers()),
-                     ("FK33_NORM_LEVERS", norm_levers())):
+                     ("FK33_NORM_LEVERS", norm_levers()),
+                     ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

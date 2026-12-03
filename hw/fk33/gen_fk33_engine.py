@@ -357,6 +357,11 @@ entity fk33_engine is
     -- top's A_X_PIPE must equal it (rtl/a_io.vhd raises x_done only after them).
     A_X_WIDE : boolean := false;
     X_PIPE : natural := 1;
+    -- THE SHAPE-CHECK HOIST (plan docs/superpowers/plans/2026-12-02-jc-n1-levers.md Task 11):
+    -- forwarded to matvec_int4_desc_axi.  false: S_SHAPE multiplies up, max(tiles, nblk)
+    -- cycles per job.  true: two rtl/shape_search.vhd bit-serial searches, a fixed count;
+    -- every verdict the same.  Only hw/jc/card/gen_jc_card.py sets it (JC_AH_LEVERS=1).
+    SHAPE_FAST : boolean := false;
 
     -- LEVER AIDLE, forwarded to matvec_int4_desc_axi -> matvec_int4 ->
     -- weight_streamer -> all {NLANE} read ports, and to this engine's own
@@ -794,6 +799,7 @@ begin
       A_TILED       => A_TILED,
       A_CLK_SPLIT   => A_CLK_SPLIT,
       A_X_WIDE      => A_X_WIDE,
+      SHAPE_FAST    => SHAPE_FAST,
       DUAL_CLK      => true,
       C_S_AXI_DATA_WIDTH => 32,
       C_S_AXI_ADDR_WIDTH => 8

@@ -137,9 +137,12 @@ D3_STMT_NEW = """  -- ==========================================================
   -- the mask llama_top applies, preserved verbatim; see the declarations
   -- unit A's x copy names its own source region on the group read port, F3 of
   -- plan 2026-11-17-a-job-overhead; every other cycle it is the D-vec operand
+  -- (N1, plan 2026-12-02-jc-n1-levers: the two operand regions are llama_top's `rg_rega` /
+  -- `rg_regb`, its read-region mux, which is `v_reg_a`/`v_reg_b` unless unit B or C names
+  -- its own under B_GRP_WIDE / C_GRP_WIDE)
   cm_rega <= "0" & ar_reg(6 downto 0) when A_X_WIDE and act_unit = U_A
-             else "0" & v_reg_a(6 downto 0);
-  cm_regb <= "0" & v_reg_b(6 downto 0);
+             else "0" & rg_rega(6 downto 0);
+  cm_regb <= "0" & rg_regb(6 downto 0);
   -- `wg_reg`, not `v_reg_d`: the group write port has two clients once
   -- A_DRAIN_WIDE is true, and only `wgmux` knows which one owns the
   -- cycle.  Identical while the generic is false.

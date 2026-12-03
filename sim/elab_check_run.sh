@@ -68,6 +68,13 @@ DCARD="$DCARD SWG_REAL=true SMP_EN=true C_N_ROT=64 C_KV_BLOCK=32"
 DCARD="$DCARD C_KV_ADDR_W=33 C_K_BASE_CH=282672640 C_V_BASE_CH=318324224"
 DCARD="$DCARD C_MAXPOS=65536 C_CTXLEN=65536 WDOG_LIMIT=4000000"
 DCARD="$DCARD A_ROWS_IF=48 A_JOB_STRIDE=262144"
+# plan 2026-12-02-jc-n1-levers: the JC card's levered generics over DCARD (the norm-wide
+# card, jccard_normw1's fk33_card.vhd generic map: B levers with B on three clocks, one B
+# engine, SwiGLU wide L8, the norm wide L8 with NORM_HBM, all three of A's levers).  The
+# rows stay at the repo's MODEL (9B), as d_normw8 does; run_card.sh's 27B patch is not here.
+N1CARD="$DCARD B_RECUR_LANES=16 B_NWIDE=true B_CLK_SPLIT=true B_NB_ENG=1"
+N1CARD="$N1CARD NORM_HBM=true SWG_WIDE=true SWG_LANES=8 NORM_WIDE=true NORM_LANES=8"
+N1CARD="$N1CARD A_DRAIN_WIDE=true A_X_KEEP=true A_X_WIDE=true"
 # The two image paths are absolute in the generated file and must point at THIS
 # tree, not at the workstation's checkout.
 #
@@ -120,9 +127,9 @@ row_top() {
     s_x27|s_xr27) echo gdn_state_store;;
     x_rl) echo gdn_bxfer;;
     g_h27) echo gdn_block;;
-    b_x27) echo gdn_bsplit_x27;;
-    a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled) echo matvec_int4_desc_axi;;
-    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0|d_nhbm|d_normw8|d_normw_nohbm) echo fk33_llama_top;;
+    b_x27|b_x27w) echo gdn_bsplit_x27;;
+    a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled|a_shf) echo matvec_int4_desc_axi;;
+    d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0|d_nhbm|d_normw8|d_normw_nohbm|d_n1off|d_n1bw|d_n1cw|d_n1bc|d_n1bw_nosplit|d_n1cw_nocreal) echo fk33_llama_top;;
     *) return 1;;
   esac
 }
@@ -130,7 +137,7 @@ row_extra() {
   # ONLY the teeth row reads the mutant directory.
   # b_x27 reads the wrapper that binds gdn_bsplit's record generic SHAPE to the 27B shape
   # (sim/elab_x27/gdn_bsplit_x27.vhd; the tree must carry sim/elab_x27/).
-  case "$1" in teeth) echo "$ROOT/mutant";; b_x27) echo "$ROOT/sim/elab_x27";; *) echo "";; esac
+  case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w) echo "$ROOT/sim/elab_x27";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
@@ -150,6 +157,8 @@ row_gen() {
     # on the non-tiled arm (XW_NEEDS must refuse it: the teeth of that guard)
     a_xw)     echo "$AGEN A_TILED=true A_CLK_SPLIT=true A_X_WIDE=true";;
     a_xw_untiled) echo "$AGEN A_X_WIDE=true";;
+    # plan 2026-12-02-jc-n1-levers: SHAPE_FAST (rtl/shape_search.vhd) on the card's A
+    a_shf)    echo "$AGEN A_TILED=true A_CLK_SPLIT=true A_X_WIDE=true SHAPE_FAST=true";;
     d_card)   echo "$DCARD";;
     d_hostwin) echo "$DCARD HOST_WINDOW=true";;
     d_adw)    echo "$DCARD A_DRAIN_WIDE=true";;
@@ -176,6 +185,8 @@ row_gen() {
     d_bsx)    echo "$DCARD B_RECUR_LANES=16 B_NWIDE=true B_NB_ENG=2 B_CLK_SPLIT=true";;
     d_bsxnw0) echo "$DCARD B_RECUR_LANES=16 B_NWIDE=false B_NB_ENG=2 B_CLK_SPLIT=true";;
     b_x27)    echo "";;
+    # plan 2026-12-02-jc-n1-levers: gdn_bsplit's GRP_WIDE at the 27B shape (the wrapper's generic)
+    b_x27w)   echo "GRP_WIDE=true";;
     g_h27)    echo "KEY_HEADS=16 VAL_HEADS=48 DIM=128 KCONV=4 LAYERS=48 CONV_LANES=4 RECUR_LANES=16 RECUR_SLOTS=16 L2_LANES=4 SILU_LANES=8 RMS_LANES=4 STRICT_PRODUCER=true NB_ENG=3";;
     s_h27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3";;
     s_x27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3 CLK_SPLIT=true";;
@@ -192,6 +203,18 @@ row_gen() {
     d_nhbm)   echo "$DCARD NORM_HBM=true SWG_WIDE=true SWG_LANES=8 A_DRAIN_WIDE=true";;
     d_normw8) echo "$DCARD NORM_HBM=true SWG_WIDE=true SWG_LANES=8 A_DRAIN_WIDE=true NORM_WIDE=true NORM_LANES=8";;
     d_normw_nohbm) echo "$DCARD NORM_WIDE=true NORM_LANES=8";;
+    # plan 2026-12-02-jc-n1-levers: units B and C on the region file's group ports over the
+    # JC card's levered configuration (d_normw8 plus the B levers with B on three clocks).
+    # d_n1off is the control (the same generics, both N1 levers off); d_n1bw B_GRP_WIDE,
+    # d_n1cw C_GRP_WIDE, d_n1bc both (the N1 card).  d_n1bw_nosplit must FAIL
+    # (CHK_B_GRP_WIDE: B_GRP_WIDE needs B_CLK_SPLIT) and d_n1cw_nocreal must FAIL
+    # (CHK_C_GRP_WIDE: C_GRP_WIDE needs C_REAL), the teeth of the two pins.
+    d_n1off)  echo "$N1CARD";;
+    d_n1bw)   echo "$N1CARD B_GRP_WIDE=true";;
+    d_n1cw)   echo "$N1CARD C_GRP_WIDE=true";;
+    d_n1bc)   echo "$N1CARD B_GRP_WIDE=true C_GRP_WIDE=true";;
+    d_n1bw_nosplit) echo "$(echo "$N1CARD" | sed 's/ B_CLK_SPLIT=true//') B_GRP_WIDE=true";;
+    d_n1cw_nocreal) echo "$(echo "$N1CARD" | sed 's/ C_REAL=true/ C_REAL=false/') C_GRP_WIDE=true";;
     *) return 1;;
   esac
 }
@@ -199,10 +222,10 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal) echo fail;; *) echo pass;; esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm}"
+ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w}"
 
 vivado_present() {
   local p e

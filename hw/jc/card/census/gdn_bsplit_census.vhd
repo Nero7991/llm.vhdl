@@ -16,7 +16,10 @@ use work.llama_map_pkg.all;
 entity gdn_bsplit_census is
   generic(
     NB_ENG   : positive := 3;
-    C_MAXPOS : positive := 16384
+    C_MAXPOS : positive := 16384;
+    -- N1 (plan 2026-12-02-jc-n1-levers): gdn_bsplit's GRP_WIDE, bound by the census
+    -- script's *w arms (census_b27_bsplit.tcl -arms on1w); false is the levers-off card
+    GRP_WIDE : boolean  := false
   );
   port(
     clk : in std_logic;
@@ -85,6 +88,19 @@ entity gdn_bsplit_census is
     b_exp_region : out unsigned(7 downto 0);
     b_exp_seg    : out unsigned(1 downto 0);
     f_lost_b     : out std_logic;
+    -- the N1 group faces (plan 2026-12-02-jc-n1-levers): ports here so nothing is trimmed;
+    -- gdn_bsplit's GRP_WIDE is this top's GRP_WIDE generic (false: the levers-off card)
+    bg_ren       : out std_logic;
+    bg_rega      : out unsigned(7 downto 0);
+    bg_regb      : out unsigned(7 downto 0);
+    bg_raddr     : out unsigned(11 downto 0);
+    bg_xdata     : in  std_logic_vector(127 downto 0);
+    bg_edata     : in  std_logic_vector(127 downto 0);
+    bg_we        : out std_logic;
+    bg_wreg      : out unsigned(7 downto 0);
+    bg_waddr     : out unsigned(11 downto 0);
+    bg_wbe       : out std_logic_vector(7 downto 0);
+    bg_wdata     : out std_logic_vector(127 downto 0);
     b_aclk       : in  std_logic;
     b_bclk       : in  std_logic
   );
@@ -96,7 +112,8 @@ begin
     generic map(
       SHAPE => mk_shape(QWEN38_27B, 1), C_MAXPOS => C_MAXPOS,
       B_SRC_REAL => true, B_STATE_AXI => true, B_CONST_HBM => true,
-      B_RECUR_LANES => 16, B_NWIDE => true, B_NB_ENG => NB_ENG)
+      B_RECUR_LANES => 16, B_NWIDE => true, B_NB_ENG => NB_ENG,
+      GRP_WIDE => GRP_WIDE)
     port map(
       clk => clk, rst => rst,
       job_issue => job_issue, job_unit => job_unit, job_dst => job_dst,
@@ -125,5 +142,8 @@ begin
       qkv_exp_0 => qkv_exp_0, qkv_exp_1 => qkv_exp_1, qkv_exp_2 => qkv_exp_2,
       tok_pos => tok_pos,
       b_exp_region => b_exp_region, b_exp_seg => b_exp_seg, f_lost_b => f_lost_b,
+      bg_ren => bg_ren, bg_rega => bg_rega, bg_regb => bg_regb, bg_raddr => bg_raddr,
+      bg_xdata => bg_xdata, bg_edata => bg_edata, bg_we => bg_we, bg_wreg => bg_wreg,
+      bg_waddr => bg_waddr, bg_wbe => bg_wbe, bg_wdata => bg_wdata,
       b_aclk => b_aclk, b_bclk => b_bclk);
 end architecture;

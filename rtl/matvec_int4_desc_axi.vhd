@@ -250,6 +250,13 @@ entity matvec_int4_desc_axi is
     -- cycle into the tiled array's activation memory.  A_TILED only (XW_NEEDS refuses it
     -- on matvec_int4, whose act_mem_striped has no group port).  false: x_g* are ignored.
     A_X_WIDE    : boolean := false;
+    -- THE SHAPE-CHECK HOIST (plan 2026-12-02-jc-n1-levers Task 10; spec
+    -- 2026-12-02-jc-next-fabric-lever-design section 3.3, lever 3's second half).  false:
+    -- S_SHAPE multiplies up, max(tiles, nblk) cycles per job.  true: tiles and nblk come from
+    -- two rtl/shape_search.vhd bit-serial searches (adders and comparators against
+    -- constants, still no divider), a fixed SHAPE_NB_R / SHAPE_NB_C cycles.  The verdict
+    -- (S_SHAPE_C, every refusal code) is the same state on the same two numbers.
+    SHAPE_FAST  : boolean := false;
     C_S_AXI_DATA_WIDTH : integer := 32;
     C_S_AXI_ADDR_WIDTH : integer := 8
   );
@@ -540,6 +547,22 @@ architecture rtl of matvec_int4_desc_axi is
   signal sh_racc : integer range 0 to TILES*ROWS_IF := 0; -- sh_t * ROWS_IF
   signal sh_cacc : integer range 0 to NBMAX*BLK     := 0; -- sh_nb * BLK
   signal sh_prod : integer range 0 to TILES*NBMAX   := 0; -- sh_t * sh_nb
+  -- SHAPE_FAST: the two searches' bit counts (2**NB covers TILES / NBMAX), start, results
+  constant SHAPE_NB_R : positive := maximum(1, clog2(TILES));
+  constant SHAPE_NB_C : positive := maximum(1, clog2(NBMAX));
+  -- rtl/shape_search.vhd as a COMPONENT, for the reason mv4i_tiled is one below: an entity
+  -- reference makes every analysis of this file need shape_search first, and the scripts that
+  -- list this file's closure by hand would all break.  Bound at elaboration, only under
+  -- SHAPE_FAST.
+  component shape_search is
+    generic(D : positive; MAXN : positive; NB : positive);
+    port(clk, rst, start : in std_logic; n : in natural range 0 to MAXN;
+         busy : out std_logic; q : out natural range 0 to MAXN);
+  end component;
+  signal ss_start : std_logic := '0';
+  signal ss_bz_r, ss_bz_c : std_logic;
+  signal ss_q_r : natural range 0 to MAXROWS_BFP;
+  signal ss_q_c : natural range 0 to MAXCOLS;
 
   -- THE DESCRIPTOR FETCH IS AN axi_rd_port, NOT A HAND-ROLLED MASTER.
   -- It was hand-rolled first, in this clock domain, and MEASURED to fail the
@@ -938,6 +961,47 @@ begin
   job_done <= done_l and not go_now;
   job_err  <= err_l;
 
+  -- SHAPE_FAST's two searches (rtl/shape_search.vhd): tiles = ceil(n_rows / ROWS_IF) and
+  -- nblk = ceil(n_cols / BLK), each in a fixed SHAPE_NB_* cycles.  Not built otherwise.
+  gshf : if SHAPE_FAST generate
+    u_ssr : shape_search
+      generic map(D => ROWS_IF, MAXN => MAXROWS_BFP, NB => SHAPE_NB_R)
+      port map(clk => s_axi_aclk, rst => rst, start => ss_start, n => sh_rows,
+               busy => ss_bz_r, q => ss_q_r);
+    u_ssc : shape_search
+      generic map(D => BLK, MAXN => MAXCOLS, NB => SHAPE_NB_C)
+      port map(clk => s_axi_aclk, rst => rst, start => ss_start, n => sh_cols,
+               busy => ss_bz_c, q => ss_q_c);
+  end generate;
+  gshn : if not SHAPE_FAST generate
+    ss_bz_r <= '0'; ss_bz_c <= '0'; ss_q_r <= 0; ss_q_c <= 0;
+  end generate;
+
+  -- synthesis translate_off
+  -- THE HOIST'S CYCLE CONTRACT, per job (plan 2026-12-02-jc-n1-levers Task 10): S_SHAPE's
+  -- dwell is max(SHAPE_NB_R, SHAPE_NB_C) + 2 under SHAPE_FAST whatever the shape.  Reported
+  -- as SHAPE_CYC in both configurations (the multiply-up's dwell is max(tiles, nblk) + 1).
+  shcyc : process(s_axi_aclk) is
+    variable n : natural := 0;
+    variable in_sh : boolean := false;
+  begin
+    if rising_edge(s_axi_aclk) then
+      if st = S_SHAPE then
+        if not in_sh then n := 0; end if;
+        in_sh := true; n := n + 1;
+      elsif in_sh then
+        in_sh := false;
+        report "matvec_int4_desc_axi: SHAPE_CYC fast " & boolean'image(SHAPE_FAST)
+             & " dwell " & integer'image(n) & " tiles " & integer'image(sh_t)
+             & " nblk " & integer'image(sh_nb);
+        assert not SHAPE_FAST or n = maximum(SHAPE_NB_R, SHAPE_NB_C) + 2
+          report "matvec_int4_desc_axi: SHAPE_FAST's S_SHAPE dwell is not the search's "
+               & "fixed cycle count" severity failure;
+      end if;
+    end if;
+  end process;
+  -- synthesis translate_on
+
   -- =====================================================================
   -- THE CONTROL FSM.  Fetch, check, load the codebook, start, wait.
   -- =====================================================================
@@ -949,6 +1013,7 @@ begin
       core_start <= '0';
       cb_we      <= '0';
       d_start    <= '0';
+      ss_start   <= '0';
 
       if rst = '1' then
         st <= S_IDLE; busy <= '0'; done_l <= '0'; err_l <= '0';
@@ -1158,6 +1223,8 @@ begin
               sh_cols <= to_integer(unsigned(hi32(dw(1))));
               sh_t    <= 0; sh_nb   <= 0;
               sh_racc <= 0; sh_cacc <= 0;
+              -- SHAPE_FAST: the two searches take the same two numbers on this edge
+              if SHAPE_FAST then ss_start <= '1'; end if;
               st <= S_SHAPE;
             end if;
 
@@ -1167,7 +1234,16 @@ begin
           -- ceil(n_rows/ROWS_IF) and sh_nb is ceil(n_cols/BLK), by the
           -- definition of "smallest t with t*ROWS_IF >= n_rows".
           when S_SHAPE =>
-            if sh_racc >= sh_rows and sh_cacc >= sh_cols then
+            if SHAPE_FAST then
+              -- the searches see `ss_start` on this state's first edge and are busy from
+              -- the next, so "started, and neither busy" is the first edge after they end
+              if ss_start = '0' and ss_bz_r = '0' and ss_bz_c = '0' then
+                sh_t    <= ss_q_r;
+                sh_nb   <= ss_q_c;
+                sh_prod <= ss_q_r * ss_q_c;        -- the ONE multiply, as below
+                st <= S_SHAPE_C;
+              end if;
+            elsif sh_racc >= sh_rows and sh_cacc >= sh_cols then
               sh_prod <= sh_t * sh_nb;         -- the ONE multiply
               st <= S_SHAPE_C;
             else

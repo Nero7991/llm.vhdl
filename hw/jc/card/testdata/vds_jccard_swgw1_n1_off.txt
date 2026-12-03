@@ -1,0 +1,79 @@
+# verbatim excerpts of /mnt/storage/fk33_builds/jccard_swgw1/proj/jc_card.runs (jccard_swgw1, 2026-12-01, no N1 generic in its tree): jcc_card_0_synth_1/jcc_card_0.vds lines 30-63 (fk33_llama_top's bind lines) and 191-210 (gdn_bsplit, then the next module); jcc_eng_0_synth_1/jcc_eng_0.vds lines 40-62 (matvec_int4_desc_axi) and 458 (its done line)
+INFO: [Synth 8-6157] synthesizing module 'jcc_card_0' [/mnt/storage/fk33_builds/jccard_swgw1/proj/jc_card.gen/sources_1/bd/jcc/ip/jcc_card_0/synth/jcc_card_0.v:53]
+INFO: [Synth 8-638] synthesizing module 'fk33_card' [/mnt/storage/fk33_builds/jccard_swgw1/src/hw/fk33/rtl/fk33_card.vhd:200]
+INFO: [Synth 8-638] synthesizing module 'fk33_llama_top' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/fk33_llama_top.vhd:1354]
+	Parameter WDOG_LIMIT bound to: 4000000 - type: integer 
+	Parameter B_SRC_REAL bound to: 1 - type: bool 
+	Parameter NORM_REAL bound to: 1 - type: bool 
+	Parameter NORM_HBM bound to: 1 - type: bool 
+	Parameter SWG_REAL bound to: 1 - type: bool 
+	Parameter SWG_LANES bound to: 8 - type: integer 
+	Parameter SWG_WIDE bound to: 1 - type: bool 
+	Parameter C_REAL bound to: 1 - type: bool 
+	Parameter C_KV_BLOCK bound to: 16 - type: integer 
+	Parameter C_N_ROT bound to: 64 - type: integer 
+	Parameter C_MAXPOS bound to: 16384 - type: integer 
+	Parameter C_KV_AXI bound to: 1 - type: bool 
+	Parameter C_CTXLEN bound to: 16384 - type: integer 
+	Parameter C_K_BASE_CH bound to: 282672640 - type: integer 
+	Parameter C_V_BASE_CH bound to: 318324224 - type: integer 
+	Parameter C_KV_ADDR_W bound to: 33 - type: integer 
+	Parameter C_QKN_IMAGE bound to: /mnt/storage/fk33_builds/jccard_swgw1/src/hw/fk33/gen/qkn_27b.hex - type: string 
+	Parameter SMP_EN bound to: 1 - type: bool 
+	Parameter A_ROWS_IF bound to: 48 - type: integer 
+	Parameter A_JOB_STRIDE bound to: 262144 - type: integer 
+	Parameter A_DRAIN_WIDE bound to: 1 - type: bool 
+	Parameter A_X_WIDE bound to: 1 - type: bool 
+	Parameter B_RECUR_LANES bound to: 16 - type: integer 
+	Parameter B_NWIDE bound to: 1 - type: bool 
+	Parameter B_NB_ENG bound to: 1 - type: integer 
+	Parameter B_CLK_SPLIT bound to: 1 - type: bool 
+	Parameter B_CONST_HBM bound to: 1 - type: bool 
+	Parameter B_STATE_AXI bound to: 1 - type: bool 
+	Parameter HOST_WINDOW bound to: 0 - type: bool 
+	Parameter A_DESC bound to: 1 - type: bool 
+	Parameter A_X_KEEP bound to: 1 - type: bool 
+INFO: [Synth 8-638] synthesizing module 'gdn_bsplit' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/gdn_bsplit.vhd:276]
+	Parameter SHAPE bound to: 372'b000000000000000000000000100000000000000000000000000000000001000000000000000000001010000000000000000000000000010001000000000000000000000000000000000000100000000000000000000000000000110000000000000000000000000001000000000000000000000000000000000001000000000000000000000000000011000000000000000000000000000000010000000000000000000000001000000000000000000000111100101000000000 
+	Parameter MANT_W bound to: 16 - type: integer 
+	Parameter EXP_W bound to: 16 - type: integer 
+	Parameter EPOCH_W bound to: 4 - type: integer 
+	Parameter NVOP bound to: 3 - type: integer 
+	Parameter C_MAXPOS bound to: 16384 - type: integer 
+	Parameter STRICT bound to: 1 - type: bool 
+	Parameter B_BEHAV bound to: 0 - type: bool 
+	Parameter B_SRC_REAL bound to: 1 - type: bool 
+	Parameter B_STATE_AXI bound to: 1 - type: bool 
+	Parameter B_CONST_HBM bound to: 1 - type: bool 
+	Parameter B_CONV_LANES bound to: 4 - type: integer 
+	Parameter B_RECUR_LANES bound to: 16 - type: integer 
+	Parameter B_RECUR_SLOTS bound to: 16 - type: integer 
+	Parameter B_L2_LANES bound to: 4 - type: integer 
+	Parameter B_SILU_LANES bound to: 8 - type: integer 
+	Parameter B_RMS_LANES bound to: 4 - type: integer 
+	Parameter B_NWIDE bound to: 1 - type: bool 
+	Parameter B_NB_ENG bound to: 1 - type: integer 
+INFO: [Synth 8-638] synthesizing module 'matvec_int4_desc_axi' [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/matvec_int4_desc_axi.vhd:351]
+	Parameter BLK bound to: 32 - type: integer 
+	Parameter ROWS_IF bound to: 48 - type: integer 
+	Parameter NPORTS_W bound to: 24 - type: integer 
+	Parameter NPORTS_S bound to: 3 - type: integer 
+	Parameter AXI_DW bound to: 256 - type: integer 
+	Parameter ADDR_W bound to: 40 - type: integer 
+	Parameter MAXCOLS bound to: 17408 - type: integer 
+	Parameter MAXROWS_BFP bound to: 17408 - type: integer 
+	Parameter FIFO_DEPTH bound to: 512 - type: integer 
+	Parameter MAXB bound to: 16 - type: integer 
+	Parameter MAXOUT bound to: 16 - type: integer 
+	Parameter DESC_MAXB bound to: 16 - type: integer 
+	Parameter CHECK_JOB_INDEX bound to: 0 - type: bool 
+	Parameter USE_XEXP_PORT bound to: 1 - type: bool 
+	Parameter DUAL_CLK bound to: 1 - type: bool 
+	Parameter CB_STYLE bound to: distributed - type: string 
+	Parameter FAST_POP bound to: 0 - type: bool 
+	Parameter A_TILED bound to: 1 - type: bool 
+	Parameter A_CLK_SPLIT bound to: 1 - type: bool 
+	Parameter A_X_WIDE bound to: 1 - type: bool 
+	Parameter C_S_AXI_DATA_WIDTH bound to: 32 - type: integer 
+	Parameter C_S_AXI_ADDR_WIDTH bound to: 8 - type: integer 
+INFO: [Synth 8-256] done synthesizing module 'matvec_int4_desc_axi' (0#1) [/mnt/storage/fk33_builds/jccard_swgw1/src/rtl/matvec_int4_desc_axi.vhd:351]

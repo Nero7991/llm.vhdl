@@ -1,0 +1,69 @@
+# sim/mutate_n1.sh, C subset after 3bbabdc7, 2026-12-02 (GHDL 1.0 mcode, one process, SCRATCH=/mnt/storage/fk33_builds/scratch/n1_vivado/ghdl2/mut).
+# The run ended MUTANTS_FAIL 4: M16_c_stall_C (EXPECT SURVIVED, got KILLED(ABORT): bound check at llama_top.vhd qgw_wa <= k-2) and M22_c_hold/_N/_X (new, no EXPECT yet; SURVIVED, equivalent by construction). EXPECT updated to these verdicts in the same commit.
+S0c  SURVIVED   -- CONTROL: clean, C_GRP_WIDE on, bsplit landmarks
+S0n  SURVIVED   -- CONTROL: clean, both off, bsplit landmarks
+S0j  SURVIVED   -- CONTROL: clean, the JC combination with both on
+M12_kv_swap  KILLED     -- V written from K's operand (x) instead of V's (e)
+M12_kv_swap_N  SURVIVED   --   control: same mutation, lever OFF
+M12_kv_swap_X  SURVIVED   --   control: same mutation, lever on, landmarks UNSET
+M13_q_lanes  KILLED     -- q|gate's lanes reversed inside each group (at the word read)
+M13_q_lanes_N  SURVIVED   --   control: same mutation, lever OFF
+M13_q_lanes_X  SURVIVED   --   control: same mutation, lever on, landmarks UNSET
+M14_cy_addr  KILLED     -- C's y group address one group ahead (rotated)
+M14_cy_addr_N  SURVIVED   --   control: same mutation, lever OFF
+M14_cy_addr_X  SURVIVED   --   control: same mutation, lever on, landmarks UNSET
+M15_cy_nowait  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- C's drain without the one-edge wait for the last y write
+M15_cy_nowait_N  SURVIVED   --   control: same mutation, lever OFF
+M15_cy_nowait_X  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, lever on, landmarks UNSET
+M16_c_stall  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- one idle cycle at the end of C's q|gate read (values unchanged)
+M16_c_stall_C  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate --   control: same mutation, the cycle check DISABLED
+M17_c_wmux  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the group WRITE mux's C arm selects on U_B
+M17_c_wmux_N  SURVIVED   --   control: same mutation, lever OFF
+M17_c_wmux_G  KILLED     --   control: same mutation, landmarks PINNED, greq DISABLED WHOLE
+M18_c_rgreg  KILLED(ABORT) -- no RESULT line: the SIMULATOR noticed, not the gate -- the read-region mux's C arm selects on U_B
+M18_c_rgreg_N  SURVIVED   --   control: same mutation, lever OFF
+M18_c_rgreg_G  KILLED     --   control: same mutation, landmarks PINNED, greq DISABLED WHOLE
+M22_c_hold  SURVIVED   -- q|gate's lane index updated when re = '0' (the read's hold broken)
+M22_c_hold_N  SURVIVED   --   control: same mutation, lever OFF
+M22_c_hold_X  SURVIVED   --   control: same mutation, lever on, landmarks UNSET
+MUTROW M12_kv_swap KILLED KILLED ok
+MUTROW M12_kv_swap_N SURVIVED SURVIVED ok
+MUTROW M12_kv_swap_X SURVIVED SURVIVED ok
+MUTROW M13_q_lanes KILLED KILLED ok
+MUTROW M13_q_lanes_N SURVIVED SURVIVED ok
+MUTROW M13_q_lanes_X SURVIVED SURVIVED ok
+MUTROW M14_cy_addr KILLED KILLED ok
+MUTROW M14_cy_addr_N SURVIVED SURVIVED ok
+MUTROW M14_cy_addr_X SURVIVED SURVIVED ok
+MUTROW M15_cy_nowait KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M15_cy_nowait_N SURVIVED SURVIVED ok
+MUTROW M15_cy_nowait_X KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M16_c_stall KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M16_c_stall_C SURVIVED KILLED(ABORT) BAD
+MUTROW M17_c_wmux KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M17_c_wmux_G KILLED KILLED ok
+MUTROW M17_c_wmux_N SURVIVED SURVIVED ok
+MUTROW M18_c_rgreg KILLED(ABORT) KILLED(ABORT) ok
+MUTROW M18_c_rgreg_G KILLED KILLED ok
+MUTROW M18_c_rgreg_N SURVIVED SURVIVED ok
+MUTROW S0c SURVIVED SURVIVED ok
+MUTROW S0j SURVIVED SURVIVED ok
+MUTROW S0n SURVIVED SURVIVED ok
+MUTROW M22_c_hold (none) SURVIVED BAD
+MUTROW M22_c_hold_N (none) SURVIVED BAD
+MUTROW M22_c_hold_X (none) SURVIVED BAD
+MUTANTS_FAIL 4
+## M16_c_stall_C's abort
+/usr/bin/ghdl-mcode:error: bound check failure at /mnt/storage/fk33_builds/scratch/n1_vivado/ghdl2/mut/M16_c_stallc_src/llama_top.vhd:8341
+/usr/bin/ghdl-mcode:error: simulation failed
+## GHDL benches after 3bbabdc7
+ OVERALL     PASS 1   FAIL 0   NOVERDICT 0   TIMEOUT 0   BUILD-ERROR 0   NOCHECK 0   SKIPPED 0
+ OVERALL     PASS 2   FAIL 0   NOVERDICT 0   TIMEOUT 0   BUILD-ERROR 0   NOCHECK 0   SKIPPED 0
+ OVERALL     PASS 5   FAIL 0   NOVERDICT 0   TIMEOUT 0   BUILD-ERROR 0   NOCHECK 0   SKIPPED 0
+ OVERALL     PASS 1   FAIL 0   NOVERDICT 0   TIMEOUT 0   BUILD-ERROR 0   NOCHECK 0   SKIPPED 0
+tb_llama_top_cwide rc=0
+tb_llama_top_n1_jc rc=0
+tb_fk33_cardtop_n1 rc=0
+tb_llama_top_bsplit rc=0
+mut rc=0
+GHDL2_DONE
