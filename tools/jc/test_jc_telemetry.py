@@ -58,3 +58,22 @@ def test_empty_output_is_a_failed_scan_not_a_healthy_one():
     s = T.parse_scan("Connecting...\n", DIES)
     assert s["nfpga"] == 0
     assert T.alarm(s).startswith("ALARM nfpga=0")
+
+
+def test_die_lines_round_trip_through_jc_temps(tmp_path):
+    """--print-dies lines (2026-12-03) are what jc_temps.parse_scans reads; a value the scan
+    lacks is `na`, never 0."""
+    from tools.jc import jc_temps
+    s = T.parse_scan(_fx("bridge_scan_2fpga.txt"), DIES)
+    del s["jtag"]["B"]["slr1_temp"]
+    lines = T.die_lines("2026-10-07T19:00:00-04:00", s)
+    assert lines == [
+        "JCTEL_DIE ts=2026-10-07T19:00:00-04:00 die=A slr0_temp=49.531 slr1_temp=49.034 "
+        "slr0_vccint=0.853 slr1_vccint=0.855",
+        "JCTEL_DIE ts=2026-10-07T19:00:00-04:00 die=B slr0_temp=58.484 slr1_temp=na "
+        "slr0_vccint=0.85 slr1_vccint=0.85"]
+    p = tmp_path / "prep.log"
+    p.write_text("\n".join(lines) + "\n")
+    scans = jc_temps.parse_scans([str(p)])
+    assert [(d, kv["slr0_temp"], kv["slr1_temp"]) for _, d, kv in scans] == [
+        ("A", 49.531, 49.034), ("B", 58.484, None)]

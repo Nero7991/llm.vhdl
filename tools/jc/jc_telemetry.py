@@ -16,7 +16,13 @@ on --lock without waiting; a held lock (a load, the broker) skips the cycle.
 Anything else that opens CoE must hold the same lock.
 
   jc_telemetry.py --bmc <ip> --bridge <path> --dies <jc_dies.json>
-                  --out <dir> [--lock <file>] [--interval 60] [--once]
+                  --out <dir> [--lock <file>] [--interval 60] [--once] [--print-dies]
+
+--print-dies (2026-12-03, temps track) also prints, per die found in the scan, one line
+  JCTEL_DIE ts=<iso, ms, when the scan started> die=<A|B> slr0_temp=X slr1_temp=Y slr0_vccint=V slr1_vccint=W
+(`na` for a value the scan did not carry; never 0), which tools/jc/jc_temps.py reads as the
+before/after die temperatures of a run (the broker cannot read them during one). A skipped
+cycle (lock held) prints none.
 """
 import argparse
 import datetime
@@ -108,6 +114,16 @@ def csv_rows(ts, scan):
     return rows
 
 
+def die_lines(ts, scan):
+    """JCTEL_DIE lines for the JTAG rows of one scan (see --print-dies)."""
+    out = []
+    for die, f in scan["jtag"].items():
+        out.append("JCTEL_DIE ts=%s die=%s %s" % (ts, die, " ".join(
+            "%s=%s" % (k, "na" if f.get(k) is None else f[k])
+            for k in ("slr0_temp", "slr1_temp", "slr0_vccint", "slr1_vccint"))))
+    return out
+
+
 def run_bridge(bridge, bmc, timeout):
     """Run the bridge until every found FPGA has a Telemetry line, or timeout."""
     p = subprocess.Popen([bridge, "C" + bmc, "skip", "skip"], cwd=os.path.dirname(bridge),
@@ -139,7 +155,8 @@ def run_bridge(bridge, bmc, timeout):
 
 
 def cycle(a, dies):
-    ts = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    now = datetime.datetime.now().astimezone()
+    ts = now.isoformat(timespec="seconds")
     with open(a.lock, "a") as lk:
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -157,6 +174,9 @@ def cycle(a, dies):
             f.write(",".join(CSV_HEADER) + "\n")
         for r in csv_rows(ts, scan):
             f.write(",".join(r) + "\n")
+    if getattr(a, "print_dies", False):
+        for line in die_lines(now.isoformat(timespec="milliseconds"), scan):
+            print(line, flush=True)
     al = alarm(scan)
     if al:
         with open(os.path.join(a.out, "alarms.log"), "a") as f:
@@ -177,6 +197,7 @@ def main(argv=None):
     ap.add_argument("--interval", type=float, default=60)
     ap.add_argument("--timeout", type=float, default=45)
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--print-dies", action="store_true")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     with open(a.dies) as f:

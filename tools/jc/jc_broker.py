@@ -6,7 +6,7 @@ serves a Unix socket to the C inference server (server/fk33_transport_jc.c).
     jc_broker.py serve --bmc 192.0.2.1 --chain AB --dies DIES.json --sock PATH
                  [--hz 27000000] [--reconnect-secs 270]
                  [--manifest A=MANIFEST.json] [--manifest B=MANIFEST.json]
-                 [--allow-image-read]
+                 [--allow-image-read] [--telemetry-secs 5] [--telemetry-csv PATH]
 
 (192.0.2.1 is a documentation address; --bmc is required and has no default.)
 
@@ -22,6 +22,7 @@ client gets {"ok":false,"err":"Busy: ..."} and is closed).
     {"die":"A","op":"rdn","off":N,"fix":false,"n":K}   -> {"ok":true,"vals":[...]}
     {"die":"A","op":"memrd","addr":A,"n":K}            -> {"ok":true,"hex":"..."}
     {"op":"status"}                                    -> {"ok":true,"dies":{...},"connections":C,...}
+    {"op":"telemetry"[,"since":K][,"now":true]}        -> {"ok":true,"next":K2,"samples":[...],...}
     any failure                                        -> {"ok":false,"err":"<class>: <msg>"}
 
 `off` is an AXI-Lite byte offset (4-byte aligned, 32-bit); `fix` selects WR_FIX/RD_FIX
@@ -121,13 +122,35 @@ CRCs ([212:181] rsp_crc, [383:352] st_crc), from before tools/jc/jc_ctl.py (Task
 carried them. jc_ctl.build_slot and jc_ctl.parse_tdo now carry all of it; the three
 functions here are thin wrappers kept for the rest of this file's call sites.
 
+Telemetry (2026-12-03, Oren: "in your tests, ideally include temps as well"). With
+--telemetry-secs T > 0 (default 5) the broker reads the BMC's regulator telemetry over the
+connection it holds (coe.CoE.bmc_read: VCCINT regulator temperature, VCCINT and HBM volts and
+amps, both BMC slots) and, unless --no-telemetry-sysmon, each die's SYSMON per SLR
+(temperature, VCCINT, VCCAUX, VCCBRAM: coe.CoE.sysmon_read, the bridge's own read scans
+replayed byte for byte under IR 0xde4/0x937, Oren's ruling 2026-12-03) at most once every T
+seconds, ONLY BETWEEN REQUESTS: before a die op when one is due, and from the serve loop
+while idle. A sample closes the open USER3 scan (exit_dr_to_idle, as a die switch does), runs
+the 10 regulator reads and 2 dies x 2 SLRs x 4 SYSMON reads, parks the chain in BYPASS
+(coe.CoE.park_after_bmc: a resync with SYSMON_DRP loaded would pass an Update-DR under it)
+and resyncs; the next request reopens and settles the scan as after any die switch. A link
+lost inside a sample makes the next connection park before its resync (park_first). Samples go into a ring of TELEM_KEEP (and, with --telemetry-csv, one
+CSV row per slot); the `telemetry` op returns `next` (the seq the next sample will get; a
+`now` sample is taken AFTER it is read, so it carries that seq) and, with `since`, every kept
+sample with seq >= since (`dropped` when the ring no longer holds since). A failed sample is
+kept with ok=false and its error and logged JCBROKER_TELEM_FAIL; its values are null, never
+zero. A link loss or a bad reply in a sample is handled as in a request (reconnect, or
+drain+resync); a guard refusal halts the broker as it does in a request. After
+TELEM_FAIL_LIMIT failures in a row sampling stops for the life of the process
+(JCBROKER_TELEM_DISABLED, reported by the `telemetry` op): a BMC that refuses the reads must
+not cost every later request a reconnect. Tools: tools/jc/jc_temps.py.
+
 memrd and the weight image: --manifest DIE=PATH names the image on each die. A memrd
 that touches any of its pieces is Refused unless --allow-image-read; the image record
 (the last 512 bytes of the manifest's descriptor arena, server/fk33_imglock.c) is always
 allowed, because pl_open reads it there. A die with no --manifest has no known image,
 so every memrd on it is Refused unless --allow-image-read.
 """
-import argparse, collections, json, os, secrets, selectors, signal, socket, stat, struct, sys
+import argparse, collections, datetime, json, os, secrets, selectors, signal, socket, stat, struct, sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -135,6 +158,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from jc import coe
 from jc import jc_ctl as C
 from jc import coe_load as L
+from jc import jc_temps as TEMPS
 
 M32 = 0xFFFFFFFF
 NOP_SEQ = C.RSP_SEQ_NONE
@@ -155,6 +179,8 @@ MAX_N = 1 << 16           # items per rdn/wrn request (a residual is 5,120)
 MAX_MEMRD = 1 << 20       # bytes per memrd request
 IMGLOCK_BYTES = 512       # FK33_IMGLOCK_BYTES, server/fk33_imglock.h
 LINE_MAX = 4 << 20        # bytes of one request line
+TELEM_KEEP = 8192         # telemetry samples kept in the ring (11 h at 5 s)
+TELEM_FAIL_LIMIT = 3      # failed samples in a row before sampling stops for good
 
 
 class BrokerError(Exception):
@@ -334,7 +360,8 @@ class Broker:
     the --dies record; `fences` {name: ImageFence}."""
     def __init__(s, connect, chain, dies, *, hz=27_000_000, reconnect_secs=L.RECONNECT_SECS,
                  fences=None, allow_image_read=False, dies_label="the die record",
-                 now=time.monotonic, sleep=time.sleep, log=None, seq_rng=None):
+                 now=time.monotonic, sleep=time.sleep, log=None, seq_rng=None,
+                 telemetry_secs=0.0, telemetry_csv=None, wall=time.time, telemetry_sysmon=True):
         if len(chain) != coe.CHAIN_DEVICES or sorted(chain) != sorted(L.DIE_NAMES):
             raise ValueError("chain must be AB or BA")
         for d in chain:
@@ -369,6 +396,15 @@ class Broker:
         s.inflight = {d: None for d in chain}
         s.rejected = 0
         s.unknown = {d: None for d in chain}
+        if telemetry_secs < 0:
+            raise ValueError("telemetry_secs must be >= 0")
+        s.tel_secs, s.tel_csv, s.wall = float(telemetry_secs), telemetry_csv, wall
+        s.tel = collections.deque(maxlen=TELEM_KEEP)
+        s.tel_next, s.tel_last, s.tel_fail_run, s.tel_disabled = 0, None, 0, None
+        s.tel_ok = s.tel_missing = 0
+        s.tel_sysmon = bool(telemetry_sysmon)
+        s.park_pending = False
+        s.tel_cost_sum = s.tel_cost_max = 0.0
 
     def _say(s, msg):
         if s.log is not None:
@@ -383,8 +419,11 @@ class Broker:
                 s.sleep(k * L.RECONNECT_BACKOFF)
             try:
                 client = s.connect_fn()
+                if s.park_pending:
+                    client.park_first = True          # start(): park, then resync
                 conn = _Conn(client, s.chain, s.hz, s.now())
                 conn.view(s.chain[0], 3)                  # start(): handshake, resync
+                s.park_pending = False
             except (OSError, L.LinkFault) as e:
                 last = e
                 continue
@@ -902,7 +941,135 @@ class Broker:
                 "rsp_count_mismatches": s.rsp_count_mismatches,
                 "st_crc_fails": s.st_crc_fails, "identify_retries": s.identify_retries,
                 "rejected": s.rejected,
-                "responses_discarded": s.discarded, "halted": s.halted}
+                "responses_discarded": s.discarded, "halted": s.halted,
+                "telemetry": {"secs": s.tel_secs, "disabled": s.tel_disabled,
+                              "ok": s.tel_ok, "missing": s.tel_missing}}
+
+    # ---- telemetry (BMC regulator reads between requests)
+
+    def telemetry_tick(s):
+        """Take a sample if one is due. Called before every die op and from the serve
+        loop; never raises (a failed sample is recorded, not propagated)."""
+        if (s.tel_secs > 0 and s.tel_disabled is None and not s.halted
+                and (s.tel_last is None or s.now() - s.tel_last >= s.tel_secs)):
+            s._tel_sample()
+
+    def _tel_sample(s):
+        seq, s.tel_next = s.tel_next, s.tel_next + 1
+        s.tel_last = s.now()
+        t = s.wall()
+        rec = {"seq": seq, "t": round(t, 3),
+               "ts": datetime.datetime.fromtimestamp(t).astimezone().isoformat(timespec="milliseconds"),
+               "ok": False, "err": None,
+               "slots": {sl: {f: None for f in TEMPS.FIELDS} for sl in coe.BMC_SLOT_BUS},
+               "dies": {d: {f: None for f in TEMPS.SYSMON_FIELDS} for d in s.chain}}
+        p0 = time.perf_counter()
+        try:
+            s._tel_read(rec)
+            rec["ok"] = True
+        except (coe.IRNotAllowed, coe.TapProtocolError, L.LoadAborted) as e:
+            rec["err"] = "%s: %s" % (type(e).__name__, e)
+            s._halt(e)
+        except Exception as e:
+            rec["err"] = "%s: %s" % (type(e).__name__, e)
+        cost = (time.perf_counter() - p0) * 1e3
+        rec["cost_ms"] = round(cost, 3)
+        s.tel_cost_sum += cost
+        s.tel_cost_max = max(s.tel_cost_max, cost)
+        if rec["ok"]:
+            s.tel_ok += 1
+            s.tel_fail_run = 0
+        else:
+            s.tel_missing += 1
+            s.tel_fail_run += 1
+            s._say("JCBROKER_TELEM_FAIL seq %d %s" % (seq, rec["err"]))
+            if s.tel_fail_run >= TELEM_FAIL_LIMIT and s.tel_disabled is None:
+                s.tel_disabled = "%d failed samples in a row, last: %s" % (s.tel_fail_run, rec["err"])
+                s._say("JCBROKER_TELEM_DISABLED %s" % s.tel_disabled)
+        s.tel.append(rec)
+        if s.tel_csv:
+            try:
+                new = not os.path.exists(s.tel_csv)
+                with open(s.tel_csv, "a") as f:
+                    if new:
+                        f.write(",".join(TEMPS.CSV_HEADER) + "\n")
+                    for r in TEMPS.csv_rows([rec]):
+                        f.write(",".join(r) + "\n")
+            except OSError as e:
+                s._say("JCBROKER_TELEM_CSV %s" % e)
+        return rec
+
+    def _tel_read(s, rec):
+        """The ten reads on a connection with no scan open, then resync(). Link losses
+        and bad replies are handled as in a request; the exception still propagates so
+        the sample is recorded as failed."""
+        s._maybe_rotate()
+        if s.conn is None:
+            s._connect()
+        c = s.conn
+        try:
+            if c.open is not None:
+                v, c.open = c.views[c.open], None
+                v.close_scan()
+            for sl in coe.BMC_SLOT_BUS:
+                for f in TEMPS.FIELDS:
+                    rec["slots"][sl][f] = TEMPS.decode(f, c.client.bmc_read("%s.%s" % (sl, f)))
+            if s.tel_sysmon:
+                for die in s.chain:
+                    dev = s.chain.index(die)
+                    for f in TEMPS.SYSMON_FIELDS:
+                        slr, reg = int(f[3]), f[5:]
+                        rec["dies"][die][f] = TEMPS.decode_sysmon(reg, c.client.sysmon_read(dev, slr, reg))
+            c.client.park_after_bmc()
+            c.client.resync()
+        except L.LinkLost as e:
+            s._tel_park_later(c)
+            s._link_lost(e)
+            raise
+        except (coe.IRNotAllowed, coe.TapProtocolError):
+            raise
+        except OSError as e:
+            s._tel_park_later(c)
+            s._link_lost(L.LinkLost(e))
+            raise
+        except (coe.CoEError, L.LinkFault, ValueError) as e:
+            s._say("JCBROKER_RECOVER telemetry %s" % e)
+            try:
+                c.client.drain()
+                if getattr(c.client, "bmc_ir", None) or c.client.tap is coe.BMC_IDLE:
+                    # the BMC answered (a framed reply), so its command ended: park first,
+                    # never a resync with a SYSMON_DRP IR possibly loaded
+                    c.client.park_after_bmc(assume_idle=True)
+                c.client.resync()
+            except OSError as e2:
+                s._link_lost(L.LinkLost(e2))
+            except (coe.IRNotAllowed, coe.TapProtocolError):
+                raise
+            except Exception:
+                s._drop(clean=False)
+            raise
+
+    def _tel_park_later(s, c):
+        """The link died inside a sample: if a SYSMON_DRP IR may be loaded, the next
+        connection parks before its resync (coe.CoE.park_first)."""
+        if getattr(c.client, "bmc_ir", None) or getattr(c.client, "tap", None) is coe.BMC_IDLE:
+            s.park_pending = True
+
+    def telemetry(s, since=None, now=False):
+        nxt = s.tel_next
+        if now and s.tel_secs > 0 and s.tel_disabled is None and not s.halted:
+            s._tel_sample()
+        r = {"ok": True, "enabled": s.tel_secs > 0 and s.tel_disabled is None,
+             "secs": s.tel_secs, "disabled": s.tel_disabled, "next": nxt,
+             "ok_count": s.tel_ok, "missing_count": s.tel_missing,
+             "cost_ms_mean": round(s.tel_cost_sum / max(1, s.tel_ok + s.tel_missing), 3),
+             "cost_ms_max": round(s.tel_cost_max, 3), "csv": s.tel_csv}
+        if since is not None:
+            oldest = s.tel[0]["seq"] if s.tel else s.tel_next
+            r["oldest"] = oldest
+            r["dropped"] = since < oldest
+            r["samples"] = [x for x in s.tel if x["seq"] >= since]
+        return r
 
     # ---- requests
 
@@ -913,6 +1080,14 @@ class Broker:
             op = req.get("op")
             if op == "status":
                 return s.status()
+            if op == "telemetry":
+                since = req.get("since")
+                if since is not None and (type(since) is not int or since < 0):
+                    raise ValueError("since must be an integer >= 0, got %r" % (since,))
+                now = req.get("now", False)
+                if type(now) is not bool:
+                    raise ValueError("now must be true or false, got %r" % (now,))
+                return s.telemetry(since, now)
             if s.halted:
                 raise Halted(s.halted)
             die = req.get("die")
@@ -951,6 +1126,9 @@ class Broker:
             return err_reply(e)
 
     def _run(s, fn):
+        s.telemetry_tick()
+        if s.halted:
+            raise Halted(s.halted)
         s._maybe_rotate()
         return fn()
 
@@ -1052,7 +1230,12 @@ class Server:
         reg = None
         try:
             while not stop():
-                for key, _ in sel.select(timeout):
+                events = sel.select(timeout)
+                if not events:
+                    tick = getattr(s.b, "telemetry_tick", None)
+                    if tick is not None:
+                        tick()
+                for key, _ in events:
                     if key.data is None:
                         conn, _ = listener.accept()
                         if s.offer(conn):
@@ -1120,7 +1303,15 @@ def main(argv=None):
     p.add_argument("--manifest", type=_manifest_arg, action="append", default=[],
                    help="DIE=PATH: the weight image on that die (fences memrd)")
     p.add_argument("--allow-image-read", action="store_true")
+    p.add_argument("--telemetry-secs", type=float, default=5.0,
+                   help="BMC regulator telemetry between requests, at most once per this many "
+                        "seconds (0: off)")
+    p.add_argument("--telemetry-csv", help="append every telemetry sample to this CSV")
+    p.add_argument("--no-telemetry-sysmon", action="store_true",
+                   help="regulator reads only: no SYSMON_DRP die scans in a sample")
     a = ap.parse_args(argv)
+    if a.telemetry_secs < 0:
+        ap.error("--telemetry-secs must be >= 0")
     try:
         dies = {d: L.dna_for(a.dies, d) for d in a.chain}
         fences = {}
@@ -1130,7 +1321,9 @@ def main(argv=None):
             fences[d] = load_fence(path)
         br = Broker(lambda: coe.CoE(a.bmc), a.chain, dies, hz=a.hz,
                     reconnect_secs=a.reconnect_secs, fences=fences,
-                    allow_image_read=a.allow_image_read, dies_label=a.dies, log=sys.stderr)
+                    allow_image_read=a.allow_image_read, dies_label=a.dies, log=sys.stderr,
+                    telemetry_secs=a.telemetry_secs, telemetry_csv=a.telemetry_csv,
+                    telemetry_sysmon=not a.no_telemetry_sysmon)
         lst = listen(a.sock)
     except (L.LoadAborted, OSError, ValueError, KeyError) as e:
         print("JCBROKER_ABORT %s: %s" % (type(e).__name__, e), flush=True)

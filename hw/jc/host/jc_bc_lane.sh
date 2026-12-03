@@ -4,7 +4,20 @@
 #
 #     hw/jc/host/jc_bc_lane.sh start  [--dry-run]   # broker up, gate ^JCBROKER_READY
 #     hw/jc/host/jc_bc_lane.sh stop   [--dry-run]   # SIGINT the broker (clean close)
-#     hw/jc/host/jc_bc_lane.sh rezero [--dry-run]   # stop, zero GDN state on both dies, start
+#     hw/jc/host/jc_bc_lane.sh rezero [--dry-run]   # stop, [die scan,] zero GDN state on both dies, start
+#     hw/jc/host/jc_bc_lane.sh scan   [--dry-run]   # stop, die scan, start (temps after a run)
+#
+# TEMPERATURES (2026-12-03, Oren: "in your tests, ideally include temps as well").  The broker
+# samples the BMC's regulator telemetry itself during a run (--telemetry-secs, default 5;
+# JC_TEMP_SECS overrides, 0 turns it off) and appends every sample to $JC_BCW/telemetry_broker.csv;
+# tools/jc/jc_temps.py reads them through the broker's `telemetry` op.  The dies' own SLR
+# temperatures are also read by the broker itself (SYSMON scans, Oren's ruling 2026-12-03),
+# so the bridge scan below is a fallback, best left OFF: sqrl_bridge leaves a SYSMON_DRP IR
+# loaded and the next CoE client's start() resync passes an Update-DR under it. With
+# JC_BC_BRIDGE set (the bridge binary's path on the BC-250) `rezero` and `scan` run one
+# `jc_telemetry.py --once --print-dies` scan while the broker is stopped and echo its
+# ^JCTEL_DIE lines.  A scan that fails prints ^JCLANE_NOTE and the lane goes on: a missing
+# temperature is reported as missing, it never fails a run.
 #
 # WHY REZERO EXISTS (runbook gap 4, 2026-10-09).  The FK33 host zeroes the WHOLE GDN state
 # region (hbm.gdn_state_base, hbm.gdn_state_bytes: recurrent mantissas, exponents and the
@@ -31,6 +44,8 @@
 #   JC_DIE0 / JC_DIE1   card 0's / card 1's die (default A / B)
 #   JC_CHAIN         default AB;  JC_BC_DIES  die record on the BC-250 (default ~/jc_dies.json)
 #   JC_BC_REPO       the repo on the BC-250 (default /home/orencollaco/GitHub/llama.vhdl)
+#   JC_BC_BRIDGE     sqrl_bridge on the BC-250 (optional: enables the die scan in rezero/scan)
+#   JC_TEMP_SECS     the broker's --telemetry-secs (default 5; 0 = off)
 #
 # Sentinels, line-anchored: ^JCLANE_DONE <cmd>, ^JCLANE_FAIL.  --dry-run prints the remote
 # script with every line prefixed `DRYRUN| ` and runs nothing; it never prints a sentinel.
@@ -40,11 +55,11 @@ DRY=0; CMD=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
-    start|stop|rezero) CMD="$a" ;;
-    *) echo "usage: jc_bc_lane.sh start|stop|rezero [--dry-run]" >&2; exit 2 ;;
+    start|stop|rezero|scan) CMD="$a" ;;
+    *) echo "usage: jc_bc_lane.sh start|stop|rezero|scan [--dry-run]" >&2; exit 2 ;;
   esac
 done
-[[ -n "$CMD" ]] || { echo "usage: jc_bc_lane.sh start|stop|rezero [--dry-run]" >&2; exit 2; }
+[[ -n "$CMD" ]] || { echo "usage: jc_bc_lane.sh start|stop|rezero|scan [--dry-run]" >&2; exit 2; }
 need() { [[ -n "${!1:-}" ]] || { echo "jc_bc_lane.sh: $1 is not set" >&2; exit 2; }; }
 need JC_BC; need JC_BMC; need JC_BCW
 [[ "$JC_BCW" == /* && "$JC_BCW" != /tmp* ]] || { echo "jc_bc_lane.sh: JC_BCW must be absolute and not under /tmp" >&2; exit 2; }
@@ -53,6 +68,8 @@ DIE0="${JC_DIE0:-A}"; DIE1="${JC_DIE1:-B}"; CHAIN="${JC_CHAIN:-AB}"
 [[ "$DIE0" =~ ^[AB]$ && "$DIE1" =~ ^[AB]$ && "$DIE0" != "$DIE1" ]] || { echo "jc_bc_lane.sh: JC_DIE0/JC_DIE1 must be A and B in some order" >&2; exit 2; }
 [[ "$CHAIN" =~ ^(AB|BA)$ ]] || { echo "jc_bc_lane.sh: JC_CHAIN must be AB or BA" >&2; exit 2; }
 BREPO="${JC_BC_REPO:-/home/orencollaco/GitHub/llama.vhdl}"
+TSECS="${JC_TEMP_SECS:-5}"
+[[ "$TSECS" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "jc_bc_lane.sh: JC_TEMP_SECS must be a number of seconds" >&2; exit 2; }
 DIESF="${JC_BC_DIES:-\$HOME/jc_dies.json}"
 q() { printf '%q' "$1"; }
 # A remote path: a leading ~/ becomes the BC-250's "$HOME"/ (a quoted ~ would not expand there).
@@ -63,6 +80,7 @@ remote() {
 cat <<EOF
 set -uo pipefail
 REPO=$(rq "$BREPO"); W=$(q "$JC_BCW"); BMC=$(q "$JC_BMC"); CHAIN=$CHAIN; DIES="$DIESF"
+BRIDGE=$(if [[ -n "${JC_BC_BRIDGE:-}" ]]; then rq "$JC_BC_BRIDGE"; fi)
 cd "\$REPO" || { echo "JCLANE_FAIL no repo at \$REPO"; exit 1; }
 # The broker is identified by its pid file AND by /proc/PID/exe (python) AND /proc/PID/cwd
 # (the repo), never by a command-line match (CLAUDE.md).
@@ -93,11 +111,21 @@ start_broker() {
   if broker_pid > /dev/null; then echo "JCLANE_FAIL a broker is already running (pid \$(broker_pid))"; exit 1; fi
   nohup python3 tools/jc/jc_broker.py serve --bmc "\$BMC" --chain \$CHAIN --dies "\$DIES" \\
       --sock "\$W/broker.sock" --manifest $DIE0=$(rq "$JC_BC_MAN0") --manifest $DIE1=$(rq "$JC_BC_MAN1") \\
+      --telemetry-secs $TSECS --telemetry-csv "\$W/telemetry_broker.csv" \\
       > "\$W/broker.out" 2> "\$W/broker.err" < /dev/null &
   echo \$! > "\$W/broker.pid"
   for i in \$(seq 1 30); do grep -qE '^JCBROKER_(READY|ABORT)' "\$W/broker.out" && break; sleep 1; done
   cat "\$W/broker.out"
   grep -qE '^JCBROKER_READY ' "\$W/broker.out" || { echo "JCLANE_FAIL the broker did not print JCBROKER_READY (see \$W/broker.out, broker.err)"; exit 1; }
+}
+scan_dies() {  # one sqrl_bridge scan with the broker stopped: the dies' SLR temperatures
+  if [[ -z "\$BRIDGE" ]]; then echo "JCLANE_NOTE no JC_BC_BRIDGE: no die temperature scan"; return 0; fi
+  mkdir -p "\$W/telemetry"
+  timeout 90 python3 tools/jc/jc_telemetry.py --bmc "\$BMC" --bridge "\$BRIDGE" --dies "\$DIES" \\
+      --out "\$W/telemetry" --once --print-dies > "\$W/scan.log" 2>&1
+  grep -hE '^(JCTEL_DIE|ALARM|SKIP) ' "\$W/scan.log"
+  grep -qE '^JCTEL_DIE ' "\$W/scan.log" || echo "JCLANE_NOTE die temperature scan gave no JCTEL_DIE line (see \$W/scan.log): temperatures missing"
+  return 0
 }
 zero_die() {   # \$1 = card number, \$2 = die
   local s="\$W/card\$1/side_gdn.json"
@@ -128,7 +156,8 @@ EOF
 case "$CMD" in
   start)  echo "start_broker" ;;
   stop)   echo "stop_broker" ;;
-  rezero) printf '%s\n' "stop_broker" "zero_die 0 $DIE0" "zero_die 1 $DIE1" "start_broker" ;;
+  rezero) printf '%s\n' "stop_broker" "scan_dies" "zero_die 0 $DIE0" "zero_die 1 $DIE1" "start_broker" ;;
+  scan)   printf '%s\n' "stop_broker" "scan_dies" "start_broker" ;;
 esac
 echo "echo \"JCLANE_DONE $CMD\""
 }

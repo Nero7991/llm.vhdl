@@ -252,3 +252,62 @@ def test_stop_still_stops_a_broker_from_this_tree(scratch):
     assert re.search(r"^broker: pid [0-9]+ stopped", q.stdout, re.M), q.stdout + q.stderr
     assert re.search(r"^JCLANE_DONE stop", q.stdout, re.M), q.stdout
     assert not alive
+
+
+# ---- temperatures (2026-12-03): the broker's telemetry flags and the die scan
+
+def test_broker_gets_telemetry_flags_and_rezero_scans_with_the_broker_stopped():
+    p = run(["rezero", "--dry-run"], JC_BC_BRIDGE="~/sqrl/sqrl_bridge")
+    assert p.returncode == 0, p.stderr
+    r = remote_of(p.stdout)
+    tail = [l for l in r.splitlines() if re.match(r"^(stop_broker|scan_dies|zero_die .*|start_broker)$", l)]
+    assert tail == ["stop_broker", "scan_dies", "zero_die 0 A", "zero_die 1 B", "start_broker"], tail
+    assert '--telemetry-secs 5 --telemetry-csv "$W/telemetry_broker.csv"' in r
+    assert 'BRIDGE="$HOME"/sqrl/sqrl_bridge' in r
+    assert "--once --print-dies" in r
+    p = run(["scan", "--dry-run"])
+    tail = [l for l in remote_of(p.stdout).splitlines() if re.match(r"^(stop_broker|scan_dies|start_broker)$", l)]
+    assert tail == ["stop_broker", "scan_dies", "start_broker"], tail
+    assert "--telemetry-secs 0 " in remote_of(run(["start", "--dry-run"], JC_TEMP_SECS="0").stdout)
+    q = run(["start", "--dry-run"], JC_TEMP_SECS="5s")
+    assert q.returncode == 2 and "JC_TEMP_SECS" in q.stderr
+
+
+def _exec_scan(tmp_path, bridge, tel_body):
+    tmp_path.mkdir(exist_ok=True)
+    repo = tmp_path / "repo"; (repo / "tools/jc").mkdir(parents=True)
+    w = tmp_path / "w"; w.mkdir()
+    bindir = tmp_path / "bin"; bindir.mkdir()
+    log = tmp_path / "calls.log"
+    _fake_bin(str(bindir), "python3", """
+echo "$*" >> %s
+case "$1" in
+  tools/jc/jc_telemetry.py) %s ;;
+  tools/jc/jc_broker.py) echo "JCBROKER_READY sock" ;;
+esac
+""" % (log, tel_body))
+    over = dict(JC_BC_REPO=str(repo), JC_BCW=str(w))
+    if bridge:
+        over["JC_BC_BRIDGE"] = bridge
+    p = run(["scan", "--dry-run"], **over)
+    env = dict(os.environ, PATH=str(bindir) + ":" + os.environ["PATH"], HOME=str(tmp_path))
+    q = subprocess.run(["bash", "-s"], input=remote_of(p.stdout), env=env, capture_output=True,
+                       text=True, timeout=60)
+    return q, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_remote_scan_echoes_the_die_lines_then_restarts_the_broker(scratch):
+    line = "JCTEL_DIE ts=2026-12-03T10:00:00-05:00 die=A slr0_temp=55.0 slr1_temp=54.0 slr0_vccint=0.85 slr1_vccint=0.85"
+    q, calls = _exec_scan(scratch, "/opt/sqrl_bridge", 'echo "%s"; echo "OK x"' % line)
+    assert re.search(r"^JCLANE_DONE scan$", q.stdout, re.M), q.stdout + q.stderr
+    assert line in q.stdout.splitlines()
+    assert [c.split()[0] for c in calls] == ["tools/jc/jc_telemetry.py", "tools/jc/jc_broker.py"]
+
+
+def test_remote_scan_failure_is_a_note_not_a_failure(scratch):
+    q, calls = _exec_scan(scratch, "/opt/sqrl_bridge", 'echo "Connecting..."; exit 1')
+    assert re.search(r"^JCLANE_NOTE die temperature scan gave no JCTEL_DIE line", q.stdout, re.M), q.stdout
+    assert re.search(r"^JCLANE_DONE scan$", q.stdout, re.M)
+    q, calls = _exec_scan(scratch / "second", None, "exit 1")
+    assert re.search(r"^JCLANE_NOTE no JC_BC_BRIDGE", q.stdout, re.M), q.stdout
+    assert [c.split()[0] for c in calls] == ["tools/jc/jc_broker.py"]

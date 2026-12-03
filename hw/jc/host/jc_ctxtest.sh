@@ -57,6 +57,24 @@
 #                        prompt, embedding (JC_EMBED) and dies; the GO count is jc_loop.py's
 #                        `timing` line, and the run also needs ^JCLOOP_DONE in its output.
 #
+# TEMPERATURES (2026-12-03, Oren: "in your tests, ideally include temps as well"), on unless
+# JC_TEMPS=0.  Before each run tools/jc/jc_temps.py marks the broker's telemetry ring (one
+# fresh sample); after it, before the seam dumps, it collects every sample the broker took
+# during the run (one every --telemetry-secs, default 5 s, between requests) into
+# <tag>.temps.csv and prints, per die, into the log:
+#   CTXTEST_TEMP run=<tag> die=<d> max_slr0=.. max_slr1=.. slr_from=.. vrm_max=.. vrm_a_max=..
+#                vccint_min=.. hbm_a_max=.. samples=.. missing=.. span_s=..
+# vrm_* are the VCCINT regulator's (temperature, current, volts) during the run; max_slr0/1
+# are the dies' own SLR temperatures, read by the broker's SYSMON scans DURING the run
+# (slr_from=run(n), Oren's ruling 2026-12-03). Only if the broker has no SYSMON values do they
+# fall back to the sqrl_bridge scan jc_bc_lane.sh runs with the broker stopped in this run's
+# JC_PREP (JC_BC_BRIDGE set; slr_from=pre(-Ns)). JC_BC_BRIDGE is no longer needed and is best
+# left unset: the bridge leaves a SYSMON_DRP IR loaded, and the next CoE client's start()
+# resync then passes an Update-DR under it. With it set, the scan in the NEXT run's prep (or,
+# for the last run, a final `jc_bc_lane.sh scan`) gives after-run values:
+#   CTXTEST_TEMP_POST run=<tag> die=<d> slr0=.. slr1=.. delay_s=<s after the run ended>
+# Anything not measured is `na`; telemetry never changes the verdict.
+#
 # Sentinels, line-anchored: ^CTXTEST_RUN, ^CTXTEST_PASS, ^CTXTEST_FAIL.  --dry-run prints
 # every command prefixed `DRYRUN ` and creates nothing; it never prints a sentinel.
 # A real run drives the board through the broker: the main session or Oren runs it,
@@ -75,6 +93,7 @@ REPEATS="${REPEATS:-2}"
 TESTS="${TESTS:-input output}"
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 SEAM="$REPO/hw/jc/host/jc_seam.py"
+TEMPS="$REPO/tools/jc/jc_temps.py"
 RUN_PROMPT="${RUN_PROMPT:-$REPO/server/run_prompt}"
 QTK="${JC_QTK:-$REPO/build_artifacts_tok/qwen35_9b.qtk}"
 EMB="${JC_EMBED:-/mnt/storage/llama-models/qwen38-27b-mv4i/token_embd.weight.mv4i}"
@@ -213,6 +232,33 @@ rp_cmd() {
   fi
 }
 
+# ---- temperatures: mark before a run, collect after it (see the header) ---------------
+temp_mark() {   # sets TMARK
+  TMARK=none
+  [[ "${JC_TEMPS:-1}" == 1 ]] || return 0
+  if [[ $DRY == 1 ]]; then echo "DRYRUN python3 $(printf '%q' "$TEMPS") mark --sock $(printf '%q' "$SOCK")"; return 0; fi
+  local m; m=$(timeout 60 python3 "$TEMPS" mark --sock "$SOCK" 2>&1)
+  echo "$m" >> "$LOG"
+  TMARK=$(sed -n 's/^JCTEMP_MARK next=\([0-9][0-9]*\)$/\1/p' <<< "$m" | head -1)
+  [[ -n "$TMARK" ]] || TMARK=none
+}
+temp_collect() {   # $1 = tag, $2 = run start epoch
+  [[ "${JC_TEMPS:-1}" == 1 ]] || return 0
+  local dargs=() d
+  for d in "${DIE[@]}"; do dargs+=(--die "$d"); done
+  ex "$OUT/$1.temps.out" = timeout 60 python3 "$TEMPS" collect --sock "$SOCK" --since "$TMARK" \
+     --csv "$OUT/$1.temps.csv" --run "$1" --prefix CTXTEST --start-epoch "$2" --scan "$OUT/$1.prep" "${dargs[@]}"
+  [[ $DRY == 1 ]] || grep -E '^CTXTEST_TEMP ' "$OUT/$1.temps.out" | tee -a "$LOG"
+}
+temp_post() {   # $1 = previous tag, $2 = its end epoch, $3 = the scan log after it
+  [[ "${JC_TEMPS:-1}" == 1 && -n "$1" && -n "${JC_BC_BRIDGE:-}" ]] || return 0   # only scans give POST values
+  local dargs=() d
+  for d in "${DIE[@]}"; do dargs+=(--die "$d"); done
+  ex "$OUT/$1.temps_post.out" = python3 "$TEMPS" post --run "$1" --end-epoch "$2" --prefix CTXTEST --scan "$3" "${dargs[@]}"
+  [[ $DRY == 1 ]] || grep -E '^CTXTEST_TEMP_POST ' "$OUT/$1.temps_post.out" | tee -a "$LOG"
+}
+PREV_TAG=""; PREV_END=0
+
 fail=0
 for T in $TESTS; do
   if [[ $T == input ]]; then MAXNEW=1; else MAXNEW=$(( N - OUTPROMPT + 1 )); fi
@@ -223,9 +269,12 @@ for T in $TESTS; do
       elif ! bash -c "$JC_PREP" >> "$OUT/${tag}.prep" 2>&1; then
         say "CTXTEST_FAIL $tag: JC_PREP failed (see $OUT/${tag}.prep)"; fail=1; break 2
       fi
+      temp_post "$PREV_TAG" "$PREV_END" "$OUT/${tag}.prep"
     fi
+    temp_mark
     say "CTXTEST_RUN $tag start $(date +%T): prompt $([[ $DRY == 1 ]] && echo '?' || wc -l < "$OUT/prompt_$T.txt") ids, max-new $MAXNEW, want $N GOs"
     t0=$(date +%s)
+    t0f=$(date +%s.%N)
     rp_cmd "$T" "$MAXNEW" "$tag"
     ex "$OUT/$tag.out" "$OUT/$tag.err" "${RP[@]}"
     rc=$?
@@ -234,6 +283,8 @@ for T in $TESTS; do
       [[ $DRY == 1 ]] || cat "$OUT/$tag.loop.out" >> "$OUT/$tag.out"
       [[ $DRY == 1 ]] || grep -qE '^JCLOOP_DONE' "$OUT/$tag.loop.out" || rc=1
     fi
+    PREV_END=$(date +%s.%N); PREV_TAG=$tag
+    temp_collect "$tag" "$t0f"
     seams "$tag"; serr=$?
     [[ $DRY == 1 ]] && continue
     gos=$(sed -n 's/^timing *\([0-9]*\) GOs.*/\1/p' "$OUT/$tag.out" | tail -1)
@@ -259,6 +310,15 @@ for T in $TESTS; do
     [[ $DRY == 1 ]] || say "$T: all $REPEATS runs produced identical ids ($(wc -l < "$OUT/${T}_r1.ids") ids)"
   fi
 done
+
+# the last run's after-run die scan: only where the lane can scan (JC_BC_BRIDGE, and a JC_PREP
+# that uses jc_bc_lane.sh), and never a reason to fail
+if [[ "${JC_TEMPS:-1}" == 1 && -n "${JC_BC_BRIDGE:-}" && -n "${JC_PREP:-}" && -n "$PREV_TAG" ]]; then
+  if [[ $DRY == 1 ]]; then echo "DRYRUN bash $REPO/hw/jc/host/jc_bc_lane.sh scan > $OUT/final_scan.log 2>&1"
+  else bash "$REPO/hw/jc/host/jc_bc_lane.sh" scan > "$OUT/final_scan.log" 2>&1 || say "NOTE the final die scan failed (see $OUT/final_scan.log)"
+  fi
+  temp_post "$PREV_TAG" "$PREV_END" "$OUT/final_scan.log"
+fi
 
 if [[ $DRY == 1 ]]; then
   echo "DRYRUN gate grep -qE '^CTXTEST_PASS' $LOG"

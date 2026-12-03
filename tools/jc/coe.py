@@ -2,7 +2,11 @@
 
 Protocol: docs/debugging/2026-10-05_jc-jtag-axi-host-path-is-latency-bound.md S12.
 Only commands observed from the stock bridge are sent. The IR allowlist is the one
-guard against shifting JPROGRAM or an eFUSE opcode (xcvu35p_fsvh2104.bsd); keep it.
+guard against shifting JPROGRAM or an eFUSE opcode (xcvu35p_fsvh2104.bsd); keep it. Two
+allowlists since 2026-12-03: IR_ALLOW for this client's own TMS-driven ir_scan (BYPASS,
+IDCODE, USER3, USER4), and check_bmc_scan for the BMC's compound scans (those four plus
+SYSMON_DRP 0x937 and 0xde4, DRP READS of the captured addresses only, never a DRP write),
+Oren's ruling.
 
 Fix round 1: round 1's guard moved the IR allowlist down to `send()`, backed by a
 shadow 16-state TAP machine advanced by every TMS bit transmitted.
@@ -88,6 +92,115 @@ CMD_HELLO, CMD_SPEED, CMD_MODE = 0x80001000, 0x8000100C, 0x80001001
 CMD_IDCODES, CMD_IRLEN = 0x80001010, 0x80001011
 CMD_TMS, CMD_TDI = 0x8000100E, 0x8000100F
 STATUS_OK = 0x8000000A
+
+# BMC telemetry (2026-12-03, temps track). 0x80001110 is the BMC's I2C/PMBus tunnel to the
+# board's voltage regulators, NOT a JTAG command: request `u8 i2c_addr, u8 bus, u8 nread,
+# u8 0, write bytes` and the reply carries the `nread` bytes read. Decoded from the stock
+# bridge's capture (/mnt/storage/fk33_builds/jungle_cat/coe.pcap, 2026-09-27; the bridge
+# polls these ten requests once a second on the socket it holds, 194 polls in 21.9 s, reply
+# median 0.24 ms, max 0.36 ms). Address 0x4d is the VCCINT regulator, 0x4f the HBM one; bus
+# 0x00 is BMC slot "FPGA A" (polled after JTAG device 0's scans), 0x10 slot "FPGA B". The
+# command bytes are PMBus READ_TEMPERATURE_1 (0x8d, 1 byte, degrees C), READ_VOUT (0x8b,
+# LINEAR16 with exponent -8) and READ_IOUT (0x8c, LINEAR11). Checked against the bridge's
+# own printout (tools/jc/fixtures/bridge_scan_2fpga.txt): d900 -> 0.848 V, 3c01 -> 1.234 V,
+# f006 -> 1.50 A, e806 -> 0.75 A.
+#
+# ONLY these exact ten request payloads can be sent (bmc_read takes a name, never bytes).
+# The bridge also sends, once per connection, `4d 00 00 00 00 00` (a PMBus PAGE=0 WRITE)
+# and the unidentified 0x80001201/0x80001202 commands; this client sends none of them: a
+# write to a voltage regulator is a voltage change in waiting (CLAUDE.md: VCCINT is Oren's).
+# The die temperatures the bridge prints come from 0x80001012, a BMC-side JTAG IR+DR scan of
+# the SYSMON_DRP opcodes (IR 0x937 / 0xde4). Since Oren's ruling of 2026-12-03 this client
+# replays exactly those read scans (sysmon_read below, guarded by check_bmc_scan); ir_scan()'s
+# own allowlist (IR_ALLOW) is unchanged.
+CMD_BMC_I2C = 0x80001110
+BMC_SLOT_BUS = {"A": 0x00, "B": 0x10}
+BMC_VRM_ADDR = {"vrm": 0x4D, "hbm": 0x4F}
+# name -> (payload, reply bytes)
+BMC_TELEMETRY_READS = {}
+for _slot, _bus in BMC_SLOT_BUS.items():
+    for _name, _addr, _pm, _n in (("vrm_temp", 0x4D, 0x8D, 1), ("vrm_v", 0x4D, 0x8B, 2),
+                                  ("vrm_a", 0x4D, 0x8C, 2), ("hbm_v", 0x4F, 0x8B, 2),
+                                  ("hbm_a", 0x4F, 0x8C, 2)):
+        BMC_TELEMETRY_READS["%s.%s" % (_slot, _name)] = (bytes([_addr, _bus, _n, 0, _pm]), _n)
+del _slot, _bus, _name, _addr, _pm, _n
+
+# SYSMON die telemetry (Oren's ruling 2026-12-03, CLAUDE.md "Jungle Cat JTAG"): IR 0x937 and
+# 0xde4 are allowed for READ-ONLY die temperature/supply reads that replay sqrl_bridge's own
+# read scans byte for byte; no write scans, no other opcode. The scans, from coe.pcap:
+# 0x80001012 is the BMC's compound JTAG scan on ONE chain device (`u8 dev`, the BMC puts the
+# other device in BYPASS itself). Each SYSMON register read is exactly these four commands
+# (all 16 groups the capture holds: dev 0/1 x IR 0xde4/0x937 x DRP address 0/1/2/6):
+#   1012  dev 09 0000 <IR, 12 bits LE>         IR scan                          reply 0 bytes
+#   1012  dev 11 2000 <0x04000000|addr<<16>    32-bit DR shift: DRP READ command reply 0 bytes
+#   100f  00 19 0c00                           12 idle TCKs (dev byte 00 always) reply 0 bytes
+#   1012  dev 31 2000 00000000                 32-bit DR capture/shift, TDI 0    reply 4 bytes
+# The 4-byte reply is the DRP data in [15:0] ([31:16] were 0 in all 168 captured reads).
+# The DRP JTAG word is cmd [29:26] (0001 read, 0010 write), addr [25:16], data [15:0].
+# IR 0xde4 is the BSDL's SYSMON_DRP (xcvu35p_fsvh2104.bsd, 110111_100100: the master SLR0's
+# opcode in the high half); 0x937 (100100_110111) is the SLR1 form, the same split as every
+# *_SLR1 opcode in that BSDL (e.g. CFG_OUT_SLR0 000100_100100 / CFG_OUT_SLR1 100100_000100).
+CMD_BMC_SCAN = 0x80001012
+IR_SYSMON_DRP = {0: 0xDE4, 1: 0x937}          # SLR -> IR
+IR_ALLOW_BMC_SCAN = frozenset(IR_ALLOW | set(IR_SYSMON_DRP.values()))
+SYSMON_REGS = {"temp": 0x00, "vccint": 0x01, "vccaux": 0x02, "vccbram": 0x06}
+DRP_CMD_READ = 0x1
+BMC_IDLE_TCKS = bytes.fromhex("00190c00")      # the 0x8000100f idle, verbatim
+
+
+def sysmon_read_commands(dev, slr, reg):
+    """The four (cmd, payload, reply bytes) of one SYSMON register read, built from the
+    captured templates. Pinned byte for byte against coe.pcap by test_jc_temps.py."""
+    if dev not in range(CHAIN_DEVICES) or slr not in IR_SYSMON_DRP or reg not in SYSMON_REGS:
+        raise TapProtocolError("sysmon read: dev %r slr %r reg %r" % (dev, slr, reg))
+    word = DRP_CMD_READ << 26 | SYSMON_REGS[reg] << 16
+    return [(CMD_BMC_SCAN, bytes([dev, 0x09, 0, 0]) + IR_SYSMON_DRP[slr].to_bytes(2, "little"), 0),
+            (CMD_BMC_SCAN, bytes([dev, 0x11]) + (32).to_bytes(2, "little") + word.to_bytes(4, "little"), 0),
+            (CMD_TDI, BMC_IDLE_TCKS, 0),
+            (CMD_BMC_SCAN, bytes([dev, 0x31]) + (32).to_bytes(2, "little") + bytes(4), 4)]
+
+
+def check_bmc_scan(cmd, payload, ir_now):
+    """The guard for every BMC compound scan this client sends (Oren's ruling 2026-12-03).
+    `ir_now` is {dev: the IR this client last loaded on it through a BMC scan}. Refuses
+    (IRNotAllowed / TapProtocolError, nothing sent): an IR scan of any value outside BYPASS,
+    IDCODE, USER3, USER4, 0x937, 0xde4; any DR scan unless the device's IR is a SYSMON_DRP
+    value; a DR command word that is not a DRP READ of a captured address with zero data
+    (a DRP WRITE above all); a read-back scan whose TDI is not all zero; anything else.
+    Returns the IR an IR scan loads (or None)."""
+    if cmd == CMD_TDI:
+        if payload != BMC_IDLE_TCKS:
+            raise TapProtocolError("BMC idle must be %s, got %s" % (BMC_IDLE_TCKS.hex(), payload.hex()))
+        return None
+    if cmd != CMD_BMC_SCAN:
+        raise TapProtocolError("not a BMC scan command: %#x" % cmd)
+    if len(payload) < 4 or payload[0] not in range(CHAIN_DEVICES):
+        raise TapProtocolError("BMC scan: bad header %s" % payload.hex())
+    dev, flags = payload[0], payload[1]
+    if flags == 0x09:
+        if len(payload) != 6 or payload[2:4] != b"\0\0" or payload[5] & 0xF0:
+            raise TapProtocolError("BMC IR scan shape %s" % payload.hex())
+        ir = int.from_bytes(payload[4:6], "little")
+        if ir not in IR_ALLOW_BMC_SCAN:
+            raise IRNotAllowed("BMC IR scan of %#05x: only BYPASS/IDCODE/USER3/USER4 and the "
+                               "SYSMON_DRP values 0x937/0xde4 are allowed" % ir)
+        return ir
+    if flags not in (0x11, 0x31):
+        raise TapProtocolError("BMC scan flags %#x are not a captured read form" % flags)
+    if len(payload) != 8 or payload[2:4] != (32).to_bytes(2, "little"):
+        raise TapProtocolError("BMC DR scan shape %s" % payload.hex())
+    if ir_now.get(dev) not in IR_SYSMON_DRP.values():
+        raise TapProtocolError("BMC DR scan on dev %d without a SYSMON_DRP IR loaded" % dev)
+    w = int.from_bytes(payload[4:8], "little")
+    if flags == 0x31:
+        if w:
+            raise TapProtocolError("BMC DRP read-back must shift zeros, got %#010x" % w)
+        return None
+    if (w >> 26) & 0xF != DRP_CMD_READ or w & ~(0x3FF << 16) != DRP_CMD_READ << 26 \
+            or (w >> 16) & 0x3FF not in SYSMON_REGS.values():
+        raise TapProtocolError("DRP command %#010x refused: only a READ of SYSMON address "
+                               "0/1/2/6 with zero data (no DRP write, ever)" % w)
+    return None
 VU35P_X2_IDCODES = bytes.fromhex("9310b7149310b714")
 
 # The commands start() issues. All five can drive the real TAP by mechanisms this
@@ -130,6 +243,19 @@ class _UnknownTap(object):
 # the only method willing to run from here (or from any other state).
 UNKNOWN = _UnknownTap()
 
+class _BmcIdle(object):
+    __slots__ = ()
+    def __repr__(s):
+        return "BMC_IDLE"
+
+# A BMC-side command (a regulator read or a compound SYSMON scan) was the last thing on the
+# chain and its reply came back good: the TAP is where the BMC leaves it (Run-Test/Idle on the
+# capture's evidence: the bridge follows a DRP command scan with idle TCKs) and a device's IR
+# may hold SYSMON_DRP. From here the ONLY legal TMS move is park_after_bmc(): resync() from
+# Run-Test/Idle would pass an Update-DR under SYSMON_DRP with ones in the DR (a DRP command
+# nobody captured), so it is refused until the park has loaded BYPASS.
+BMC_IDLE = _BmcIdle()
+
 # Private tokens, each selecting a fixed list of (content check, required start state,
 # end state) steps in _TOKEN_STEPS below. Not reachable from any public signature
 # (fix round 3 item D): send() takes no token at all now, and _call_token is the only
@@ -138,6 +264,7 @@ _IR_TOKEN = object()
 _ALL_ONES_TOKEN = object()
 _RESYNC_TOKEN = object()
 _TO_DR_TOKEN = object()
+_PARK_TOKEN = object()
 _EXIT_DR_TOKEN = object()
 
 class IRNotAllowed(Exception):
@@ -334,6 +461,12 @@ _TOKEN_STEPS = {
     _RESYNC_TOKEN: [
         (_matches(_RESYNC_PAYLOAD), None, RUN_TEST_IDLE),
     ],
+    # park_after_bmc: ir_scan(BYPASS, BYPASS) whose first move starts from BMC_IDLE
+    _PARK_TOKEN: [
+        (_matches(_TO_IR), BMC_IDLE, SHIFT_IR),
+        (_matches(ir_scan_payload([IR_BYPASS] * CHAIN_DEVICES)), SHIFT_IR, EXIT1_IR),
+        (_matches(_EXIT_IR), EXIT1_IR, RUN_TEST_IDLE),
+    ],
 }
 
 class CoE:
@@ -347,6 +480,8 @@ class CoE:
         s.tap = UNKNOWN                  # the real TAP's position is not known yet
         s.outstanding = []               # CMD_TDI txns sent, replies not yet read (N1)
         s.dead = None                    # reason, once the reply stream is unframed
+        s.bmc_ir = {}                    # dev -> IR last loaded by a BMC scan (SYSMON reads)
+        s.park_first = False             # start(): park before resync (a SYSMON IR may be loaded)
 
     def _poison(s, why):
         """The byte stream can no longer be framed: nothing later can be trusted."""
@@ -505,6 +640,9 @@ class CoE:
         if match is None:
             raise TapProtocolError("token payload does not match any of its vetted steps")
         start, end = match
+        if (s.tap is BMC_IDLE or getattr(s, "bmc_ir", None)) and token is not _PARK_TOKEN:
+            raise TapProtocolError("the BMC's own scan ran last (a SYSMON_DRP IR may be loaded): "
+                                   "park_after_bmc() before any other TMS move, resync() included")
         if start is not None and s.tap != start:
             raise TapProtocolError(
                 "this vetted step requires shadow state %r, shadow is %r" % (start, s.tap))
@@ -541,6 +679,96 @@ class CoE:
                 "through a vetted method, CMD_TDI through send()/reply()"
                 % sorted(hex(c) for c in _HANDSHAKE_CMDS))
         return s._call_handshake(cmd, payload)
+
+    def bmc_read(s, name):
+        """One BMC regulator telemetry read (CMD_BMC_I2C), by NAME from BMC_TELEMETRY_READS
+        (e.g. "A.vrm_temp"): the payload is that table's exact bytes, so nothing else can be
+        sent this way. Returns the raw reply bytes (decode with jc_temps.decode).
+
+        It is not a JTAG command, but the rule for every non-TMS command stands (fix round 3
+        item E): the shadow goes UNKNOWN before the bytes go out and stays UNKNOWN, so the
+        caller must resync() before the next scan. Refused (nothing sent) with a CMD_TDI
+        reply unread, or with the shadow in Shift-DR or Shift-IR: a scan is open and the
+        caller must close it first (the bridge polls only from Run-Test/Idle). A reply with
+        a bad status or txn raises CoEError (reply()); one of the wrong length raises
+        CoEError too, with the stream still framed."""
+        if name not in BMC_TELEMETRY_READS:
+            raise TapProtocolError("bmc_read: %r is not one of the BMC telemetry reads" % (name,))
+        payload, n = BMC_TELEMETRY_READS[name]
+        s._require_alive()
+        s._require_no_outstanding("a BMC telemetry read")
+        if s.tap is not UNKNOWN and s.tap is not BMC_IDLE and s.tap != RUN_TEST_IDLE:
+            raise TapProtocolError("bmc_read with the shadow TAP in %r: close the scan "
+                                   "(Run-Test/Idle) first" % (s.tap,))
+        was = s.tap
+        s.tap = UNKNOWN
+        t = s._raw_send(CMD_BMC_I2C, payload)
+        _, data = s.reply(t)
+        if len(data) != n:
+            raise CoEError("BMC read %s: %d reply bytes, expected %d" % (name, len(data), n))
+        if was is not UNKNOWN:
+            s.tap = BMC_IDLE             # a good reply: the BMC finished; the chain is not moved
+        return data
+
+    def _bmc_scan(s, cmd, payload, n):
+        """One BMC compound scan (or its idle), through check_bmc_scan. Requires the shadow
+        at Run-Test/Idle or BMC_IDLE and no CMD_TDI reply owed. UNKNOWN while it is out;
+        BMC_IDLE once its reply is good."""
+        s._require_alive()
+        s._require_no_outstanding("a BMC scan")
+        if s.tap is not BMC_IDLE and s.tap != RUN_TEST_IDLE:
+            raise TapProtocolError("a BMC scan with the shadow TAP in %r: close the scan and "
+                                   "be at Run-Test/Idle first" % (s.tap,))
+        if not hasattr(s, "bmc_ir"):
+            s.bmc_ir = {}
+        ir = check_bmc_scan(cmd, payload, s.bmc_ir)
+        s.tap = UNKNOWN
+        if ir is not None:
+            s.bmc_ir[payload[0]] = ir    # before sending: from here the IR may be loaded
+        t = s._raw_send(cmd, payload)
+        _, data = s.reply(t)
+        if len(data) != n:
+            raise CoEError("BMC scan %#x %s: %d reply bytes, expected %d"
+                           % (cmd, payload.hex(), len(data), n))
+        s.tap = BMC_IDLE
+        return data
+
+    def sysmon_read(s, dev, slr, reg):
+        """One SYSMON register of chain device `dev`, SLR `slr` ("temp", "vccint", "vccaux",
+        "vccbram"), by replaying the bridge's captured four-command read (see
+        sysmon_read_commands). Returns the 16-bit DRP data; a reply with [31:16] set is a
+        CoEError (never seen in the capture). Leaves the shadow BMC_IDLE: park_after_bmc()
+        must follow before any TMS move."""
+        data = b""
+        for cmd, payload, n in sysmon_read_commands(dev, slr, reg):
+            data = s._bmc_scan(cmd, payload, n)
+        w = int.from_bytes(data, "little")
+        if w >> 16:
+            raise CoEError("SYSMON read dev %d slr %d %s: %#010x has bits above [15:0]"
+                           % (dev, slr, reg, w))
+        return w
+
+    def park_after_bmc(s, assume_idle=False):
+        """After BMC commands: ir_scan(BYPASS, BYPASS) from BMC_IDLE, so no device is left
+        under SYSMON_DRP and the next resync()/ir_scan is the ordinary one. From Run-Test/Idle,
+        Test-Logic-Reset, Select-DR/IR or Update-DR/IR this loads BYPASS with no Update-DR
+        on the way (tools/jc/test_jc_temps.py checks all 16 starts). `assume_idle`: the
+        shadow went UNKNOWN on a BAD but framed reply to a BMC command; the BMC answered, so
+        its command ended and the chain is where the BMC leaves it. Refused on a dead
+        connection or with replies owed."""
+        if assume_idle:
+            s._require_alive()
+            s._require_no_outstanding("park_after_bmc")
+            if s.tap is UNKNOWN:
+                s.tap = BMC_IDLE
+        if s.tap is RUN_TEST_IDLE and not getattr(s, "bmc_ir", None):
+            return                      # nothing to park
+        if s.tap is RUN_TEST_IDLE:
+            s.tap = BMC_IDLE            # an IR may be loaded; the park is valid from RTI too
+        s._call_token(CMD_TMS, _TO_IR, _PARK_TOKEN)
+        s._call_token(CMD_TMS, ir_scan_payload([IR_BYPASS] * CHAIN_DEVICES), _PARK_TOKEN)
+        s._call_token(CMD_TMS, _EXIT_IR, _PARK_TOKEN)
+        s.bmc_ir = {}
 
     def ir_scan(s, ops):
         """The one vetted way to shift an IR opcode into every device on the chain:
@@ -633,6 +861,12 @@ class CoE:
             raise RuntimeError("unexpected IDCODEs %s" % ids.hex())
         s.call(CMD_IRLEN, bytes.fromhex("000c0c"))
         s.call(CMD_MODE, bytes.fromhex("0001"))
+        if getattr(s, "park_first", False):
+            # the previous connection died with a SYSMON_DRP IR possibly loaded: the BMC has
+            # since ended its command, so park (no Update-DR from the BMC's idle) first
+            s.tap = BMC_IDLE
+            s.park_after_bmc()
+            s.park_first = False
         s.resync()
         return ids
 

@@ -236,18 +236,23 @@ class CtlChainSock(ChainSock):
         s.counted = [False, False]
         s.ntdi_conn = 0
         s.eof = False
+        s.drp = {}
+        s.ir = list(board.ir)                # the chain's IRs persist across connections
 
     def _ctl_capture(s, d):
         s.cbit[d], s.cacc[d], s.counted[d] = 0, 0, False
         s.csr[d] = s.ctl[d].latch()
 
     def _clock(s, tms, tdi):
+        if coe.TAP_NEXT[s.state][tms] == coe.UPDATE_DR and any(v in (0x937, 0xDE4) for v in s.ir):
+            s.violations.append("Update-DR with SYSMON_DRP loaded (IR %s)" % [hex(v) for v in s.ir])
         if s.state == coe.CAPTURE_DR:
             for d in range(2):
                 if s.ir[d] == coe.IR_USER3:
                     s._ctl_capture(d)
         ChainSock._clock(s, tms, tdi)
         s.board.tap = s.state
+        s.board.ir = s.ir
 
     def _dev(s, d, n, x, tdi_cmd=False):
         if s.ir[d] == coe.IR_USER3:
@@ -302,8 +307,84 @@ class CtlChainSock(ChainSock):
                 s.cbit[d], s.cacc[d] = 0, 0
         return out
 
+    def _bmc_i2c(s, b):
+        """CMD_BMC_I2C (2026-12-03): the BMC's regulator tunnel, answered from
+        board.bmc[(addr, bus, pmbus_cmd)]. The stock bridge sends it only from Run-Test/Idle
+        and only these reads; anything else is recorded as a violation. Injections:
+        bmc_bad_status / bmc_short (that many replies), bmc_drop (reset on that many)."""
+        L_, t, cmd = struct.unpack_from("<HHI", b)
+        p = b[8:]
+        s.board.bmc_cmds.append((s.board.nconn, bytes(p), s.state))
+        if s.state != coe.RUN_TEST_IDLE:
+            s.violations.append("CMD_BMC_I2C with the real TAP in state %d" % s.state)
+        if p not in {v[0] for v in coe.BMC_TELEMETRY_READS.values()}:
+            s.violations.append("CMD_BMC_I2C payload %s is not a telemetry read" % p.hex())
+        if s.board.bmc_drop:
+            s.board.bmc_drop -= 1
+            raise ConnectionResetError("fake BMC: connection reset (telemetry)")
+        st, d = coe.STATUS_OK, s.board.bmc.get((p[0], p[1], p[-1]), bytes(p[2]))
+        if s.board.bmc_bad_status:
+            s.board.bmc_bad_status -= 1
+            st, d = 0xDEAD0000, b""
+        elif s.board.bmc_short:
+            s.board.bmc_short -= 1
+            d = d[:-1]
+        s.q += struct.pack("<HHI", 8 + len(d), t, st) + d
+
+    def _bmc_scan(s, b):
+        """CMD_BMC_SCAN and its idle (2026-12-03): the BMC's compound scan on one device, as
+        the capture shows it. Modelled: an IR scan loads that device's IR (the other goes to
+        BYPASS); a DR write latches a DRP command; the read-back returns
+        board.sysmon[(dev, ir, addr)]; the chain stays in Run-Test/Idle. Violations: a scan
+        from any other state, an IR off {BYPASS, IDCODE, USER3, USER4, 0x937, 0xde4}, a DRP
+        command that is not a READ, a DR scan under a non-SYSMON IR, a read-back with TDI
+        not zero. Injections: scan_bad_status, scan_drop (that many scans)."""
+        L_, t, cmd = struct.unpack_from("<HHI", b)
+        p = bytes(b[8:])
+        s.board.scan_cmds.append((s.board.nconn, cmd, p, s.state))
+        if s.state != coe.RUN_TEST_IDLE:
+            s.violations.append("BMC scan with the real TAP in state %d" % s.state)
+        if s.board.scan_drop:
+            s.board.scan_drop -= 1
+            raise ConnectionResetError("fake BMC: connection reset (scan)")
+        d, st = b"", coe.STATUS_OK
+        if cmd == coe.CMD_TDI:                          # the 12 idle TCKs
+            if p != bytes.fromhex("00190c00"):
+                s.violations.append("BMC idle payload %s" % p.hex())
+        else:
+            dev, flags = p[0], p[1]
+            if flags == 0x09:
+                ir = int.from_bytes(p[4:6], "little")
+                if ir not in coe.IR_ALLOW | {0x937, 0xDE4}:
+                    s.violations.append("BMC IR scan loaded %#05x" % ir)
+                s.ir[dev], s.ir[1 - dev] = ir, coe.IR_BYPASS
+                s.ir_updates.append(tuple(s.ir))
+            elif flags in (0x11, 0x31):
+                w = int.from_bytes(p[4:8], "little")
+                if s.ir[dev] not in (0x937, 0xDE4):
+                    s.violations.append("BMC DR scan under IR %#05x" % s.ir[dev])
+                if flags == 0x11:
+                    if (w >> 26) & 0xF != 1 or w & 0xFFFF:
+                        s.violations.append("DRP command %#010x is not a read" % w)
+                    s.drp[dev] = (w >> 16) & 0x3FF
+                else:
+                    if w:
+                        s.violations.append("DRP read-back shifted %#010x" % w)
+                    d = struct.pack("<I", s.board.sysmon.get((dev, s.ir[dev], s.drp.get(dev)), 0))
+            else:
+                s.violations.append("BMC scan flags %#x" % flags)
+        s.board.ir = s.ir
+        if s.board.scan_bad_status:
+            s.board.scan_bad_status -= 1
+            st, d = 0xDEAD0000, b""
+        s.q += struct.pack("<HHI", 8 + len(d), t, st) + d
+
     def sendall(s, b):
         cmd = struct.unpack_from("<I", b, 4)[0]
+        if cmd == coe.CMD_BMC_I2C:
+            return s._bmc_i2c(b)
+        if cmd == coe.CMD_BMC_SCAN or (cmd == coe.CMD_TDI and b[9] == 0x19):
+            return s._bmc_scan(b)
         lose_reply = False
         if cmd == coe.CMD_TDI:
             drop = s.board.drop.get(s.board.nconn)
@@ -354,6 +435,27 @@ class Board:
         s.wire_ops = []
         s.socks, s.clients = [], []
         s.on_connect = None
+        # the BMC's regulator telemetry: values from the stock bridge's capture
+        # (/mnt/storage/fk33_builds/jungle_cat/coe.pcap): (i2c addr, bus, PMBus cmd) -> reply
+        s.bmc = {(0x4D, 0x00, 0x8D): bytes([0x3A]), (0x4D, 0x00, 0x8B): bytes.fromhex("d900"),
+                 (0x4D, 0x00, 0x8C): bytes.fromhex("09f0"), (0x4F, 0x00, 0x8B): bytes.fromhex("3b01"),
+                 (0x4F, 0x00, 0x8C): bytes.fromhex("00e8"),
+                 (0x4D, 0x10, 0x8D): bytes([0x40]), (0x4D, 0x10, 0x8B): bytes.fromhex("d900"),
+                 (0x4D, 0x10, 0x8C): bytes.fromhex("0ef0"), (0x4F, 0x10, 0x8B): bytes.fromhex("3c01"),
+                 (0x4F, 0x10, 0x8C): bytes.fromhex("06e8")}
+        s.bmc_cmds = []
+        s.bmc_bad_status = s.bmc_short = s.bmc_drop = 0
+        # SYSMON DRP codes, first values of the capture: (dev, IR, DRP addr) -> code
+        s.sysmon = {}
+        for dev, ir, codes in ((0, 0xDE4, (0xAACD, 0x48F9, 0x98CE, 0x4946)),
+                               (0, 0x937, (0xAAA6, 0x4906, 0x98DE, 0x495B)),
+                               (1, 0xDE4, (0xAE41, 0x489C, 0x9961, 0x4900)),
+                               (1, 0x937, (0xAE52, 0x489F, 0x9965, 0x491C))):
+            for addr, code in zip((0, 1, 2, 6), codes):
+                s.sysmon[(dev, ir, addr)] = code
+        s.scan_cmds = []
+        s.scan_bad_status = s.scan_drop = 0
+        s.ir = [coe.IR_IDCODE, coe.IR_IDCODE]
 
     def connect(s):
         s.nconn += 1

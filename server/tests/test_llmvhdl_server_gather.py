@@ -54,3 +54,10 @@ def test_resend_policy_is_passed_only_when_needed():
                                                      [1], 1, -1)
     s = S.jc_loop_script(ns(jc_loop_relay="fast", jc_loop_resend_policy="needed"), [1], 1, -1)
     assert "--ids-stream /dev/fd/3 --relay fast --resend-policy needed\n" in s, s
+
+
+def test_loop_temps_is_passed_only_when_asked():
+    """--jc-loop-temps (2026-12-03): jc_loop.py --temps, its JCLOOP_TEMP lines land in ui_loop.log."""
+    assert "--temps" not in S.jc_loop_script(ns(), [1], 1, -1)
+    s = S.jc_loop_script(ns(jc_loop_temps=True), [1], 1, -1)
+    assert "--ids-stream /dev/fd/3 --temps --temps-run ui\n" in s, s

@@ -166,3 +166,108 @@ def test_no_loop_mode_by_default(tmp_path):
     p = run(["single", str(tmp_path / "s"), "64", "--dry-run"], tmp_path)
     assert p.returncode == 0
     assert "jc_loop.py" not in p.stdout and "--open-only" not in p.stdout
+
+
+# ---- temperatures (2026-12-03) ---------------------------------------------------------
+
+def test_temps_mark_before_and_collect_after_every_run_dry(tmp_path):
+    p = run(["pair", str(tmp_path / "c"), "100", "--dry-run"], tmp_path, JC_BC_BRIDGE="/x/bridge")
+    assert p.returncode == 0, p.stdout + p.stderr
+    lines = p.stdout.splitlines()
+    rps = rp_lines(p.stdout)
+    seq = []
+    for l in lines:
+        if "jc_temps.py mark" in l: seq.append("mark")
+        elif "jc_temps.py collect" in l: seq.append("collect:" + re.search(r"--run (\S+)", l).group(1))
+        elif "jc_temps.py post" in l: seq.append("post:" + re.search(r"--run (\S+)", l).group(1))
+        elif l in rps: seq.append("run")
+        elif "jc_seam.py seam" in l and "pre_seam" not in l: seq.append("seam")
+        elif "jc_bc_lane.sh scan" in l: seq.append("final_scan")
+    one = lambda t: ["mark", "run", "collect:" + t, "seam", "seam"]
+    assert seq == (one("input_r1") + ["post:input_r1"] + one("input_r2") + ["post:input_r2"]
+                   + one("output_r1") + ["post:output_r1"] + one("output_r2")
+                   + ["final_scan", "post:output_r2"]), seq
+    for l in lines:
+        if "jc_temps.py collect" in l:
+            t = re.search(r"--run (\S+)", l).group(1)
+            assert "--csv %s/c/%s.temps.csv" % (tmp_path, t) in l and "--scan %s/c/%s.prep" % (tmp_path, t) in l
+            assert "--prefix CTXTEST" in l and "--die A --die B" in l
+    assert not re.search(r"^CTXTEST_", p.stdout, re.M)
+
+
+def test_temps_off_and_no_final_scan_without_a_bridge(tmp_path):
+    p = run(["pair", str(tmp_path / "c"), "100", "--dry-run"], tmp_path, JC_TEMPS="0")
+    assert p.returncode == 0 and "jc_temps.py" not in p.stdout and "jc_bc_lane.sh scan" not in p.stdout
+    p = run(["pair", str(tmp_path / "c"), "100", "--dry-run"], tmp_path)
+    assert "jc_temps.py collect" in p.stdout and "jc_bc_lane.sh scan" not in p.stdout
+    assert "jc_temps.py post" not in p.stdout       # no scans, so no POST lines
+
+
+def test_temps_real_run_against_a_served_model_broker(tmp_path):
+    """The real (non-dry) path: run_prompt and jc_seam are stubs, the broker is the REAL
+    jc_broker Server over the modelled board with telemetry on, and JC_PREP prints the die
+    scan lines jc_bc_lane.sh would. The run must pass exactly as without telemetry and log
+    one CTXTEST_TEMP line per die per run, plus the POST lines."""
+    import sys, threading
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "tools"))
+    from jc import jc_broker as B
+    from jc.test_jc_broker import make
+    b, board, clock = make(telemetry_secs=0.001)
+    sock = str(tmp_path / "b.sock")
+    lst = B.listen(sock)
+    done = [False]
+    th = threading.Thread(target=B.Server(b).serve, args=(lst,),
+                          kwargs=dict(stop=lambda: done[0], timeout=0.02), daemon=True)
+    th.start()
+    bindir = tmp_path / "bin"; bindir.mkdir()
+    real_py = sys.executable
+    (bindir / "python3").write_text("""#!/usr/bin/env bash
+case "$1" in
+  */jc_seam.py)
+    if [ "$2" = status ]; then echo "JCSEAM_STATUS ok"; else echo "status die x err=0"; fi ;;
+  */ctx_prompt.py)
+    while [ $# -gt 0 ]; do if [ "$1" = --out ]; then o=$2; fi; shift; done
+    seq 1 40 > "$o" ;;
+  *) exec %s "$@" ;;
+esac
+""" % real_py)
+    (bindir / "run_prompt").write_text("""#!/usr/bin/env bash
+if [ "$1" = --help ]; then echo "  --jc SOCK"; exit 0; fi
+while [ $# -gt 0 ]; do if [ "$1" = --ids-out ]; then o=$2; fi; shift; done
+echo 7 > "$o"; echo "timing 40 GOs"
+""")
+    for f in ("python3", "run_prompt"):
+        os.chmod(str(bindir / f), 0o755)
+    for f in ("qtk", "emb", "m0", "m1"):
+        (tmp_path / f).write_text("x")
+    for r in ("r0", "r1"):
+        (tmp_path / r).mkdir()
+        (tmp_path / r / "token.dtbl").write_text("x"); (tmp_path / r / "token.rel").write_text("x")
+    prep = ("d=$(date +%Y-%m-%dT%H:%M:%S.%3N%:z); echo \"JCTEL_DIE ts=$d die=A slr0_temp=55.5 slr1_temp=54.5\"; "
+            "echo \"JCTEL_DIE ts=$d die=B slr0_temp=60.5 slr1_temp=61.5\"")
+    out = tmp_path / "out"
+    try:
+        p = run(["pair", str(out), "40"], tmp_path, JC_SOCK=sock, JC_RUN0=str(tmp_path / "r0"),
+                JC_RUN1=str(tmp_path / "r1"), JC_MAN0=str(tmp_path / "m0"), JC_MAN1=str(tmp_path / "m1"),
+                JC_QTK=str(tmp_path / "qtk"), JC_EMBED=str(tmp_path / "emb"),
+                RUN_PROMPT=str(bindir / "run_prompt"), JC_PREP=prep, REPEATS="1",
+                JC_BC_BRIDGE="/fake/bridge",     # POST lines; the final scan then fails: a NOTE
+                PATH=str(bindir) + ":" + os.environ["PATH"])
+    finally:
+        done[0] = True
+        th.join(5)
+        lst.close()
+    log = (out / "ctxtest.log").read_text()
+    assert p.returncode == 0 and re.search(r"^CTXTEST_PASS ", log, re.M), p.stdout + p.stderr + log
+    # max_slr0/1 now come from the broker's SYSMON reads during the run (the model's codes),
+    # not from the pre-run scan lines (55.5/60.5), which are only the fallback
+    temps = re.findall(r"^CTXTEST_TEMP run=(\S+) die=(\S) max_slr0=(\S+) max_slr1=(\S+) slr_from=run\(\d+\) "
+                       r"vrm_max=(\S+) vrm_a_max=\S+ vccint_min=\S+ sysmon_vccint_min=\S+ hbm_a_max=\S+ "
+                       r"samples=(\d+) missing=0", log, re.M)
+    assert [(r, d, s0, s1, v) for r, d, s0, s1, v, n in temps] == [
+        ("input_r1", "A", "59.6", "59.3", "58"), ("input_r1", "B", "66.4", "66.6", "64"),
+        ("output_r1", "A", "59.6", "59.3", "58"), ("output_r1", "B", "66.4", "66.6", "64")], log
+    assert all(int(n) >= 2 for *_, n in temps)
+    assert re.search(r"^CTXTEST_TEMP_POST run=input_r1 die=A slr0=55.5 slr1=54.5 delay_s=\d+$", log, re.M), log
+    assert (out / "input_r1.temps.csv").read_text().startswith("seq,ts,t,ok,slot,vrm_temp")
+    assert board.violations() == []

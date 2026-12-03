@@ -44,6 +44,14 @@ from rtl/embed_gather.vhd reading the table tools/emb_gather_place.py placed in 
 host writes EMB_BASE (checked by read-back, CAPS must show HAS_GATHER) and never sees NEED_ROW.
 --mv4i/--synthetic are then not needed (and ignored if given). The default stays `host`.
 
+--temps [--temps-csv PATH] [--temps-run TAG] (2026-12-03): before the run, on this tool's own
+broker connection, the broker's telemetry op marks its ring (one fresh sample); after it, one
+`JCLOOP_TEMP run=TAG die=D ... vrm_max=.. samples=.. missing=..` line per die
+(tools/jc/jc_temps.summary) is printed before the result line, from the samples the broker
+took during the run (VCCINT/HBM regulator readings and each die's SYSMON SLR temperatures). A broker
+without the op, or any telemetry failure, prints `telemetry=unavailable(...)` and `na`
+values; it never changes the ids, the result line or the exit status. Off by default.
+
 --ids-stream PATH (the llmvhdl_server.py loop-mode caller): each id is also written to PATH,
 one decimal per line, flushed, as soon as drain() pulls it off OUT -- never twice, since
 drain() is the only place `got` grows. A write failure there (BrokenPipeError/OSError, e.g.
@@ -138,6 +146,14 @@ class Broker:
         if s.plog is not None:
             kw.update(t=round(time.monotonic(), 6), ev=name, call=s.calls)
             s.plog.write(json.dumps(kw, separators=(",", ":")) + "\n")
+
+    def raw(s, req):
+        """One request outside the phase log and the call count (the telemetry op)."""
+        s.f.write((json.dumps(req, separators=(",", ":")) + "\n").encode()); s.f.flush()
+        line = s.f.readline()
+        if not line:
+            raise ConnectionError("the broker closed the connection")
+        return json.loads(line)
 
     def _send(s, req):
         # compact separators: fk33_transport_jc.c's form, which the fake broker's parser expects
@@ -673,6 +689,45 @@ def run(a, br):
             abort_all([A] + ([B] if B else []))
 
 
+def temps_mark(br):
+    """--temps: the broker's telemetry mark before the run, (seq or None, why)."""
+    try:
+        r = br.raw({"op": "telemetry", "now": True})
+        if r.get("ok") and "next" in r:
+            return int(r["next"]), None
+        return None, r.get("err", "no `next` in the reply")
+    except Exception as e:
+        return None, "%s: %s" % (type(e).__name__, e)
+
+
+def temps_lines(a, br, mark, why):
+    """--temps: one JCLOOP_TEMP line per die (tools/jc/jc_temps.summary) from the samples the
+    broker took during the run. Never raises: telemetry never changes the run's verdict."""
+    from jc import jc_temps
+    samples = []
+    if mark is not None:
+        try:
+            r = br.raw({"op": "telemetry", "since": mark, "now": True})
+            if r.get("ok"):
+                samples = r.get("samples") or []
+                if r.get("dropped"):
+                    why = "ring overflow"
+                elif not r.get("enabled", True):
+                    why = "broker telemetry disabled: %s" % (r.get("disabled") or "off")
+            else:
+                why = r.get("err", "telemetry op failed")
+        except Exception as e:
+            why = "%s: %s" % (type(e).__name__, e)
+    if a.temps_csv:
+        try:
+            jc_temps.write_csv(a.temps_csv, samples)
+        except OSError as e:
+            why = (why + "; " if why else "") + "csv %s" % e
+    reason = why or (None if samples else "no samples")
+    return [jc_temps.summary("JCLOOP", a.temps_run, d, samples, unavailable=reason)
+            for d in [a.die] + ([a.die2] if a.die2 else [])]
+
+
 def _raise_on_signal(signum, frame):
     """SIGTERM/SIGHUP handler: raise SystemExit, which is not in main()'s except tuple, so it
     unwinds through run()'s finally (clean is False there) and aborts both dies."""
@@ -714,6 +769,11 @@ def main(argv=None):
     # stall watchdog. Off by default until silicon.
     ap.add_argument("--resend-policy", choices=("always", "needed"), default="always")
     ap.add_argument("--resend-hold-s", type=float, default=1.0)
+    # 2026-12-03: temperatures during the run (tools/jc/jc_temps.py): JCLOOP_TEMP lines from the
+    # broker's telemetry ring, read on this tool's own connection before and after the run
+    ap.add_argument("--temps", action="store_true", help="print JCLOOP_TEMP lines (broker telemetry)")
+    ap.add_argument("--temps-csv", help="also write the run's telemetry samples here (implies --temps)")
+    ap.add_argument("--temps-run", default="loop", help="the run= label of the JCLOOP_TEMP lines")
     a = ap.parse_args(argv)
     if a.relay == "fast" and not a.die2:
         ap.error("--relay fast needs --die2 (it is the B-to-A relay)")
@@ -736,10 +796,15 @@ def main(argv=None):
     signal.signal(signal.SIGHUP, _raise_on_signal)
 
     plog = None
+    br = None
+    tmark, twhy = None, "the broker was not reached"
     try:
         if a.phase_log:
             plog = open(a.phase_log, "w")
-        line = run(a, Broker(a.sock, plog))
+        br = Broker(a.sock, plog)
+        if a.temps or a.temps_csv:
+            tmark, twhy = temps_mark(br)
+        line = run(a, br)
     except (RuntimeError, OSError, ValueError, KeyError, ImportError) as e:
         line = "JCLOOP_FAIL %s" % e
     finally:
@@ -748,6 +813,10 @@ def main(argv=None):
                 plog.close()
             except OSError:
                 pass
+    if a.temps or a.temps_csv:
+        for t in (temps_lines(a, br, tmark, twhy) if br is not None
+                  else temps_lines(a, None, None, twhy)):
+            _say(t)
     print(line)
     return 0 if "JCLOOP_DONE" in line else 1   # finding 15: a FAULT_PAUSED= prefix moves this off startswith
 

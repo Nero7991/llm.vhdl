@@ -545,3 +545,50 @@ def test_abort_all_attempts_every_die_even_when_one_ctrl_fails():
                 raise RuntimeError("die stuck")
     L.abort_all([FakeDie("A", True), FakeDie("B", False)])
     assert calls == ["A", "B"]
+
+
+# ---- --temps (2026-12-03): broker telemetry lines, never a change to the run ------------
+
+def test_temps_against_a_broker_without_the_op_changes_nothing():
+    """jc_sim_broker has no `telemetry` op (as an older broker): the run's ids and result line
+    are unchanged, and each die's JCLOOP_TEMP line says unavailable, with no number."""
+    o = loop_ids([1, 2, 3], 5, True, jc_args=["--temps", "--temps-run", "t1"])
+    done(o, ref_ids([1, 2, 3], 5, True))
+    tl = [l for l in o.stdout.splitlines() if l.startswith("JCLOOP_TEMP ")]
+    assert [l.split()[1:3] for l in tl] == [["run=t1", "die=A"], ["run=t1", "die=B"]], o.stdout
+    for l in tl:
+        assert "vrm_max=na" in l and "samples=0" in l and "telemetry=unavailable(" in l, l
+
+
+class _FakeTelBroker:
+    def __init__(s, samples, ok=True):
+        s.samples, s.ok, s.reqs = samples, ok, []
+    def raw(s, req):
+        s.reqs.append(req)
+        if not s.ok:
+            return {"ok": False, "err": "ValueError: unknown op"}
+        r = {"ok": True, "next": 4, "enabled": True}
+        if "since" in req:
+            r["samples"] = [x for x in s.samples if x["seq"] >= req["since"]]
+        return r
+
+
+def test_temps_lines_summarise_the_runs_samples(tmp_path):
+    smp = [{"seq": k, "t": 100.0 + 5 * k, "ok": k != 5,
+            "slots": {"A": dict(vrm_temp=50.0 + k, vrm_v=0.85, vrm_a=8.0, hbm_v=1.23, hbm_a=1.0),
+                      "B": dict(vrm_temp=60.0 + k, vrm_v=0.84, vrm_a=9.5, hbm_v=1.23, hbm_a=2.0)}}
+           for k in range(3, 7)]
+    br = _FakeTelBroker(smp)
+    a = argparse.Namespace(die="A", die2="B", temps_csv=str(tmp_path / "t.csv"), temps_run="r")
+    mark, why = L.temps_mark(br)
+    assert (mark, why) == (4, None) and br.reqs[0] == {"op": "telemetry", "now": True}
+    lines = L.temps_lines(a, br, mark, why)
+    assert lines[0].startswith("JCLOOP_TEMP run=r die=A max_slr0=na max_slr1=na slr_from=na vrm_max=56 "
+                               "vrm_a_max=8.00 vccint_min=0.850 sysmon_vccint_min=na hbm_a_max=1.00 "
+                               "samples=2 missing=1 span_s=10")
+    assert "vrm_max=66 " in lines[1] and "telemetry=" not in lines[1]
+    assert len(open(str(tmp_path / "t.csv")).read().splitlines()) == 1 + 2 * 3
+    bad = _FakeTelBroker([], ok=False)
+    m2, w2 = L.temps_mark(bad)
+    assert m2 is None and "unknown op" in w2
+    assert all("telemetry=unavailable(ValueError:_unknown_op)" in l for l in L.temps_lines(a, bad, m2, w2))

@@ -316,7 +316,8 @@ def jc_loop_script(a, ids, max_new, stop_id):
             if getattr(a, "jc_loop_row_src", "host") == "gather" else "")
            + (" --relay fast" if getattr(a, "jc_loop_relay", "legacy") == "fast" else "")
            + (" --phase-log \"$DIR/ui_phase.jsonl\"" if getattr(a, "jc_loop_phase_log", False) else "")
-           + (" --resend-policy needed" if getattr(a, "jc_loop_resend_policy", "always") == "needed" else "")),
+           + (" --resend-policy needed" if getattr(a, "jc_loop_resend_policy", "always") == "needed" else "")
+           + (" --temps --temps-run ui" if getattr(a, "jc_loop_temps", False) else "")),
     ]
     return "\n".join(lines) + "\n"
 
@@ -880,6 +881,9 @@ def main():
     ap.add_argument("--jc-loop-phase-log", action="store_true",
                     help="loop mode: jc_loop.py --phase-log to $DIR/ui_phase.jsonl on the remote host "
                          "(overwritten by each request; tools/jc/phase_report.py reads it)")
+    ap.add_argument("--jc-loop-temps", action="store_true",
+                    help="loop mode: jc_loop.py --temps, one JCLOOP_TEMP line per die per request in the "
+                         "remote ui_loop.log (broker telemetry during the request; off by default)")
     ap.add_argument("--jc-loop-resend-policy", choices=("always", "needed"), default="always",
                     help="loop mode, with --jc-loop-relay fast: jc_loop.py --resend-policy (default "
                          "always). `needed` skips the RESEND on a die-B link-down when B already holds "
