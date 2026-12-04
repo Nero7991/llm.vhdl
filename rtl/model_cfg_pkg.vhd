@@ -78,6 +78,23 @@ package model_cfg_pkg is
     attn_q_heads  => 24,   attn_kv_heads => 4,    attn_head_dim => 256,
     vocab         => 248320, max_context => 262144 );
 
+  -- Qwen3.8-27B, ONE DIE OF A TWO-DIE TENSOR-PARALLEL PAIR (TP phase 1 and 3,
+  -- docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md section 3; plan
+  -- docs/superpowers/plans/2026-12-03-jc-tp-phase1.md Task 5).  NOT A MODEL: the SHAPE one
+  -- die computes.  Half the GDN key and value heads (8 / 24, the tiled head map: value head
+  -- g reads key head g mod 16, so die d's 24 value heads in ascending order read local key
+  -- head j mod 8), half the attention query and KV heads (12 / 2, GQA group 6 as in the
+  -- model), half the FFN rows (8704); hidden, blocks, head dims and the vocabulary whole
+  -- (norms and the residual are replicated; the LM head stays whole in phase 1).  Bound
+  -- through FK33_MODEL like the others (tools/model_cfg.py), never by editing MODEL below.
+  constant QWEN38_27B_TP2 : model_cfg_t := (
+    blocks        => 64,   attn_interval => 4,
+    hidden        => 5120, ffn           => 8704,
+    lin_key_heads => 8,    lin_val_heads => 24,   lin_head_dim  => 128,
+    conv_kernel   => 4,
+    attn_q_heads  => 12,   attn_kv_heads => 2,    attn_head_dim => 256,
+    vocab         => 248320, max_context => 262144 );
+
   -- THE BUILD TARGET.  Qwen3.5-9B is the bring-up vehicle because it fits ONE
   -- FK33 at INT4 (about 4.5 GB against 8 GB HBM), so N=1 and there is no
   -- collective at all: A, B, C and D can all be validated before the

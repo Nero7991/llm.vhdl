@@ -37,13 +37,19 @@ PKG_PATH = os.path.join(REPO, "rtl", "model_cfg_pkg.vhd")
 # Anchors, MEASURED by GHDL 2026-09-23 (see the docstring).  A record name
 # missing from the package makes its anchor a refusal, not a skip: the anchor
 # is the only thing that makes the mirror trustworthy.
-REGMAX_MEASURED = {"QWEN35_9B": 12288, "QWEN38_27B": 17408}
+REGMAX_MEASURED = {"QWEN35_9B": 12288, "QWEN38_27B": 17408,
+                   # TP phase 1 (plan 2026-12-03-jc-tp-phase1 Task 5), MEASURED 2026-12-03 with
+                   # ghdl-mcode: region_max(mk_shape(QWEN38_27B_TP2, 1)) = 8704 (the FFN half).
+                   "QWEN38_27B_TP2": 8704}
 NREGION_MEASURED = 14
 
 # The image suffix each record's committed norm-gain / QK-norm images carry
 # (hw/fk33/gen/norm_w_<sfx>.hex, qkn_<sfx>.hex).  Explicit rather than derived
 # from the name, so an unknown record is a refusal and not a guessed path.
-IMAGE_SUFFIX = {"QWEN35_9B": "9b", "QWEN38_27B": "27b"}
+IMAGE_SUFFIX = {"QWEN35_9B": "9b", "QWEN38_27B": "27b",
+                # The TP die's norm gains (hidden-wide, replicated) and QK-norm gains (head-dim
+                # wide, shared by every head) are the 27B's own: the same committed images.
+                "QWEN38_27B_TP2": "27b"}
 
 _REC_RE = re.compile(r"constant\s+(\w+)\s*:\s*model_cfg_t\s*:=\s*\((.*?)\);", re.S)
 _BIND_RE = re.compile(r"^(\s*constant\s+MODEL\s*:\s*model_cfg_t\s*:=\s*)(\w+)(\s*;)",

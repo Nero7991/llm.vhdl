@@ -244,6 +244,13 @@ QWEN38_27B = Shape(blocks=64, attn_interval=4, hidden=5120, ffn=17408,
                    key_heads=16, val_heads=48, head_dim=128,
                    attn_q_heads=24, attn_kv_heads=4, attn_head_dim=256,
                    vocab_shard=248320)
+# rtl/model_cfg_pkg.vhd's QWEN38_27B_TP2: ONE die of the two-die tensor-parallel pair (TP
+# phase 1, plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md): half the GDN and attention
+# heads and half the FFN rows; hidden, blocks and the vocabulary whole.
+QWEN38_27B_TP2 = Shape(blocks=64, attn_interval=4, hidden=5120, ffn=8704,
+                       key_heads=8, val_heads=24, head_dim=128,
+                       attn_q_heads=12, attn_kv_heads=2, attn_head_dim=256,
+                       vocab_shard=248320)
 
 
 def mk_shape_scaled(blocks, attn_interval, attn_hd=32):
