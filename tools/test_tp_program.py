@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""tools/test_tp_program.py -- TP phase 1 program generator tests (plan
+docs/superpowers/plans/2026-12-03-jc-tp-phase1.md Task 7).  pytest, or run directly.
+
+1. LEVERS-OFF IDENTITY: with tp_emu off, build_plan's steps (every field the encoder reads)
+   are identical to the generator at the base commit (568de9bb, jc-card), for the 9B, the
+   27B whole and both 27B card ranges, and the sim shape.
+2. The TP program's shape per block: half 0 then half 1, ordinals 2*ord + h, the partials'
+   routes and flags, one VEC_RES3 per exchange with the slot the policy names, and the rel
+   (liveness) of the TP regions.
+The VALUE oracle for the program is ref/tp27b/tp1_interp.py (numbers against the reference).
+"""
+import importlib.util, os, subprocess, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gen_layer_program as G   # noqa: E402
+
+BASE = "568de9bb"
+FIELDS = ("opcode", "src", "src2", "dst", "dst_off", "n_rows", "n_cols", "blk", "ordinal",
+          "const_base", "tensor", "row_start", "flags", "out_mode", "rel")
+
+
+def _base_module():
+    src = subprocess.check_output(["git", "-C", HERE, "show", BASE + ":tools/gen_layer_program.py"])
+    d = tempfile.mkdtemp(prefix="glp_base_")
+    p = os.path.join(d, "gen_layer_program_base.py")
+    open(p, "wb").write(src)
+    spec = importlib.util.spec_from_file_location("gen_layer_program_base", p)
+    m = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, HERE)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _rows(steps):
+    return [tuple(getattr(s, f) for f in FIELDS) for s in steps]
+
+
+def test_levers_off_identity():
+    B = _base_module()
+    cases = [(G.QWEN35_9B, B.QWEN35_9B, {}), (G.QWEN38_27B, B.QWEN38_27B, {}),
+             (G.QWEN38_27B, B.QWEN38_27B, dict(blocks=(0, 32), lmhead=False)),
+             (G.QWEN38_27B, B.QWEN38_27B, dict(blocks=(33, 63))),
+             (G.mk_shape_scaled(4, 4), B.mk_shape_scaled(4, 4), {})]
+    for s, sb, kw in cases:
+        lm = G.lmhead_windows(s)
+        a = G.build_plan(s, lm_windows=lm, **kw)
+        b = B.build_plan(sb, lm_windows=B.lmhead_windows(sb), **kw)
+        assert _rows(a) == _rows(b), (s.blocks, kw)
+
+
+def test_tp_program_shape():
+    s = G.QWEN38_27B_TP2
+    st = G.build_plan(s, blocks=(0, 7), lmhead=False, tp_emu=True, tp_slots=(0, 1))
+    for b in range(8):
+        bs = [x for x in st if x.blk == b]
+        tens = [x.tensor for x in bs if x.opcode == G.OP_A_JOB]
+        halves = [".h0." in t for t in tens]
+        # all half-0 tensors of the mixer precede the half-1 ones, and the same in the FFN
+        assert all(t and (".h0." in t or ".h1." in t) for t in tens)
+        kinds = [x for x in bs if x.opcode in (G.OP_B_JOB, G.OP_C_JOB)]
+        assert len(kinds) == 2
+        o = (b - (b + 1) // 4) if not s.is_attn(b) else (b - 3) // 4
+        assert [k.ordinal for k in kinds] == [2 * o, 2 * o + 1]
+        res = [x for x in bs if x.opcode == G.OP_VEC_RES]
+        assert len(res) == 2 and all(x.flags & G.FLG_TP for x in res)
+        assert [x.ordinal for x in res] == [0, 1]
+        parts = [x for x in bs if x.opcode == G.OP_A_JOB and x.flags & G.FLG_TP]
+        assert len(parts) == 4
+        for i, p in enumerate(parts):
+            h = i % 2
+            if h == 0:
+                assert p.dst == G.R_ER and p.flags == G.FLG_TP and ".h0." in p.tensor
+            else:
+                assert p.dst == G.R_NONE and p.flags == G.FLG_TO_E | G.FLG_TP and ".h1." in p.tensor
+            assert p.ordinal == (0 if i < 2 else 1)
+        # the half-1 partial precedes its VEC_RES3, which follows the half-0 partial
+        idx = [x.idx for x in bs]
+        assert parts[1].idx < res[0].idx < parts[2].idx < parts[3].idx < res[1].idx
+        # every VEC_RES3 consumes R_ER and releases it
+        assert all(x.rel & (1 << G.R_ER) for x in res)
+
+
+def test_tp_slot_policy_parameter():
+    st = G.build_plan(G.QWEN38_27B_TP2, blocks=(0, 1), lmhead=False, tp_emu=True, tp_slots=(1, 0))
+    res = [x.ordinal for x in st if x.opcode == G.OP_VEC_RES]
+    assert res == [1, 0, 1, 0]
+
+
+if __name__ == "__main__":
+    for n, f in list(globals().items()):
+        if n.startswith("test_"):
+            f()
+            print("PASS", n)

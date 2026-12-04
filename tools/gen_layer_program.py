@@ -151,6 +151,12 @@ U_A, U_B, U_C, U_E, U_V = 0, 1, 2, 3, 4
 FLG_TO_E, FLG_TO_SMP, FLG_CB, FLG_E_NEXT = 1, 2, 4, 8
 # A jobs only, rtl/llama_map_pkg.vhd (plan 2026-11-17-a-job-overhead)
 FLG_X_KEEP, FLG_Y_NARROW, FLG_X_NARROW = 16, 32, 64
+# TP phase 1 (plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md; rtl/llama_map_pkg.vhd
+# FLG_TP, the last free flag bit).  On an A job with dst = R_NONE (+ FLG_TO_E): the partial
+# drains into the TP RX buffer slot `ordinal & 1`.  On an A job with dst = R_ER: the partial is
+# ALSO presented on the TX tap, slot `ordinal & 1`.  On OP_VEC_RES: VEC_RES3, the third operand
+# is RX slot `ordinal & 1`.  A card built without llama_top's TP_RES3 IGNORES the bit.
+FLG_TP = 128
 A_NARROW = {"none": 0, "x": FLG_X_NARROW, "y": FLG_Y_NARROW,
             "xy": FLG_X_NARROW | FLG_Y_NARROW}
 
@@ -369,8 +375,14 @@ def lmhead_windows(s, build=None):
     return wins
 
 
+def tp_name(tensor, h):
+    """blk.L.attn_qkv.weight -> blk.L.attn_qkv.h<h>.weight (tools/tp_pack.py half_name)."""
+    p = tensor.split(".")
+    return ".".join(p[:-1] + ["h%d" % h, p[-1]])
+
+
 def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
-               blocks=None, lmhead=True, pad_norms=0):
+               blocks=None, lmhead=True, pad_norms=0, tp_emu=False, tp_slots=(0, 1)):
     """The step sequence, per block, in order.  Independently written from the
     same D design spec sections 4.2 / 4.3 that `sim/seq_tbl_pkg.vhd` and
     `sim/llama_sched_pkg.vhd` implement; agreement with BOTH of those is the
@@ -385,7 +397,15 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
     None is the whole model.  `lmhead=False` ends the program after the
     last block's residual with no final norm, no lm_head and no sampler
     step, leaving R_X for the host to carry to the next card.  `blk`
-    numbering stays global so KV and GDN state addressing is untouched."""
+    numbering stays global so KV and GDN state addressing is untouched.
+
+    `tp_emu` (TP phase 1, single-die emulation; `s` must be the TP die's shape, QWEN38_27B_TP2
+    or a TP sim shape): every block runs BOTH halves on this die, in order h = 0 then 1, each
+    with its own half tensors (`tp_name`), unit B / C at ordinal 2*ord + h, and the
+    row-parallel partial of half 0 into R_ER with FLG_TP (the TX tap) and of half 1 into
+    R_NONE with FLG_TO_E | FLG_TP (the RX buffer, written locally); then one VEC_RES with
+    FLG_TP (VEC_RES3).  The same for the FFN.  `tp_slots` = (mixer slot, FFN slot): the RX/TX
+    slot each exchange kind uses, carried in `ordinal` (Fable consult 1 item 7)."""
     steps = []
     lmw = list(lm_windows) if lm_windows else [(0, s.vocab_shard)]
     # Checked here rather than trusted, because a window list that does not
@@ -410,8 +430,37 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
         st.idx = len(steps)
         steps.append(st)
 
+    def emit_partial(b, h, src, n_cols, tensor, slot):
+        """TP: the row-parallel partial of half h (h0 -> R_ER and the TX tap, h1 -> RX)."""
+        if h == 0:
+            emit(opcode=OP_A_JOB, flags=FLG_TP, src=src, dst=R_ER, n_rows=s.hidden,
+                 n_cols=n_cols, blk=b, tensor=tensor, ordinal=slot, note="TP half 0 -> ER, TX")
+        else:
+            emit(opcode=OP_A_JOB, flags=FLG_TO_E | FLG_TP, src=src, dst=R_NONE,
+                 n_rows=s.hidden, n_cols=n_cols, blk=b, tensor=tensor, ordinal=slot,
+                 note="TP half 1 -> RX")
+
+    def emit_res3(b, slot):
+        emit(opcode=OP_VEC_RES, flags=FLG_TP, src=R_X, src2=R_ER, dst=R_X,
+             n_rows=s.hidden, blk=b, ordinal=slot, note="VEC_RES3")
+
+    def emit_ffn_tp(b):
+        p = tensor_prefix % b
+        emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
+             blk=b, const_base=2 * b + 1, ordinal=b % 64)
+        for h in (0, 1):
+            emit(opcode=OP_A_JOB, src=R_XN, dst=R_G, n_rows=s.ffn, n_cols=s.hidden, blk=b,
+                 tensor=tp_name(p + "ffn_gate.weight", h))
+            emit(opcode=OP_A_JOB, src=R_XN, dst=R_U, n_rows=s.ffn, n_cols=s.hidden, blk=b,
+                 tensor=tp_name(p + "ffn_up.weight", h))
+            emit(opcode=OP_VEC_SWG, src=R_G, src2=R_U, dst=R_H, n_rows=s.ffn, blk=b)
+            emit_partial(b, h, R_H, s.ffn, tp_name(p + "ffn_down.weight", h), tp_slots[1])
+        emit_res3(b, tp_slots[1])
+
     def emit_ffn(b):
         p = tensor_prefix % b
+        if tp_emu:
+            return emit_ffn_tp(b)
         # `const_base` on a norm is its gain ROW (2026-09-23, plan Task 2):
         # 2*b for a block's first norm, 2*b+1 for the FFN norm, 2*blocks for
         # the final norm.  rtl/llama_top.vhd selects the gain by it.
@@ -475,7 +524,50 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
              note="pad release")
     for b in range(lo, hi + 1):
         p = tensor_prefix % b
-        if s.is_attn(b):
+        if tp_emu and s.is_attn(b):
+            ao = (b - (s.attn_interval - 1)) // s.attn_interval
+            emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
+                 blk=b, const_base=2 * b, ordinal=b % 64)
+            for h in (0, 1):
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_QG, n_rows=s.att_qg, n_cols=s.hidden,
+                     blk=b, tensor=tp_name(p + "attn_q.weight", h))
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_KIN, n_rows=s.att_kv, n_cols=s.hidden,
+                     blk=b, tensor=tp_name(p + "attn_k.weight", h))
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_VIN, n_rows=s.att_kv, n_cols=s.hidden,
+                     blk=b, tensor=tp_name(p + "attn_v.weight", h))
+                emit(opcode=OP_C_JOB, src=R_QG, dst=R_Y, n_rows=s.att_q, blk=b,
+                     ordinal=2 * ao + h)
+                emit_partial(b, h, R_Y, s.att_q, tp_name(p + "attn_output.weight", h),
+                             tp_slots[0])
+            emit_res3(b, tp_slots[0])
+            emit_ffn(b)
+        elif tp_emu:
+            go = b - (b + 1) // s.attn_interval
+            emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
+                 blk=b, const_base=2 * b, ordinal=b % 64)
+            for h in (0, 1):
+                qkv = tp_name(p + "attn_qkv.weight", h)
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_QKV, dst_off=0, n_rows=s.key_dim,
+                     n_cols=s.hidden, blk=b, tensor=qkv, row_start=0)
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_QKV, dst_off=s.key_dim,
+                     n_rows=s.key_dim, n_cols=s.hidden, blk=b, tensor=qkv,
+                     row_start=s.key_dim)
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_QKV, dst_off=2 * s.key_dim,
+                     n_rows=s.val_dim, n_cols=s.hidden, blk=b, tensor=qkv,
+                     row_start=2 * s.key_dim)
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_Z, n_rows=s.val_dim, n_cols=s.hidden,
+                     blk=b, tensor=tp_name(p + "attn_gate.weight", h))
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_BETA, n_rows=s.val_heads,
+                     n_cols=s.hidden, blk=b, tensor=tp_name(p + "ssm_beta.weight", h))
+                emit(opcode=OP_A_JOB, src=R_XN, dst=R_ALPHA, n_rows=s.val_heads,
+                     n_cols=s.hidden, blk=b, tensor=tp_name(p + "ssm_alpha.weight", h))
+                emit(opcode=OP_B_JOB, src=R_QKV, dst=R_Y, n_rows=s.val_dim, blk=b,
+                     ordinal=2 * go + h)
+                emit_partial(b, h, R_Y, s.val_dim, tp_name(p + "ssm_out.weight", h),
+                             tp_slots[0])
+            emit_res3(b, tp_slots[0])
+            emit_ffn(b)
+        elif s.is_attn(b):
             ao = (b - (s.attn_interval - 1)) // s.attn_interval
             emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
                  blk=b, const_base=2 * b, ordinal=b % 64)
@@ -578,7 +670,7 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
              tensor="output.weight", row_start=rs)
     emit(opcode=OP_END_TOKEN, blk=s.blocks)
 
-    if blocks is None and not qkv_fused and len(steps) != s.n_steps(len(lmw)):
+    if blocks is None and not qkv_fused and not tp_emu and len(steps) != s.n_steps(len(lmw)):
         raise LayerError("emitted %d steps, n_steps() says %d"
                          % (len(steps), s.n_steps(len(lmw))))
     build_rel(steps)
