@@ -274,7 +274,7 @@ static void o8_order(const job3_t *j)
     }
 }
 
-int main(int argc, char **argv)
+static int main_legacy(int argc, char **argv)
 {
     int ncase = argc > 1 ? atoi(argv[1]) : 400;
     rs = (uint64_t)(argc > 2 ? atoi(argv[2]) : 12345) * 2654435761u + 1;
@@ -319,5 +319,173 @@ int main(int argc, char **argv)
     fprintf(stderr, "seq_vec_res3_vec: 8 oracles clean\n");
     printf("RES3_PASS\n");
     return 0;
+}
+/* ===================================================================== FILE MODE
+ * `seq_vec_res3_vec <out.txt> [ncase] [seed]` writes the vector file
+ * sim/tb_seq_vec_res3.vhd reads (TP phase 1, plan 2026-12-03-jc-tp-phase1 Task 1).
+ * The numeric CLI above is unchanged (ref/tp27b/mutants.sh uses it).
+ *
+ * The file MIXES three-operand jobs (`three` = 1, golden = recipe3) and two-operand
+ * jobs (`three` = 0, golden = seq_vec_res_vec.c's recipe, the unmodified VEC_RES), because
+ * the RTL unit built with RES3 must run BOTH: every residual add of a TP program is
+ * three-operand, and a two-operand job on a RES3 unit must stay bit-identical to the
+ * old unit (SHMAX 15, not 14).  On a two-operand job the y1 line is JUNK, not zeros, so a
+ * unit that reads y1 when it should not is caught.
+ *
+ *   header: ncase MANT_W ACC_W SHMAX3 KEEP
+ *   case:   c three n ex e0 e1 oexp sat sh      (e1 = ex on a two-operand job)
+ *           x line, y0 line, y1 line, out line
+ *
+ * Every oracle of both recipes runs on every case it applies to; a failure exits 1.
+ * Deterministic corners come FIRST so a shrinking ncase keeps them; each is there because
+ * a named RTL mutation survives without it (sim/mutate_tp1.sh). */
+static int16_t junk_mant(void) { return (int16_t)((int32_t)(rnd() % 65536u) - 32768); }
+
+static int main_file(const char *out, int ncase, unsigned seed)
+{
+    rs = (uint64_t)seed * 2654435761u + 1;
+    FILE *f = fopen(out, "w");
+    if (!f) { perror(out); return 2; }
+    if (ncase < 24) ncase = 24;
+    fprintf(f, "%d %d %d %d %d\n", ncase, MANT_W, ACC_W, SHMAX3, KEEP);
+    static job3_t j;
+    static job_t u;
+    int cov_sh0 = 0, cov_shpos = 0, cov_sat = 0, cov_clamp = 0, cov_two_rounded = 0;
+    int cov_ovf_corner = 0, cov_two = 0, cov_two_clamp15 = 0, cov_partial = 0, cov_zero = 0;
+    int cov_align_vis[3] = {0, 0, 0}, cov_deep[3] = {0, 0, 0};
+    for (int c = 0; c < ncase; c++) {
+        memset(&j, 0, sizeof j);
+        int mode = 3, three = 1, vis = -1, deep = -1;
+        switch (c) {
+        case 0:  j.n = 8;  j.e[0] = j.e[1] = j.e[2] = 12; mode = -1; break;          /* zero */
+        case 1:  j.n = 16; j.e[0] = j.e[1] = j.e[2] = 12; mode = 1; break;           /* sh = 0 */
+        case 2:  j.n = 64; j.e[0] = 12; j.e[1] = j.e[2] = 12 - 14; mode = 2; break;  /* full scale at the clamp */
+        case 3:  j.n = 64; j.e[0] = 12; j.e[1] = 12 - 15; j.e[2] = 12; break;        /* one clamped */
+        case 4:  j.n = 64; j.e[0] = 40; j.e[1] = 30; j.e[2] = 8; break;              /* two clamped */
+        case 5:  j.n = 8;  j.e[0] = 12; j.e[1] = 11; j.e[2] = 11; mode = -1;         /* saturation */
+                 j.v[0][3] = 32767; j.v[1][3] = 8192; j.v[2][3] = 8192; break;
+        case 6:  j.n = 5120; j.e[0] = 6; j.e[1] = 9; j.e[2] = 9; break;              /* the real job */
+        /* THE SHMAX 15 OVERFLOW.  Spread exactly 15 with BOTH low-exponent operands at full
+         * scale and the same sign: SHMAX3 = 14 aligns them by 14 (2 * 32767 * 2^14 fits);
+         * a unit clamped at 15 shifts them by 15 and the 32-bit sum wraps.  Without this
+         * case the SHMAX 15 mutant SURVIVES: at spread 14 both clamps pick the same grid. */
+        case 7:  j.n = 32; j.e[0] = 12; j.e[1] = j.e[2] = 12 - 15; mode = -1;
+                 for (int i = 0; i < j.n; i++) { j.v[0][i] = rnd_mant(3); j.v[1][i] = 32767; j.v[2][i] = 32767; }
+                 break;
+        case 8:  j.n = 32; j.e[0] = 12 - 15; j.e[1] = 12; j.e[2] = 12 - 15; mode = -1;
+                 for (int i = 0; i < j.n; i++) { j.v[1][i] = rnd_mant(3); j.v[0][i] = -32768; j.v[2][i] = -32768; }
+                 break;
+        /* ALIGNMENT ROUNDING MADE VISIBLE, once per operand position: the other two are
+         * zero, the operand's exponent is 15 above theirs, so it is right-shifted by exactly
+         * 1 (q = min + 14) and sh = 0: an odd mantissa rounds up where a floor would not.
+         * (seq_vec_res_vec.c cases 9/10, the N2 lesson, per operand.) */
+        case 9: case 10: case 11:
+                 vis = c - 9; j.n = 16; mode = -1;
+                 for (int o = 0; o < 3; o++) j.e[o] = 12;
+                 j.e[vis] = 12 + 15;
+                 for (int i = 0; i < 16; i++) j.v[vis][i] = (int16_t)((i & 1) ? -(2*i*37 + 1) : (2*i*37 + 1));
+                 break;
+        /* THE DEEP CLAMP'S ROUNDING MADE VISIBLE, per operand: exponent 31 above the
+         * others (zero), right shift 17 where every int16 rounds to 0; a shifter clamped
+         * one notch early returns +-1.  (seq_vec_res_vec.c cases 13/14, the N4 lesson.) */
+        case 12: case 13: case 14:
+                 deep = c - 12; j.n = 16; mode = -1;
+                 for (int o = 0; o < 3; o++) j.e[o] = 12;
+                 j.e[deep] = 12 + 31;
+                 for (int i = 0; i < 16; i++)
+                     j.v[deep][i] = (int16_t)((i & 1) ? -(16384 + i*97) : (16384 + i*97));
+                 break;
+        case 15: j.n = 64; j.e[0] = 20; j.e[1] = 18; j.e[2] = 4; break;              /* y1 dominant */
+        case 16: j.n = 20; j.e[0] = 12; j.e[1] = 11; j.e[2] = 13; break;             /* n mod 8 */
+        case 17: j.n = 1;  j.e[0] = 0; j.e[1] = 31; j.e[2] = 7; break;               /* n = 1 */
+        /* TWO-OPERAND JOBS ON THE RES3 UNIT. */
+        case 18: three = 0; j.n = 16; j.e[0] = j.e[1] = 12; mode = 1; break;
+        /* spread 15 on a two-operand job: SHMAX 15 keeps it EXACT (q = max), x odd, e zero,
+         * sh = 0, so a unit that applied SHMAX3 = 14 to a two-operand job would halve x. */
+        case 19: three = 0; j.n = 16; j.e[0] = 12 + 15; j.e[1] = 12; mode = -1;
+                 for (int i = 0; i < 16; i++) j.v[0][i] = (int16_t)((i & 1) ? -(2*i*41 + 1) : (2*i*41 + 1));
+                 break;
+        case 20: three = 0; j.n = 24; j.e[0] = 70; j.e[1] = 10; break;               /* deep clamp */
+        case 21: three = 0; j.n = 5120; j.e[0] = 6; j.e[1] = 9; break;               /* the real PP job */
+        case 22: three = 0; j.n = 8; j.e[0] = 12; j.e[1] = 11; mode = -1;            /* 2-op saturation */
+                 j.v[0][3] = 32767; j.v[1][3] = 16384; break;
+        case 23: j.n = 5120; j.e[0] = 7; j.e[1] = 7; j.e[2] = 8; mode = 0; break;    /* full-range wrap */
+        default:
+            j.n = (int)(rnd() % 300u) + 1;
+            j.e[0] = (int)(rnd() % 41u);
+            j.e[1] = j.e[0] + (int)(rnd() % 41u) - 20;
+            j.e[2] = j.e[0] + (int)(rnd() % 41u) - 20;
+            mode = (int)(rnd() % 4u);
+            three = (c % 4) != 0;
+            break;
+        }
+        if (mode >= 0) for (int o = 0; o < 3; o++) for (int i = 0; i < j.n; i++) j.v[o][i] = rnd_mant(mode);
+        int oexp, sat, sh;
+        int16_t *gold;
+        if (three) {
+            if (recipe3(&j)) { fprintf(stderr, "case %d: accumulator overflow (clamp defect)\n", c); nfail3++; continue; }
+            o1_real(&j); o2_range(&j); o3_single_rounding(&j); o4_shift(&j);
+            o5_clamp(&j); o6_round_dir(&j); o7_vs_two_operand(&j); o8_order(&j);
+            oexp = j.oexp; sat = j.sat; sh = j.sh; gold = j.out;
+            int nr = 0; for (int o = 0; o < 3; o++) nr += (j.s[o] < 0);
+            cov_clamp += (nr > 0); cov_two_rounded += (nr > 1);
+            cov_ovf_corner += (c == 7 || c == 8);
+            cov_zero += (j.p == 0);
+        } else {
+            j.e[2] = j.e[0];
+            for (int i = 0; i < j.n; i++) j.v[2][i] = junk_mant();   /* must be IGNORED */
+            memset(&u, 0, sizeof u);
+            u.n = j.n; u.ex = j.e[0]; u.ee = j.e[1];
+            memcpy(u.x, j.v[0], sizeof(int16_t) * (size_t)j.n);
+            memcpy(u.e, j.v[1], sizeof(int16_t) * (size_t)j.n);
+            recipe(&u);
+            oracle_real(&u); oracle_range(&u); oracle_wide(&u);
+            oracle_clamp(&u); oracle_round_dir(&u); oracle_shift_invariant(&u);
+            oexp = u.oexp; sat = u.sat; sh = u.sh; gold = u.out;
+            cov_two++;
+            cov_two_clamp15 += (c == 19 && u.sh == 0 && u.oexp == 12 + 15);
+            cov_zero += (u.p == 0);
+        }
+        if (vis >= 0)  cov_align_vis[vis] += (sh == 0);
+        if (deep >= 0) cov_deep[deep] += (sh == 0);
+        cov_sh0 += (sh == 0); cov_shpos += (sh > 0); cov_sat += sat;
+        cov_partial += ((j.n % 8) != 0);
+        fprintf(f, "%d %d %d %d %d %d %d %d %d\n", c, three, j.n, j.e[0], j.e[1], j.e[2], oexp, sat, sh);
+        for (int o = 0; o < 3; o++) {
+            for (int i = 0; i < j.n; i++) fprintf(f, "%d ", j.v[o][i]);
+            fputc('\n', f);
+        }
+        for (int i = 0; i < j.n; i++) fprintf(f, "%d ", gold[i]);
+        fputc('\n', f);
+    }
+    fclose(f);
+    fprintf(stderr, "seq_vec_res3_vec: %d cases to %s; coverage sh=0 %d sh>0 %d sat %d clamp %d "
+            "two-rounded %d shmax15-corner %d two-operand %d two-op-spread15-exact %d n%%8 %d zero %d "
+            "align-visible %d/%d/%d deep-clamp %d/%d/%d\n",
+            ncase, out, cov_sh0, cov_shpos, cov_sat, cov_clamp, cov_two_rounded, cov_ovf_corner,
+            cov_two, cov_two_clamp15, cov_partial, cov_zero, cov_align_vis[0], cov_align_vis[1],
+            cov_align_vis[2], cov_deep[0], cov_deep[1], cov_deep[2]);
+    if (nfail3 || nfail) {
+        fprintf(stderr, "seq_vec_res3_vec: %d + %d ORACLE FAILURES\n", nfail3, nfail);
+        return 1;
+    }
+    if (!cov_sh0 || !cov_shpos || !cov_sat || !cov_clamp || !cov_two_rounded || !cov_ovf_corner
+        || !cov_two || !cov_two_clamp15 || !cov_partial || !cov_zero
+        || !cov_align_vis[0] || !cov_align_vis[1] || !cov_align_vis[2]
+        || !cov_deep[0] || !cov_deep[1] || !cov_deep[2]) {
+        fprintf(stderr, "seq_vec_res3_vec: COVERAGE HOLE\n");
+        return 1;
+    }
+    fprintf(stderr, "seq_vec_res3_vec: file mode, 8 + 6 oracles clean\n");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    /* A first argument that is not a plain number is the vector file (file mode). */
+    if (argc > 1 && strspn(argv[1], "0123456789") != strlen(argv[1]))
+        return main_file(argv[1], argc > 2 ? atoi(argv[2]) : 64,
+                         (unsigned)(argc > 3 ? atoi(argv[3]) : 20261203));
+    return main_legacy(argc, argv);
 }
 #endif

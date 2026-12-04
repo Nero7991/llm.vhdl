@@ -172,6 +172,36 @@
 -- ordinary region, which is the spec's exit (iii), and at N = 1 that exit costs
 -- nothing because there is no landing buffer to add.  B7 returns at NCARDS > 1
 -- and is NOT resolved here.
+--
+-- ======================================================================
+-- RES3: THE THREE-OPERAND RESIDUAL ADD (VEC_RES3), TP PHASE 1
+-- ======================================================================
+-- docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md section 4.1, plan
+-- docs/superpowers/plans/2026-12-03-jc-tp-phase1.md Task 3.  With the generic RES3 true
+-- and a job accepted with `i_three` = '1', the unit computes
+--
+--     out[i] * 2^-oexp  ~=  x[i] * 2^-ex  +  e[i] * 2^-ee  +  y[i] * 2^-ey
+--
+-- the residual plus BOTH dies' BFP16 row-parallel partials, summed EXACTLY on one grid and
+-- rounded and packed ONCE.  ref/seq_vec_res3_vec.c is the authority (8 oracles); the rules
+-- that differ from the two-operand unit, each for its stated reason:
+--
+--   * THE CLAMP IS SHMAX3 = ACC_W - MANT_W - 2 (14), one less than SHMAX: three full-scale
+--     mantissas each shifted up by the clamp must still sum inside the accumulator
+--     (3 * 2^15 * 2^14 < 2^31; at 2^15 two of them already wrap).  q = qmin + min(spread,
+--     SHMAX3) over the THREE exponents; operand o is shifted by q - e_o, left when positive,
+--     right (round half up, clamped at RMAX) when negative.  At two operands this formula IS
+--     the S_PREP* derivation below, with SHMAX in place of SHMAX3.
+--   * y is read on the SAME `r_en` / `r_addr` as x and e and arrives with the same one
+--     registered cycle (on the card it is the TP RX buffer's read port), so the pipeline,
+--     its seven stages and the cycle count are unchanged; the three-operand PREP takes
+--     eight states (S_T1..S_T8) instead of four, so a VEC_RES3 job is 4 cycles longer.
+--   * `i_three` and `i_exp_y` are latched at the accept with everything else (defect class
+--     (a)); a two-operand job on a RES3 unit (`i_three` = '0') takes the S_PREP* path, uses
+--     SHMAX, and adds a constant zero for y: bit for bit the two-operand unit, which
+--     sim/tb_seq_vec_res3.vhd checks with JUNK on the y port.
+--
+-- With RES3 false every added term is a constant and the unit is the two-operand unit.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -184,7 +214,8 @@ entity seq_vec_res is
     ACC_W  : positive := 32;
     EXP_W  : positive := 16;
     ADDR_W : positive := 13;     -- element address width of a region
-    STRICT : boolean  := true );
+    STRICT : boolean  := true;
+    RES3   : boolean  := false );   -- the three-operand job (VEC_RES3); see the header
   port(
     clk      : in  std_logic;
     rst      : in  std_logic;
@@ -196,12 +227,18 @@ entity seq_vec_res is
     i_exp_x  : in  signed(EXP_W-1 downto 0);
     i_exp_e  : in  signed(EXP_W-1 downto 0);
     i_taken  : out std_logic;                       -- 1-cycle: latched HERE
+    -- RES3 only: the job is three-operand, and the third operand's exponent.  Latched at the
+    -- accept like the rest; ignored (constant) when RES3 is false.
+    i_three  : in  std_logic := '0';
+    i_exp_y  : in  signed(EXP_W-1 downto 0) := (others => '0');
 
     -- ---- region read port.  1-cycle registered read, NO ready (O25) ------
     r_en     : out std_logic;
     r_addr   : out unsigned(ADDR_W-clog2(LANES)-1 downto 0);   -- GROUP address
     x_rdata  : in  std_logic_vector(LANES*MANT_W-1 downto 0);
     e_rdata  : in  std_logic_vector(LANES*MANT_W-1 downto 0);
+    -- RES3 only: the third operand, same address, same one registered cycle as x and e.
+    y_rdata  : in  std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
 
     -- ---- region write port.  Free-running strobe, NO ready ---------------
     w_we     : out std_logic;
@@ -223,6 +260,7 @@ architecture rtl of seq_vec_res is
   constant LOG2L : natural := clog2(LANES);
   constant GA_W  : natural := ADDR_W - LOG2L;
   constant SHMAX : natural := ACC_W - MANT_W - 1;   -- 15 at 32/16
+  constant SHMAX3 : natural := ACC_W - MANT_W - 2;  -- 14 at 32/16: three operands (RES3)
   constant KEEP  : natural := MANT_W - 2;           -- 14 at 16
   constant RMAX  : natural := MANT_W + 1;           -- right shifts beyond -> 0
 
@@ -230,6 +268,7 @@ architecture rtl of seq_vec_res is
   type acc_arr  is array (0 to LANES-1) of signed(ACC_W-1 downto 0);
 
   type state_t is (S_IDLE, S_LAT, S_PREP, S_PREP2, S_PREP3, S_PREP4,
+                   S_T1, S_T2, S_T3, S_T4, S_T5, S_T6, S_T7, S_T8,
                    S_P1, S_SHIFT, S_SHIFT2, S_P2, S_DONE);
   signal state : state_t := S_IDLE;
 
@@ -246,6 +285,17 @@ architecture rtl of seq_vec_res is
   signal sxl, sel : natural range 0 to SHMAX := 0;   -- left shift amounts
   signal sxr, ser : natural range 0 to RMAX  := 0;   -- right shift amounts
   signal bias_x, bias_e : signed(ACC_W-1 downto 0) := (others => '0');
+  -- RES3: the third operand's job shadow and alignment (unused, constant, when RES3 false)
+  signal j_three : std_logic := '0';
+  signal j_ey    : signed(EXP_W-1 downto 0) := (others => '0');
+  signal t_m     : signed(EXP_W-1 downto 0) := (others => '0');   -- max(ex, ee)
+  signal t_qmin  : signed(EXP_W-1 downto 0) := (others => '0');
+  signal t_qmax  : signed(EXP_W-1 downto 0) := (others => '0');
+  signal t_spr   : signed(EXP_W+1 downto 0) := (others => '0');   -- qmax - qmin
+  signal t_dx, t_de, t_dy : signed(EXP_W+1 downto 0) := (others => '0');  -- q - e_o
+  signal syl     : natural range 0 to SHMAX := 0;
+  signal syr     : natural range 0 to RMAX  := 0;
+  signal bias_y  : signed(ACC_W-1 downto 0) := (others => '0');
   signal last_mask : std_logic_vector(LANES-1 downto 0) := (others => '1');
 
   -- ---- pass control ------------------------------------------------------
@@ -269,6 +319,7 @@ architecture rtl of seq_vec_res is
                                   := (others => '0');
   signal a_x, a_e, b_x, b_e, c_x, c_e, s4, s5, s6 : acc_arr
          := (others => (others => '0'));
+  signal a_y, b_y, c_y : acc_arr := (others => (others => '0'));   -- RES3
 
   -- ---- outputs -----------------------------------------------------------
   signal done_r  : std_logic := '0';
@@ -320,6 +371,9 @@ begin
   assert 2**LOG2L = LANES
     report "seq_vec_res: LANES must be a power of two"
     severity failure;
+  assert not RES3 or ACC_W >= MANT_W + SHMAX3 + 2
+    report "seq_vec_res: RES3 needs ACC_W >= MANT_W + SHMAX3 + 2 (three operands)"
+    severity failure;
   assert ADDR_W > LOG2L
     report "seq_vec_res: ADDR_W must exceed log2(LANES)"
     severity failure;
@@ -344,8 +398,10 @@ begin
   w_data  <= wd_r;
 
   main : process(clk) is
-    variable xin, ein : mant_arr;
+    variable xin, ein, yin : mant_arr;
     variable acc_v    : signed(ACC_W downto 0);
+    variable acc3_v   : signed(ACC_W+1 downto 0);
+    variable d_v      : signed(EXP_W+1 downto 0);
     variable orfold   : unsigned(ACC_W-1 downto 0);
     variable sh_v     : integer;
     variable rv       : signed(ACC_W-1 downto 0);
@@ -388,6 +444,17 @@ begin
             a_x(i) <= resize(xin(i), ACC_W) + bias_x;
             a_e(i) <= resize(ein(i), ACC_W) + bias_e;
           end loop;
+          -- RES3: the third operand, zero on a two-operand job (a constant when RES3 false)
+          if RES3 then
+            yin := unpack(y_rdata);
+            for i in 0 to LANES-1 loop
+              if j_three = '1' then
+                a_y(i) <= resize(yin(i), ACC_W) + bias_y;
+              else
+                a_y(i) <= (others => '0');
+              end if;
+            end loop;
+          end if;
           -- ---- S0 -> S1 bookkeeping: the group whose data is on the bus.
           -- Read-ahead, the same shape as bfp_pack and attention_ml: while the
           -- pointer reads `rptr`, the bus holds group `rptr - 1`.  Only the
@@ -409,6 +476,11 @@ begin
             b_x(i) <= shift_left(a_x(i), sxl);
             b_e(i) <= shift_left(a_e(i), sel);
           end loop;
+          if RES3 then
+            for i in 0 to LANES-1 loop
+              b_y(i) <= shift_left(a_y(i), syl);
+            end loop;
+          end if;
           v2 <= v1; m2 <= m1; g2 <= g1;
 
           -- ---- S3: the arithmetic right shift ----------------------------
@@ -416,12 +488,24 @@ begin
             c_x(i) <= shift_right(b_x(i), sxr);
             c_e(i) <= shift_right(b_e(i), ser);
           end loop;
+          if RES3 then
+            for i in 0 to LANES-1 loop
+              c_y(i) <= shift_right(b_y(i), syr);
+            end loop;
+          end if;
           v3 <= v2; m3 <= m2; g3 <= g2;
 
           -- ---- S4: the sum ------------------------------------------------
           for i in 0 to LANES-1 loop
-            acc_v := resize(c_x(i), ACC_W+1) + resize(c_e(i), ACC_W+1);
-            s4(i) <= resize(acc_v, ACC_W);
+            if RES3 then
+              -- three terms; SHMAX3 keeps the exact sum inside ACC_W (ref O5)
+              acc3_v := resize(c_x(i), ACC_W+2) + resize(c_e(i), ACC_W+2)
+                        + resize(c_y(i), ACC_W+2);
+              s4(i) <= resize(acc3_v, ACC_W);
+            else
+              acc_v := resize(c_x(i), ACC_W+1) + resize(c_e(i), ACC_W+1);
+              s4(i) <= resize(acc_v, ACC_W);
+            end if;
           end loop;
           v4 <= v3; m4 <= m3; g4 <= g3;
 
@@ -494,6 +578,12 @@ begin
               j_ex    <= i_exp_x;
               j_ee    <= i_exp_e;
               j_d     <= resize(i_exp_x, EXP_W+1) - resize(i_exp_e, EXP_W+1);
+              if RES3 then
+                j_three <= i_three;
+                j_ey    <= i_exp_y;
+              else
+                j_three <= '0';
+              end if;
               taken_r <= '1';
               sat_r   <= '0';
               err_r   <= '0';
@@ -527,6 +617,8 @@ begin
               err_r  <= '1';
               done_r <= '1';
               state  <= S_DONE;
+            elsif RES3 and j_three = '1' then
+              state <= S_T1;
             else
               state <= S_PREP;
             end if;
@@ -567,6 +659,77 @@ begin
             else            bias_x <= (others => '0'); end if;
             if ser > 0 then bias_e <= shift_left(to_signed(1, ACC_W), ser - 1);
             else            bias_e <= (others => '0'); end if;
+            rptr  <= (others => '0');
+            cptr  <= (others => '0');
+            state <= S_P1;
+
+          -- ================================================================
+          -- RES3: THE THREE-OPERAND PREP.  One compare or one add per state (the project
+          -- timing rule), the same derivation as S_PREP..S_PREP4 over three exponents:
+          -- q = qmin + min(qmax - qmin, SHMAX3), operand o shifted by d_o = q - e_o.
+          -- ================================================================
+          when S_T1 =>
+            -- j_qmin (S_LAT) is min(ex, ee); fold in ey.  max(ex, ee) in parallel.
+            if j_ey < j_qmin then t_qmin <= j_ey; else t_qmin <= j_qmin; end if;
+            if j_ex > j_ee then t_m <= j_ex; else t_m <= j_ee; end if;
+            state <= S_T2;
+
+          when S_T2 =>
+            if j_ey > t_m then t_qmax <= j_ey; else t_qmax <= t_m; end if;
+            state <= S_T3;
+
+          when S_T3 =>
+            t_spr <= resize(t_qmax, EXP_W+2) - resize(t_qmin, EXP_W+2);
+            state <= S_T4;
+
+          when S_T4 =>
+            if t_spr > to_signed(SHMAX3, EXP_W+2) then j_c <= SHMAX3;
+            else j_c <= to_integer(t_spr); end if;
+            state <= S_T5;
+
+          when S_T5 =>
+            j_q   <= t_qmin + to_signed(j_c, EXP_W);
+            state <= S_T6;
+
+          when S_T6 =>
+            t_dx  <= resize(j_q, EXP_W+2) - resize(j_ex, EXP_W+2);
+            t_de  <= resize(j_q, EXP_W+2) - resize(j_ee, EXP_W+2);
+            t_dy  <= resize(j_q, EXP_W+2) - resize(j_ey, EXP_W+2);
+            state <= S_T7;
+
+          when S_T7 =>
+            -- d_o >= 0: left by d_o (<= SHMAX3, it is at most q - qmin = c); d_o < 0:
+            -- right by -d_o, clamped at RMAX, where a MANT_W mantissa rounds to 0.
+            d_v := t_dx;
+            if d_v >= 0 then sxl <= to_integer(d_v); sxr <= 0;
+            else
+              sxl <= 0;
+              if -d_v > to_signed(RMAX, EXP_W+2) then sxr <= RMAX;
+              else sxr <= to_integer(-d_v); end if;
+            end if;
+            d_v := t_de;
+            if d_v >= 0 then sel <= to_integer(d_v); ser <= 0;
+            else
+              sel <= 0;
+              if -d_v > to_signed(RMAX, EXP_W+2) then ser <= RMAX;
+              else ser <= to_integer(-d_v); end if;
+            end if;
+            d_v := t_dy;
+            if d_v >= 0 then syl <= to_integer(d_v); syr <= 0;
+            else
+              syl <= 0;
+              if -d_v > to_signed(RMAX, EXP_W+2) then syr <= RMAX;
+              else syr <= to_integer(-d_v); end if;
+            end if;
+            state <= S_T8;
+
+          when S_T8 =>
+            if sxr > 0 then bias_x <= shift_left(to_signed(1, ACC_W), sxr - 1);
+            else            bias_x <= (others => '0'); end if;
+            if ser > 0 then bias_e <= shift_left(to_signed(1, ACC_W), ser - 1);
+            else            bias_e <= (others => '0'); end if;
+            if syr > 0 then bias_y <= shift_left(to_signed(1, ACC_W), syr - 1);
+            else            bias_y <= (others => '0'); end if;
             rptr  <= (others => '0');
             cptr  <= (others => '0');
             state <= S_P1;
