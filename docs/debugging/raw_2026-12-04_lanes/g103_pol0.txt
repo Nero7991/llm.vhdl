@@ -1,0 +1,102 @@
+WARNING: Default location for XILINX_HLS not found
+
+****** Vivado v2023.2 (64-bit)
+  **** SW Build 4029153 on Fri Oct 13 20:13:54 MDT 2023
+  **** IP Build 4028589 on Sat Oct 14 00:45:43 MDT 2023
+  **** SharedData Build 4025554 on Tue Oct 10 17:18:54 MDT 2023
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+    ** Copyright 2022-2023 Advanced Micro Devices, Inc. All Rights Reserved.
+
+source polscan.tcl
+# set ltx [lindex $argv 0];
+# set pol [lindex $argv 1];
+# set secs [lindex $argv 2]
+# open_hw_manager
+open_hw_manager: Time (s): cpu = 00:00:07 ; elapsed = 00:00:07 . Memory (MB): peak = 1319.254 ; gain = 27.840 ; free physical = 3035 ; free virtual = 61366
+# connect_hw_server -url localhost:3121
+INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121
+INFO: [Labtools 27-3415] Connecting to cs_server url TCP:localhost:0
+INFO: [Labtools 27-3417] Launching cs_server...
+INFO: [Labtools 27-2221] Launch Output:
+
+
+******** Xilinx cs_server v2023.2.0
+  ****** Build date   : Oct 10 2023-00:01:56
+    **** Build number : 2023.2.1696910516
+      ** Copyright 2017-2022 Xilinx, Inc. All Rights Reserved.
+      ** Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+
+
+
+# for {set i 0} {$i < 12} {incr i} { if {![catch {open_hw_target -xvc_url localhost:2542}]} break; after 1500; catch {close_hw_target} }
+INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121
+INFO: [Labtools 27-3415] Connecting to cs_server url TCP:localhost:49645
+INFO: [Labtools 27-3414] Connected to existing cs_server.
+INFO: [Labtoolstcl 44-466] Opening hw_target localhost:3121/xilinx_tcf/Xilinx/localhost:2542
+# set devs [get_hw_devices xcvu35p*]
+# foreach d $devs { set_property PROBES.FILE $ltx $d; refresh_hw_device -quiet $d }
+# set links {}
+# foreach d $devs { foreach g [get_hw_sio_gts -of_objects $d] {
+#   set rx [get_hw_sio_rxs -of_objects $g]
+#   set l [create_hw_sio_link -description "[string index $d end]:[get_property DISPLAY_NAME $g]" $rx]
+#   lappend links $l
+# }}
+# set txs [get_hw_sio_txs -of_objects [get_hw_sio_gts -of_objects $devs]]
+# foreach t $txs { set_property TX_PATTERN {PRBS 31-bit} $t };
+# commit_hw_sio $txs
+# foreach l $links { set_property RX_PATTERN {PRBS 31-bit} $l; set_property LOOPBACK None $l }
+# commit_hw_sio $links
+# set rxs [get_hw_sio_rxs -of_objects [get_hw_sio_gts -of_objects $devs]]
+# foreach r $rxs { if {[catch {set_property PORT.RXPOLARITY $pol $r} e]} { puts "POL_ERR $e"; break } }
+# commit_hw_sio $rxs
+# foreach r $rxs { set_property LOGIC.RX_RESET_DATAPATH 1 $r };
+# commit_hw_sio $rxs
+# foreach r $rxs { set_property LOGIC.RX_RESET_DATAPATH 0 $r };
+# commit_hw_sio $rxs
+# after 1000
+# foreach l $links { set_property LOGIC.MGT_ERRCNT_RESET_CTRL 1 $l };
+# commit_hw_sio $links
+# foreach l $links { set_property LOGIC.MGT_ERRCNT_RESET_CTRL 0 $l };
+# commit_hw_sio $links
+# after [expr {$secs*1000}]
+# refresh_hw_sio [concat $links $rxs]
+refresh_hw_sio: Time (s): cpu = 00:00:09 ; elapsed = 00:01:32 . Memory (MB): peak = 1541.922 ; gain = 2.000 ; free physical = 3125 ; free virtual = 61159
+# foreach l $links {
+#   set r [get_hw_sio_rxs -of_objects $l]
+#   puts "PS pol=$pol [get_property DESCRIPTION $l] PRBSLK=[get_property PORT.RXPRBSLOCKED $r] BITS=[get_property RX_RECEIVED_BIT_COUNT $l] BER=[get_property RX_BER $l]"
+# }
+PS pol=0 0:MGT_X0Y0 PRBSLK=0 BITS=1005452925120 BER=0.94999998981056222
+PS pol=0 0:MGT_X0Y1 PRBSLK=0 BITS=1006182344400 BER=0.48939500604995906
+PS pol=0 0:MGT_X0Y2 PRBSLK=0 BITS=1007662707120 BER=0.4926511465675209
+PS pol=0 0:MGT_X0Y3 PRBSLK=0 BITS=1009979814000 BER=0.53320814165400732
+PS pol=0 0:MGT_X0Y4 PRBSLK=0 BITS=1010649154960 BER=0.47899521113255156
+PS pol=0 0:MGT_X0Y5 PRBSLK=0 BITS=1012178150400 BER=0.50491676321903733
+PS pol=0 0:MGT_X0Y6 PRBSLK=0 BITS=1013718945760 BER=0.50009930409550007
+PS pol=0 0:MGT_X0Y7 PRBSLK=0 BITS=1015915866480 BER=0.5031202490989567
+PS pol=0 0:MGT_X0Y8 PRBSLK=0 BITS=1017981358880 BER=1.1994924949740057e-06
+PS pol=0 0:MGT_X0Y9 PRBSLK=0 BITS=1018968886560 BER=0.49891842624094185
+PS pol=0 0:MGT_X0Y10 PRBSLK=0 BITS=1020892316240 BER=1.3281753407586994e-06
+PS pol=0 0:MGT_X0Y11 PRBSLK=0 BITS=1022355441520 BER=0.50078641454854944
+PS pol=0 0:MGT_X0Y12 PRBSLK=0 BITS=1022890097600 BER=3.4505759790630319e-07
+PS pol=0 0:MGT_X0Y13 PRBSLK=0 BITS=1025267600480 BER=0.49814658777658599
+PS pol=0 0:MGT_X0Y14 PRBSLK=0 BITS=1025885630000 BER=3.9497970158720324e-07
+PS pol=0 0:MGT_X0Y15 PRBSLK=0 BITS=1027398366080 BER=0.5141242402052546
+PS pol=0 1:MGT_X0Y0 PRBSLK=0 BITS=1028847958080 BER=2.3687659394766459e-08
+PS pol=0 1:MGT_X0Y1 PRBSLK=0 BITS=1030305483680 BER=0.49422039006651597
+PS pol=0 1:MGT_X0Y2 PRBSLK=0 BITS=1031823050800 BER=2.6092652203423716e-08
+PS pol=0 1:MGT_X0Y3 PRBSLK=0 BITS=1032518411840 BER=0.50569393224913362
+PS pol=0 1:MGT_X0Y4 PRBSLK=0 BITS=1034871909680 BER=1.0924724011009162e-06
+PS pol=0 1:MGT_X0Y5 PRBSLK=0 BITS=1036265319760 BER=0.48587757663028869
+PS pol=0 1:MGT_X0Y6 PRBSLK=0 BITS=1037806231680 BER=1.0683237064449075e-06
+PS pol=0 1:MGT_X0Y7 PRBSLK=0 BITS=1038506939600 BER=0.49641141573648467
+PS pol=0 1:MGT_X0Y8 PRBSLK=0 BITS=1039085569360 BER=0.49029698064018928
+PS pol=0 1:MGT_X0Y9 PRBSLK=0 BITS=1040657029280 BER=0.50202274930526958
+PS pol=0 1:MGT_X0Y10 PRBSLK=0 BITS=1042218898640 BER=0.50013613208433005
+PS pol=0 1:MGT_X0Y11 PRBSLK=0 BITS=1043805483360 BER=0.51343034804901966
+PS pol=0 1:MGT_X0Y12 PRBSLK=0 BITS=1045710768160 BER=0.48764770914166999
+PS pol=0 1:MGT_X0Y13 PRBSLK=0 BITS=1047025684160 BER=0.49640832474705049
+PS pol=0 1:MGT_X0Y14 PRBSLK=0 BITS=1048385155760 BER=0.49470959024216699
+PS pol=0 1:MGT_X0Y15 PRBSLK=0 BITS=1050555995360 BER=0.50643577800694295
+# puts PS_DONE
+PS_DONE
+INFO: [Common 17-206] Exiting Vivado at Thu Dec  3 20:45:21 2026...

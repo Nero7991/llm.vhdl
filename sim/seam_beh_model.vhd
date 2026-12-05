@@ -147,7 +147,9 @@ begin
               rv(0) := st_done; rv(2) := st_err; rv(11 downto 8) := std_logic_vector(code);
               if busy_left /= -1 then rv(1) := '1'; end if;
             when 16#1C# => rv := std_logic_vector(err_info);
-            when 16#20# => rv := std_logic_vector(seq_pos);
+            -- the card's own position, as fk33_seam.vhd reads A_SEQ_POS (cur_pos); the written
+            -- SEQ_POS is never read back (this read returned it until 2026-12-03)
+            when 16#20# => rv := std_logic_vector(to_unsigned(cur_pos, 32));
             when 16#44# => rv := std_logic_vector(argmax);
             when 16#48# => rv := std_logic_vector(lexp);
             when 16#54# | 16#A4# => rv := std_logic_vector(x_exp);

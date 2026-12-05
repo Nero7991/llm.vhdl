@@ -12,7 +12,10 @@ use work.tok_loop_pkg.all;
 entity tok_loop is
   generic(N_EMBD : positive := 5120; PROMPT_MAX : positive := 4096; OUT_DEPTH : positive := 1024;
           HAS_GATHER : boolean := true; HAS_LINK : boolean := true; NLANES : positive := 1;
-          RXDEPTH : positive := 2; SEAM_TMO : positive := 65536);
+          RXDEPTH : positive := 2; SEAM_TMO : positive := 65536;
+          -- CONTINUE mode (tok_loop_fsm, tok_loop_regs; VERSION 2, CAPS bit 18); false is the
+          -- loop as built before 2026-12-03
+          CONTINUE : boolean := false);
   port(
     clk, rst       : in  std_logic;
     s_ctl_awaddr   : in  std_logic_vector(15 downto 0);
@@ -98,7 +101,7 @@ architecture rtl of tok_loop is
   end function;
   constant CAPS : std_logic_vector(31 downto 0) :=
     std_logic_vector(to_unsigned(RXDEPTH, 8)) & std_logic_vector(to_unsigned(NLANES, 4)) &
-    "00" & b2s(HAS_LINK) & b2s(HAS_GATHER) & std_logic_vector(to_unsigned(N_EMBD, 16));
+    "0" & b2s(CONTINUE) & b2s(HAS_LINK) & b2s(HAS_GATHER) & std_logic_vector(to_unsigned(N_EMBD, 16));
   signal cfg : tl_cfg_t;
   signal st : tl_stat_t;
   signal lnk : tl_lnk_t := TL_LNK_ZERO;
@@ -146,9 +149,20 @@ architecture rtl of tok_loop is
   signal rx_hexp, rx_rdata : std_logic_vector(31 downto 0) := (others => '0');
   signal rx_idx : unsigned(11 downto 0) := (others => '0');
   signal f_sent, f_res, f_good, f_crc, f_sp, f_ld, f_ov, f_cons : unsigned(31 downto 0) := (others => '0');
+  -- the mux's host-side AW grant (s_host_awready), and a host write it forwards to the seam
+  -- (granted while the loop does not own it): tok_loop_fsm's HOST_WROTE, CONTINUE only
+  signal h_awready, host_wr : std_logic;
 begin
+  s_host_awready <= h_awready;
+  g_hw : if CONTINUE generate
+    host_wr <= h_awready and not owner;
+  end generate;
+  g_nohw : if not CONTINUE generate
+    host_wr <= '0';
+  end generate;
   regs : entity work.tok_loop_regs
-    generic map(N_EMBD => N_EMBD, PROMPT_MAX => PROMPT_MAX, OUT_DEPTH => OUT_DEPTH, CAPS => CAPS)
+    generic map(N_EMBD => N_EMBD, PROMPT_MAX => PROMPT_MAX, OUT_DEPTH => OUT_DEPTH, CAPS => CAPS,
+                CONTINUE => CONTINUE)
     port map(clk => clk, rst => rst,
              s_awaddr => s_ctl_awaddr, s_awvalid => s_ctl_awvalid, s_awready => s_ctl_awready,
              s_wdata => s_ctl_wdata, s_wstrb => s_ctl_wstrb, s_wvalid => s_ctl_wvalid,
@@ -162,7 +176,8 @@ begin
 
   fsm : entity work.tok_loop_fsm
     generic map(N_EMBD => N_EMBD, PROMPT_MAX => PROMPT_MAX, OUT_DEPTH => OUT_DEPTH,
-                HAS_GATHER => HAS_GATHER, HAS_LINK => HAS_LINK, SEAM_TMO => SEAM_TMO)
+                HAS_GATHER => HAS_GATHER, HAS_LINK => HAS_LINK, SEAM_TMO => SEAM_TMO,
+                CONTINUE => CONTINUE)
     port map(clk => clk, rst => rst, cfg => cfg, st => st, run_start => run_start,
              pr_addr => pr_addr, pr_data => pr_data,
              out_we => out_we, out_waddr => out_waddr, out_wdata => out_wdata,
@@ -176,12 +191,13 @@ begin
              m_wdata => l_wdata, m_wstrb => l_wstrb, m_wvalid => l_wvalid, m_wready => l_wready,
              m_bresp => l_bresp, m_bvalid => l_bvalid, m_bready => l_bready,
              m_araddr => l_araddr, m_arvalid => l_arvalid, m_arready => l_arready,
-             m_rdata => l_rdata, m_rresp => l_rresp, m_rvalid => l_rvalid, m_rready => l_rready);
+             m_rdata => l_rdata, m_rresp => l_rresp, m_rvalid => l_rvalid, m_rready => l_rready,
+             host_wr => host_wr);
 
   mux : entity work.jc_seam_mux
     generic map(AW => 12)
     port map(clk => clk, rst => rst, loop_own => loop_own, owner => owner, host_refused => host_refused,
-             s_h_awaddr => s_host_awaddr, s_h_awvalid => s_host_awvalid, s_h_awready => s_host_awready,
+             s_h_awaddr => s_host_awaddr, s_h_awvalid => s_host_awvalid, s_h_awready => h_awready,
              s_h_wdata => s_host_wdata, s_h_wstrb => s_host_wstrb, s_h_wvalid => s_host_wvalid,
              s_h_wready => s_host_wready, s_h_bresp => s_host_bresp, s_h_bvalid => s_host_bvalid,
              s_h_bready => s_host_bready, s_h_araddr => s_host_araddr, s_h_arvalid => s_host_arvalid,
@@ -297,7 +313,7 @@ begin
                m_tlast => ltx_tlast, m_tvalid => ltx_tvalid, m_tready => ltx_tready);
     rx : entity work.jc_link_rx
       generic map(N_EMBD => N_EMBD, W => W, DEPTH => RXDEPTH)
-      port map(clk => clk, rst => rst, run_start => run_start, chan_up => lnk_rx_up,
+      port map(clk => clk, rst => rst, run_start => run_start, start_pos => st.p0, chan_up => lnk_rx_up,
                s_tdata => lrx_tdata, s_tlast => lrx_tlast, s_tvalid => lrx_tvalid,
                head_valid => rx_hval, head_pos => rx_hpos, head_exp => rx_hexp,
                rd_idx => rx_idx, rd_data => rx_rdata, pop => rx_pop, bad => rx_bad, down => rx_down,

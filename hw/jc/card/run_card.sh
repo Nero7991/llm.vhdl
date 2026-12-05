@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -167,6 +167,36 @@ fi
 jccard_fail() {
   echo "JCCARD_FAIL $1"
   exit 1
+}
+
+# 2026-12-04 (pcont review M8): the tok loop's CONTINUE check line, gated like SYSMON's census
+# below: anchored, the exact line for what PROVENANCE.txt says was built (jc_tok_cont=1: every
+# module bound 1; anything else: JC_TOK_CONT=0 with no module bound 1), and AFTER this run's
+# nonce. build_card.tcl's jcc_fail already stops a wrong trace before JCCARD_DONE; this makes
+# the verdict not depend on every build_card path reaching that block.
+# A resumed build (--resume-routed, $4 = 1) never runs build_card.tcl's lever block (no synthesis
+# log to read generics from); its resume branch prints JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=<stamp>
+# instead, and that is what is gated then: the stamp must say what PROVENANCE.txt says.
+# $1 the build log, $2 the line number of this run's JCCARD_NONCE, $3 PROVENANCE.txt, $4 RESUME.
+jccard_tok_cont_gate() {
+  local want pat line tag=JCCARD_TOK_CONT_OK
+  if [ "$(sed -n 's/^jc_tok_cont=//p' "$3" | head -1)" = 1 ]; then
+    want=1
+    pat='^JCCARD_TOK_CONT_OK JC_TOK_CONT=1 jc_tok_top\.TOK_CONTINUE=1 tok_loop_fsm\.CONTINUE=1 tok_loop_regs\.CONTINUE=1$'
+  else
+    want=0
+    pat='^JCCARD_TOK_CONT_OK JC_TOK_CONT=0( [a-z_]+\.[A-Z_]+=0)*$'
+  fi
+  if [ "${4:-0}" = 1 ]; then
+    tag=JCCARD_TOK_CONT_RESUMED
+    pat="^JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=$want \\(resume: "
+  fi
+  line=$(grep -nE "$pat" "$1" | awk -F: -v n="$2" '$1 > n { print $1; exit }')
+  if [ -z "$line" ]; then
+    echo "JCCARD_FAIL no $tag JC_TOK_CONT=$want after this run's nonce in $1"
+    return 1
+  fi
+  echo "JCCARD_TOK_CONT_CHECKED $(sed -n "${line}p" "$1")"
 }
 
 # ---- I4: the root must live on the project's build-root tree, never /tmp or
@@ -369,6 +399,37 @@ if [ "${JC_TP_LEVERS:-0}" = 1 ]; then
   FK33_MODEL_EFF=QWEN38_27B_TP2
   echo "JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1 check=every_occurrence(refuse) seq_vec_res=RES3:1"
 fi
+# 2026-12-03 (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md): the token loop's
+# CONTINUE mode (tok_loop VERSION 2: START_POS, CTRL bit 5, RUN_COUNT; the prompt cache), the
+# tok cell's CONFIG.TOK_CONTINUE, set by gen_jc_card.py's BD tcl. Independent of the other levers.
+[ "$RESUME" = 1 ] || echo "JCCARD_TOK_CONT JC_TOK_CONT=${JC_TOK_CONT:-(unset)}"
+case "${JC_TOK_CONT:-0}" in 0|1) ;; *) jccard_fail "JC_TOK_CONT=${JC_TOK_CONT} is 0 or 1" ;; esac
+if [ "${JC_TOK_CONT:-0}" = 1 ]; then
+  echo "JCCARD_TC_PLAN bd=TOK_CONTINUE:true check=every_occurrence(refuse) jc_tok_top=TOK_CONTINUE:1 tok_loop_fsm=CONTINUE:1 tok_loop_regs=CONTINUE:1"
+fi
+# 2026-12-03: JC_SYSMON, the fabric SYSMON readout (gen_jc_card.py: HAS_SYSMON and SM_CLK_MHZ on
+# the tok cell, two SYSMONE4 LOCs in the XDC).  0/1, independent of every lever; reaches
+# gen_jc_card.py through the environment, build_card.tcl through the BD's GENSTAMP.
+[ "$RESUME" = 1 ] || echo "JCCARD_SYSMON JC_SYSMON=${JC_SYSMON:-(unset)}"
+case "${JC_SYSMON:-0}" in 0|1) ;; *) jccard_fail "JC_SYSMON=${JC_SYSMON} is 0 or 1" ;; esac
+if [ "${JC_SYSMON:-0}" = 1 ]; then
+  echo "JCCARD_SYSMON_PLAN bd=HAS_SYSMON:true,SM_CLK_MHZ:$CLK_CORE_MHZ xdc=u_sm0:SYSMONE4_X0Y0,u_sm1:SYSMONE4_X0Y1 check=census(SYSMONE4==2,refuse) page=0x2F000"
+fi
+# 2026-12-03: the idle-power knobs (spec 2026-12-03-jc-idle-power-design section 3; gen_jc_card.py
+# JC_IDLE_PWR / JC_GT_PD / JC_HBM_SR). Each 0/1; JC_IDLE_PWR needs JC_B_LEVERS=1 and JC_SYSMON=1,
+# JC_GT_PD needs JC_IDLE_PWR=1 (gen_jc_card.py refuses the same, by name).
+for _ip in JC_IDLE_PWR JC_GT_PD JC_HBM_SR; do
+  [ "$RESUME" = 1 ] || echo "JCCARD_IDLEPWR_KNOB $_ip=${!_ip:-(unset)}"
+  case "${!_ip:-0}" in 0|1) ;; *) jccard_fail "$_ip=${!_ip} is 0 or 1" ;; esac
+done
+if [ "${JC_IDLE_PWR:-0}" = 1 ]; then
+  [ "${JC_B_LEVERS:-0}" = 1 ] || jccard_fail "JC_IDLE_PWR=1 needs JC_B_LEVERS=1 (the split card)"
+  [ "${JC_SYSMON:-0}" = 1 ] || jccard_fail "JC_IDLE_PWR=1 needs JC_SYSMON=1 (the VCCINT interlock)"
+  echo "JCCARD_IDLEPWR_PLAN bd=pwr(jc_pwr_top),twins:clk_wiz_0/clk_out4,clk_wiz_a/clk_out3,clk_wiz_a/clk_out4 check=census(BUFGCE gated by pwr==3,refuse) page=0x21000 NEVER_SLEEP=1"
+fi
+if [ "${JC_GT_PD:-0}" = 1 ] && [ "${JC_IDLE_PWR:-0}" != 1 ]; then
+  jccard_fail "JC_GT_PD=1 needs JC_IDLE_PWR=1"
+fi
 if [ "${JC_BG_LEVERS:-0}" = 1 ]; then
   echo "JCCARD_BG_PLAN generics=B_BG_MOVE:1 check=every_occurrence(refuse) gdn_bsplit=BG_MOVE:1 gdn_job_seq=BG:1"
 fi
@@ -483,6 +544,11 @@ else
     echo "jc_ah_levers=${JC_AH_LEVERS:-(unset)}"
     echo "jc_bg_levers=${JC_BG_LEVERS:-(unset)}"
     echo "jc_tp_levers=${JC_TP_LEVERS:-(unset)}"
+    echo "jc_tok_cont=${JC_TOK_CONT:-(unset)}"
+    echo "jc_sysmon=${JC_SYSMON:-(unset)}"
+    echo "jc_idle_pwr=${JC_IDLE_PWR:-(unset)}"
+    echo "jc_gt_pd=${JC_GT_PD:-(unset)}"
+    echo "jc_hbm_sr=${JC_HBM_SR:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
     echo "overconstrain_ns=$OC"
@@ -660,6 +726,44 @@ else
     echo "$REASON"
     exit 1
   fi
+  # 2026-12-03: the SYSMONE4 census at pre_write_bitstream, anchored and AFTER this run's nonce:
+  # two cells under JC_SYSMON=1 (from PROVENANCE.txt, so a resumed build checks what it built),
+  # none otherwise.  A bound generic is not a primitive that exists; this line counts cells.
+  if [ "$(sed -n 's/^jc_sysmon=//p' "$ROOT/PROVENANCE.txt" | head -1)" = 1 ]; then SM_WANT=1; SM_N=2; else SM_WANT=0; SM_N=0; fi
+  SM_LINE=$(grep -nE "^JCCARD_SYSMON_OK stage=pre_write_bitstream want=${SM_WANT} n=${SM_N}( |\$)" "$BUILD_LOG" | head -1 | cut -d: -f1)
+  if ! grep -qE "^JCCARD_SYSMON_OK stage=pre_write_bitstream want=${SM_WANT} n=${SM_N}( |\$)" "$BUILD_LOG" \
+     || [ -z "$SM_LINE" ] || [ "$SM_LINE" -lt "$NONCE_LINE" ]; then
+    echo "JCCARD_FAIL no JCCARD_SYSMON_OK stage=pre_write_bitstream want=$SM_WANT n=$SM_N after this run's nonce in $BUILD_LOG"
+    exit 1
+  fi
+  echo "JCCARD_SYSMON_CHECKED $(sed -n "${SM_LINE}p" "$BUILD_LOG")"
+  # 2026-12-03: the idle-power census at pre_write_bitstream, the same way: three BUFGCEs gated by
+  # pwr under JC_IDLE_PWR=1 (from PROVENANCE.txt), none and no pwr cell otherwise. A build root
+  # from before the knob has no jc_idle_pwr line: that is the knob off.
+  # With the knob on, the line must also carry the gated nets' load census and the CE pins'
+  # single-cycle timing form with routed slacks (review 2026-12-04, I1), and a full (not
+  # resumed) build must have passed the monitor-input census after synthesis (I2).
+  if [ "$(sed -n 's/^jc_idle_pwr=//p' "$ROOT/PROVENANCE.txt" | head -1)" = 1 ]; then
+    IP_WANT=1; IP_N=3; IP_TAIL=" pairs=0 1 2 loads=0:[0-9]+ 1:[0-9]+ 2:[0-9]+ ce=single_cycle slack="
+    IP_MON="^JCCARD_IDLEPWR_MON_OK monitors=34 handshakes=383 "
+  else
+    IP_WANT=0; IP_N=0; IP_TAIL="( |\$)"; IP_MON="^JCCARD_IDLEPWR_MON_OK want=0\$"
+  fi
+  IP_LINE=$(grep -nE "^JCCARD_IDLEPWR_OK stage=pre_write_bitstream want=${IP_WANT} n=${IP_N}${IP_TAIL}" "$BUILD_LOG" | head -1 | cut -d: -f1)
+  if [ -z "$IP_LINE" ] || [ "$IP_LINE" -lt "$NONCE_LINE" ]; then
+    echo "JCCARD_FAIL no JCCARD_IDLEPWR_OK stage=pre_write_bitstream want=$IP_WANT n=$IP_N (with loads and ce form when on) after this run's nonce in $BUILD_LOG"
+    exit 1
+  fi
+  echo "JCCARD_IDLEPWR_CHECKED $(sed -n "${IP_LINE}p" "$BUILD_LOG")"
+  if [ "$RESUME" != 1 ]; then
+    IP_MLINE=$(grep -nE "$IP_MON" "$BUILD_LOG" | head -1 | cut -d: -f1)
+    if [ -z "$IP_MLINE" ] || [ "$IP_MLINE" -lt "$NONCE_LINE" ]; then
+      echo "JCCARD_FAIL no $IP_MON line after this run's nonce in $BUILD_LOG"
+      exit 1
+    fi
+    echo "JCCARD_IDLEPWR_MON_CHECKED $(sed -n "${IP_MLINE}p" "$BUILD_LOG")"
+  fi
+  jccard_tok_cont_gate "$BUILD_LOG" "$NONCE_LINE" "$ROOT/PROVENANCE.txt" "$RESUME" || exit 1
 fi
 
 # ---- 6. harvest ---------------------------------------------------------------------

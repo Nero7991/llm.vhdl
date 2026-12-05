@@ -15,6 +15,9 @@
 -- the one slot no committed frame holds, and whether the frame fits is decided at commit
 -- (occupancy then, net of a pop that cycle), so a pop during the frame frees room for it
 -- (Task 4 review finding, folded into Task 6).
+-- start_pos (2026-12-03, tok_loop CONTINUE): the position of the first frame of a run, sampled
+-- with run_start (die A's framer restarts seq at 0 and sends the absolute position). 0 for a
+-- run from the start of a sequence, which is every run on a bitstream without CONTINUE.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -25,6 +28,7 @@ entity jc_link_rx is
   port(
     clk, rst    : in  std_logic;
     run_start   : in  std_logic;
+    start_pos   : in  unsigned(31 downto 0) := (others => '0');
     chan_up     : in  std_logic;
     s_tdata     : in  std_logic_vector(32*W-1 downto 0);
     s_tlast     : in  std_logic;
@@ -91,7 +95,7 @@ begin
       elsif run_start = '1' then
         if rs /= R_HDR or bi /= 0 then rs <= R_DISC; bi <= 0; crc <= LK_CRC_INIT; end if;
         occ <= 0; wslot <= 0; hslot <= 0; bad_r <= '0'; down_r <= '0';
-        exp_seq <= (others => '0'); exp_pos <= (others => '0');
+        exp_seq <= (others => '0'); exp_pos <= start_pos;
         c_good <= (others => '0'); c_crc <= (others => '0'); c_sp <= (others => '0');
         c_down <= (others => '0'); c_ovr <= (others => '0'); c_cons <= (others => '0');
       else

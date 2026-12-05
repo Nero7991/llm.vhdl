@@ -4,6 +4,7 @@ the broker (docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md).
 
     jc_relink.py check  --sock S [--die A] [--die2 B] [--base 0x20000]
     jc_relink.py relink --sock S [--die A] [--die2 B] [--base 0x20000] [--wait-s 10] [--force]
+    jc_relink.py seqreset --sock S [--die A] [--die2 B] [--base 0x20000]
 
 --die is the sending die (jc_loop.py's --die, role A, no RX lane), --die2 the receiving one.
 A good lane reads LINK_STATUS bits 3..0 = 0xD on the sender and 0xF on the receiver
@@ -21,6 +22,18 @@ relink  the Aurora reset that brought the lane back on 2026-12-03 (rtl/jc_tok_to
         has no tok_loop at --base (ID) or its loop is RUNNING (a reset mid-run drops it): pass
         --force for the second only. LINK_CTRL is an absolute register, so a WindowUnknown
         write is simply written again (jc_loop.Broker.call retry_write).
+
+seqreset (2026-12-04, pcont review C1) SEQ_RESET|CLR_ERR (seam CTRL 0x22, rtl/fk33_seam.vhd: bit 1
+        clears cur_pos and the engine's tok_pos, bit 5 the sticky error) on both dies' seams over
+        the broker's host path, then reads STATUS, TOK_POS and SEQ_POS back: no ERR and 0/0 on
+        both, else ^JCSEQRESET_FAIL <why>. Prints ^JCSEQRESET_DONE A=0/0 B=0/0, exit 0 / 1.
+        Refused (nothing written) if a die has no tok_loop or its loop is RUNNING (the seam is
+        the loop's). jc_bc_lane.sh rezero ends with it: a rezero zeroes the GDN state in HBM and
+        moves no position, so without it the dies would stand at the held position over a
+        zeroed state and a CONTINUE there would be accepted; after it they stand at 0, which is
+        what a zeroed state is, and every CONTINUE at P >= 1 is refused by position. On a
+        CONTINUE bitstream the host-path writes also set HOST_WROTE. SEQ_RESET is idempotent, so
+        a WindowUnknown write is simply written again.
 
 A broker client like jc_loop.py (one client at a time). NO direct hardware access; a real run
 drives the card and is the main session's or Oren's (CLAUDE.md), through
@@ -99,9 +112,38 @@ def relink(A, B, wait_s=10.0, force=False, sleep=time.sleep, now=time.monotonic,
         sleep(POLL_S)
 
 
+SEQ_RESET_CLR_ERR = 0x22                  # seam CTRL: SEQ_RESET (bit 1) | CLR_ERR (bit 5)
+S_CTRL, S_STATUS, S_SEQ_POS, S_TOK_POS = 0x14, 0x18, 0x20, 0x8C
+
+
+def seqreset(dies):
+    """Returns (ok, line). Writes nothing unless every die holds a tok_loop that is not running."""
+    for d in dies:
+        idv = d.rd("ID")
+        if idv != L.ID_MAGIC:
+            return False, "JCSEQRESET_FAIL die %s: no tok_loop at %#x (ID %#x); nothing written" % (d.name, d.base, idv)
+    for d in dies:
+        st = d.rd("STATUS")
+        if st & 3 == L.S_RUN:
+            return False, ("JCSEQRESET_FAIL die %s is running a loop (STATUS %#x): the seam is the "
+                           "loop's; nothing written" % (d.name, st))
+    for d in dies:
+        d.br.call({"die": d.name, "op": "wr32", "off": L.SEAM + S_CTRL, "val": SEQ_RESET_CLR_ERR},
+                  retry_write=True)
+    got = []
+    for d in dies:
+        rd = lambda off: d.br.call({"die": d.name, "op": "rd32", "off": L.SEAM + off})["val"]
+        st, tp, sp = rd(S_STATUS), rd(S_TOK_POS), rd(S_SEQ_POS)
+        if st & 4 or tp or sp:
+            return False, ("JCSEQRESET_FAIL die %s STATUS %#x TOK_POS %d SEQ_POS %d after SEQ_RESET (a GO "
+                           "still running?)" % (d.name, st, tp, sp))
+        got.append("%s=%d/%d" % (d.name, tp, sp))
+    return True, "JCSEQRESET_DONE " + " ".join(got)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=("check", "relink"))
+    ap.add_argument("cmd", choices=("check", "relink", "seqreset"))
     ap.add_argument("--sock", required=True)
     ap.add_argument("--die", default="A", help="the sending die (jc_loop --die)")
     ap.add_argument("--die2", default="B", help="the receiving die (jc_loop --die2)")
@@ -113,12 +155,14 @@ def main(argv=None):
         ap.error("--die and --die2 must differ")
     if a.wait_s <= 0:
         ap.error("--wait-s must be > 0")
-    fail = "JCLINK_ERR" if a.cmd == "check" else "JCRELINK_FAIL"
+    fail = {"check": "JCLINK_ERR", "relink": "JCRELINK_FAIL", "seqreset": "JCSEQRESET_FAIL"}[a.cmd]
     try:
         br = L.Broker(a.sock)
         A, B = L.Die(br, a.die, a.base), L.Die(br, a.die2, a.base)
         if a.cmd == "check":
             ok, line = check(A, B)
+        elif a.cmd == "seqreset":
+            ok, line = seqreset([A, B])
         else:
             ok, line = relink(A, B, wait_s=a.wait_s, force=a.force)
     except (RuntimeError, OSError, ValueError, KeyError) as e:

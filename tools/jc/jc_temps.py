@@ -19,10 +19,25 @@ max_slr0/max_slr1 are their maxima DURING the run (slr_from=run(<n samples>)); o
 them (a broker run with --no-telemetry-sysmon, or an older broker) do they fall back to the
 `JCTEL_DIE` lines of a jc_telemetry.py scan taken with the broker stopped (slr_from=pre(-Ns)).
 
+FABRIC SYSMON (2026-12-03). A card built with JC_SYSMON=1 reads both SLRs' SYSMONs in fabric
+(rtl/jc_sysmon_win.vhd) and serves them at host offset FABRIC_BASE (0x2F000, the token loop's
+window + 0xF000): current, max and min since the last CLEAR, and the SYSMON's own max/min since
+configuration, per SLR, for temperature, VCCINT, VCCAUX and VCCBRAM. The broker reads that page
+with ONE plain RD_INC per die per sample (no BMC command, no JTAG beyond the USER3 frame it
+already uses), unless --no-telemetry-fabric. A die whose ID word is not FABRIC_ID (an older
+bitstream reads 0 there) is `absent`, never an error and never a zero. In a sample, "fabric"
+holds parse_fabric()'s dict per die and the per-die SYSMON fields fall back to the fabric's
+current values where the JTAG replay gave none ("dies_src": jtag | fabric). The summary line
+then reads slr_from=fabric(n) and adds fab=<n> fab_max_slr0/1 (the fabric MAX registers: peaks
+between samples) fab_vccint_min fab_ot fab_alarm. `mark` and `wrap` first CLEAR the fabric
+max/min on each die that has the page (a keyed write, FABRIC_CLEAR; --no-fabric-clear skips it),
+so fab_max_* is the peak since the run's mark.
+
 A missing value is never a zero: a failed sample is kept with ok=false and its error, its
 fields are empty in the CSV, and the summary counts it under `missing`.
 
-    jc_temps.py mark    --sock S [--no-now]                 -> ^JCTEMP_MARK next=K | ^JCTEMP_MARK none err=...
+    jc_temps.py mark    --sock S [--no-now] [--no-fabric-clear] [--die D ...]
+                                                            -> ^JCTEMP_MARK next=K | ^JCTEMP_MARK none err=...
     jc_temps.py collect --sock S --since K|none --csv OUT --run R [--die A --die B]
                         [--prefix CTXTEST] [--scan FILE ...] [--no-now]
     jc_temps.py wrap    --sock S --csv OUT --run R [--die ...] [--prefix P] [--scan FILE ...] -- CMD ...
@@ -31,7 +46,8 @@ fields are empty in the CSV, and the summary counts it under `missing`.
 collect prints one line per die (line-anchored):
     <PREFIX>_TEMP run=R die=D max_slr0=X max_slr1=X slr_from=run(n)|pre(-Ns)|na vrm_max=X
                   vrm_a_max=X vccint_min=X sysmon_vccint_min=X hbm_a_max=X samples=N missing=M
-                  span_s=S [telemetry=...]
+                  span_s=S [fab=N fab_max_slr0=X fab_max_slr1=X fab_vccint_min=X fab_ot=0|1
+                  fab_alarm=0|1, only when the die has the fabric page] [telemetry=...]
 with `na` for anything not measured. `post` prints <PREFIX>_TEMP_POST run=R die=D slr0=X
 slr1=X delay_s=S from the first JCTEL_DIE scan after the run ended. wrap exits with the
 command's own status: telemetry never changes a test's verdict.
@@ -46,7 +62,20 @@ import argparse, datetime, json, os, re, socket, subprocess, sys, time
 FIELDS = ("vrm_temp", "vrm_v", "vrm_a", "hbm_v", "hbm_a")
 SYSMON_FIELDS = tuple("slr%d_%s" % (slr, reg) for reg in ("temp", "vccint", "vccaux", "vccbram")
                       for slr in (0, 1))
-CSV_HEADER = ["seq", "ts", "t", "ok", "slot"] + list(FIELDS) + list(SYSMON_FIELDS) + ["cost_ms", "err"]
+# ---- the fabric SYSMON page (rtl/jc_sysmon_win.vhd's map; host offset = FABRIC_BASE + off)
+FABRIC_BASE = 0x2F000          # hw/jc/card/gen_jc_card.py TOK_CTL_BASE 0x20000 + page 0xF000
+FABRIC_ID = 0x534D4F4E         # "SMON"
+FABRIC_VERSIONS = (1,)
+FABRIC_WORDS = 56              # 0x00..0xDC: everything the map defines for two SLRs
+FABRIC_CTRL = 0x0C
+FABRIC_CLEAR = 0x434C5201      # "CLR" key in [31:8], bit 0: CLEAR (any other value is ignored)
+FABRIC_REGS = ("temp", "vccint", "vccaux", "vccbram")
+FABRIC_FIELDS = (["fab_src"]
+                 + ["slr%d_%s_%s" % (s, r, k) for k in ("max", "min", "hwmax", "hwmin")
+                    for r in FABRIC_REGS for s in (0, 1)]
+                 + ["slr%d_%s" % (s, f) for f in ("flags", "hb", "tmo", "jdef") for s in (0, 1)])
+CSV_HEADER = (["seq", "ts", "t", "ok", "slot"] + list(FIELDS) + list(SYSMON_FIELDS)
+              + list(FABRIC_FIELDS) + ["cost_ms", "err"])
 
 
 # ---------------------------------------------------------------- decoding (broker side)
@@ -91,9 +120,74 @@ def decode_sysmon(reg, w):
     raise ValueError("unknown SYSMON register %r" % (reg,))
 
 
+def _fab_word(w, reg):
+    """A fabric value word: [31] valid, [30:16] zero, [15:0] the code. None when not valid;
+    ValueError when the shape is wrong (a page that is not the map)."""
+    if not w >> 31:
+        if w:
+            raise ValueError("fabric word %#010x: invalid but not zero" % w)
+        return None
+    if w & 0x7FFF0000:
+        raise ValueError("fabric word %#010x: bits 30:16 set" % w)
+    return decode_sysmon(reg, w & 0xFFFF)
+
+
+def parse_fabric(words):
+    """The page as FABRIC_WORDS words from FABRIC_BASE -> ({field: value}, None), or
+    (None, why) when the die has no fabric SYSMON (ID not FABRIC_ID: an older bitstream reads
+    0) or a VERSION this tool does not know. Fields: slr<s>_<reg> (current), slr<s>_<reg>_max
+    / _min (since CLEAR), _hwmax / _hwmin (the SYSMON's own, since configuration), each in deg C
+    or volts or None; slr<s>_ot, _ot_sticky, _alarm, _alarm_sticky, _jtag, _jtag_sticky, _por
+    (0/1), slr<s>_flags (the raw FLAGS word), _hb, _tmo, _jdef (counters); nslr, adc_div,
+    clk_mhz, version."""
+    if len(words) < FABRIC_WORDS:
+        return None, "short page: %d words" % len(words)
+    if words[0] != FABRIC_ID:
+        return None, "no fabric SYSMON (ID %#010x)" % words[0]
+    if words[1] not in FABRIC_VERSIONS:
+        return None, "fabric SYSMON VERSION %d unknown to this tool" % words[1]
+    caps, flags = words[2], words[4]
+    nslr = caps & 0xF
+    if nslr not in (1, 2):
+        raise ValueError("fabric CAPS %#010x: %d SLRs" % (caps, nslr))
+    f = {"version": words[1], "nslr": nslr, "adc_div": (caps >> 8) & 0xFF,
+         "clk_mhz": (caps >> 16) & 0xFF}
+    w = lambda off: words[off // 4]
+    for s in range(nslr):
+        for c, reg in enumerate(FABRIC_REGS):
+            f["slr%d_%s" % (s, reg)] = _fab_word(w(0x40 + 0x40 * s + 4 * c), reg)
+            f["slr%d_%s_max" % (s, reg)] = _fab_word(w(0x50 + 0x40 * s + 4 * c), reg)
+            f["slr%d_%s_min" % (s, reg)] = _fab_word(w(0x60 + 0x40 * s + 4 * c), reg)
+            f["slr%d_%s_hwmax" % (s, reg)] = _fab_word(w(0x70 + 0x40 * s + 4 * c), reg)
+            f["slr%d_%s_hwmin" % (s, reg)] = _fab_word(w(0xC0 + 0x10 * s + 4 * c), reg)
+        for name, bit in (("ot", 0), ("alarm", 4), ("ot_sticky", 8), ("alarm_sticky", 12),
+                          ("por", 16), ("jtag", 20), ("jtag_sticky", 24)):
+            f["slr%d_%s" % (s, name)] = (flags >> (bit + s)) & 1
+        f["slr%d_flags" % s] = flags
+        f["slr%d_hb" % s] = w(0x14 + 4 * s)
+        f["slr%d_tmo" % s] = w(0x20 + 4 * s)
+        f["slr%d_jdef" % s] = w(0x30 + 4 * s)
+    return f, None
+
+
 # ---------------------------------------------------------------- the broker client
 
+BUSY_TRIES, BUSY_SLEEP = 40, 0.05
+
+
 def request(sock, req, timeout=30.0):
+    """One request on its own connection. A "Busy:" refusal (the broker had not yet seen the
+    previous client's close: back-to-back clients, e.g. fabric_clear then mark) executed
+    nothing, so it is retried, BUSY_TRIES times BUSY_SLEEP apart."""
+    for _ in range(BUSY_TRIES - 1):
+        r = _request_once(sock, req, timeout)
+        if not (r.get("ok") is False and str(r.get("err", "")).startswith("Busy:")):
+            return r
+        time.sleep(BUSY_SLEEP)
+    return _request_once(sock, req, timeout)
+
+
+def _request_once(sock, req, timeout=30.0):
     k = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     k.settimeout(timeout)
     try:
@@ -110,6 +204,30 @@ def request(sock, req, timeout=30.0):
     if not buf:
         raise ConnectionError("the broker closed the connection without a reply")
     return json.loads(buf)
+
+
+def fabric_clear(sock, dies):
+    """CLEAR the fabric max/min on every die whose page answers FABRIC_ID (plain rd32/wr32
+    through the broker). Returns ["JCTEMP_FABRIC_CLEAR die=D cleared|absent|err=..."]. Never
+    raises: a die that cannot be cleared is reported and the run goes on."""
+    out = []
+    for d in dies:
+        try:
+            r = request(sock, {"die": d, "op": "rd32", "off": FABRIC_BASE})
+            if not r.get("ok"):
+                raise RuntimeError(r.get("err", "rd32 failed"))
+            if r.get("val") != FABRIC_ID:
+                out.append("JCTEMP_FABRIC_CLEAR die=%s absent" % d)
+                continue
+            r = request(sock, {"die": d, "op": "wr32", "off": FABRIC_BASE + FABRIC_CTRL,
+                               "val": FABRIC_CLEAR})
+            if not r.get("ok"):
+                raise RuntimeError(r.get("err", "wr32 failed"))
+            out.append("JCTEMP_FABRIC_CLEAR die=%s cleared" % d)
+        except Exception as e:
+            out.append("JCTEMP_FABRIC_CLEAR die=%s err=%s"
+                       % (d, re.sub(r"\s+", "_", "%s: %s" % (type(e).__name__, e))[:120]))
+    return out
 
 
 def mark(sock, now=True):
@@ -145,10 +263,14 @@ def csv_rows(samples):
         for slot in names:
             f = slots.get(slot) or {}
             g = (smp.get("dies") or {}).get(slot) or {}
+            fb = (smp.get("fabric") or {}).get(slot) or {}
+            fb = dict(fb, fab_src=("fabric" if "version" in fb else
+                                   ("absent" if "absent" in fb else None)))
             rows.append([_fmt(smp.get("seq")), smp.get("ts", ""), _fmt(smp.get("t")),
                          "1" if smp.get("ok") else "0", slot]
                         + [_fmt(f.get(k)) for k in FIELDS]
                         + [_fmt(g.get(k)) for k in SYSMON_FIELDS]
+                        + [_fmt(fb.get(k)) for k in FABRIC_FIELDS]
                         + [_fmt(smp.get("cost_ms")), (smp.get("err") or "").replace(",", ";")])
     return rows
 
@@ -218,9 +340,16 @@ def summary(prefix, run, die, samples, scans=(), start_epoch=None, unavailable=N
     g = [((s.get("dies") or {}).get(die) or {}) for s in samples if s.get("ok")]
     run0 = _max(x.get("slr0_temp") for x in g)
     run1 = _max(x.get("slr1_temp") for x in g)
+    # the fabric page of this die in the ok samples (parse_fabric dicts; absent ones dropped)
+    fab = [((s.get("fabric") or {}).get(die) or {}) for s in samples if s.get("ok")]
+    fab = [x for x in fab if "version" in x]
+    src_fab = [s for s in samples if s.get("ok") and (s.get("dies_src") or {}).get(die) == "fabric"]
     pre = [x for x in scans if x[1] == die and (start_epoch is None or x[0] <= start_epoch)]
     slr = pre[-1] if pre else None
-    if run0 is not None or run1 is not None:
+    if (run0 is not None or run1 is not None) and src_fab and len(src_fab) == len(
+            [x for x in g if x.get("slr0_temp") is not None or x.get("slr1_temp") is not None]):
+        m0, m1, src = run0, run1, "fabric(%d)" % len(src_fab)
+    elif run0 is not None or run1 is not None:
         m0, m1, src = run0, run1, "run(%d)" % sum(1 for x in g if x.get("slr0_temp") is not None)
     else:
         m0 = slr[2].get("slr0_temp") if slr else None
@@ -240,6 +369,19 @@ def summary(prefix, run, die, samples, scans=(), start_epoch=None, unavailable=N
              "samples=%d" % len(good),
              "missing=%d" % (len(samples) - len(good)),
              "span_s=%s" % (_na(max(ts) - min(ts), "%.0f") if len(ts) >= 2 else "na")]
+    # the fabric group only when this die had the page: a card without JC_SYSMON=1 prints the
+    # line exactly as before
+    if fab:
+        parts += [
+             "fab=%d" % len(fab),
+             "fab_max_slr0=%s" % _na(_max(x.get("slr0_temp_max") for x in fab)),
+             "fab_max_slr1=%s" % _na(_max(x.get("slr1_temp_max") for x in fab)),
+             "fab_vccint_min=%s" % _na(_min(x.get(k) for x in fab
+                                            for k in ("slr0_vccint_min", "slr1_vccint_min")), "%.3f"),
+             "fab_ot=%s" % ("1" if any(x.get("slr0_ot_sticky") or x.get("slr1_ot_sticky") for x in fab)
+                            else "0"),
+             "fab_alarm=%s" % ("1" if any(x.get("slr0_alarm_sticky") or x.get("slr1_alarm_sticky")
+                                          for x in fab) else "0")]
     if unavailable:
         parts.append("telemetry=unavailable(%s)" % re.sub(r"\s+", "_", str(unavailable))[:120])
     return " ".join(parts)
@@ -291,6 +433,8 @@ def main(argv=None):
     pm = sub.add_parser("mark")
     pm.add_argument("--sock", required=True)
     pm.add_argument("--no-now", action="store_true")
+    pm.add_argument("--no-fabric-clear", action="store_true")
+    pm.add_argument("--die", action="append", default=[])
     for name in ("collect", "wrap", "post"):
         p = sub.add_parser(name)
         if name != "post":
@@ -307,9 +451,13 @@ def main(argv=None):
         if name == "post":
             p.add_argument("--end-epoch", type=float, required=True)
         if name == "wrap":
+            p.add_argument("--no-fabric-clear", action="store_true")
             p.add_argument("argv", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     if a.cmd == "mark":
+        if not a.no_fabric_clear:
+            for l in fabric_clear(a.sock, a.die or ["A", "B"]):
+                print(l, flush=True)
         try:
             print("JCTEMP_MARK next=%d" % mark(a.sock, now=not a.no_now), flush=True)
         except Exception as e:
@@ -327,6 +475,9 @@ def main(argv=None):
     cmd = a.argv[1:] if a.argv[:1] == ["--"] else a.argv
     if not cmd:
         ap.error("wrap needs a command after --")
+    if not a.no_fabric_clear:
+        for l in fabric_clear(a.sock, a.die):
+            print(l, flush=True)
     try:
         a.since = str(mark(a.sock, now=not a.no_now))
     except Exception as e:

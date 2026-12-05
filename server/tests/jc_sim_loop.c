@@ -9,7 +9,8 @@
 enum { S_IDLE, S_RUN, S_STOPPED };
 enum { W_NONE, W_ROW, W_LINK, W_CREDIT, W_TOKEN, W_OUT };
 enum { R_NONE, R_MAX_NEW, R_STOP_ID, R_MAXPOS, R_ABORT, R_ENGINE_ERR, R_ENGINE_TIMEOUT,
-       R_SEAM_ERR, R_LINK_TIMEOUT, R_RETRY_EXH, R_BAD_CONFIG, R_SEQ_RESET_FAIL, R_GATHER_ERR };
+       R_SEAM_ERR, R_LINK_TIMEOUT, R_RETRY_EXH, R_BAD_CONFIG, R_SEQ_RESET_FAIL, R_GATHER_ERR,
+       R_CONT_REFUSED };
 #define SB FK33_SEAM_BASE          /* 0xE000, server/fk33_seam.h:227 */
 #define OUT_DEPTH 1024u
 #define MAXP 4096u
@@ -61,6 +62,19 @@ struct jc_loop {
   int no_rx, lnk_dead, lnk_stuck, lnk_pma;
   unsigned long lnk_slow, lnk_slow_left;
   jc_loop *src;                    /* b -> a: the sender whose TX feeds this die's RX */
+  /* CONTINUE (2026-12-03; rtl/tok_loop's CONTINUE generic, jc_loop_continue_cap): START_POS
+   * (0x0B0) and CTRL bit 5, VERSION 2, CAPS bit 18, RUN_COUNT (0x0B4). p0 is the run's first
+   * position, latched at START (0 unless CONTINUE); every prompt index, the prompt/generation
+   * boundary, die A's credit wait and die B's expected frame position are relative to it, as
+   * in tok_loop_fsm and jc_link_rx. */
+  int cont_cap;
+  uint32_t c_start_pos, p0, run_count;
+  /* pcont review fixes (2026-12-04), CONTINUE only: RUN_TAG (0x0B8; tag_w the written tag a START
+   * latches into tag_l and consumes) and STATUS bit 19 HOST_WROTE (set by a host-path seam write,
+   * jc_loop_host_wrote, and at creation; cleared when a START's SEQ_RESET read-backs pass; a
+   * CONTINUE refuses while it is set), as rtl/tok_loop_fsm.vhd and tok_loop_regs.vhd */
+  uint32_t tag_w, tag_l;
+  int host_wrote;
 };
 
 static int sw(jc_loop *L, uint32_t off, uint32_t v) { return L->t->reg_write32(L->t->ctx, SB + off, v); }
@@ -75,6 +89,7 @@ jc_loop *jc_loop_new(fk33_transport *t, unsigned n_embd)
   L->t = t; L->n = n_embd; L->resend_cap = 3;
   L->tmo_link = 0xFFFFFFFFu;       /* rtl/tok_loop_pkg.vhd TMO_LINK_DEFAULT (final review I2) */
   L->fail_pos = 0xFFFFFFFFu;
+  L->host_wrote = 1;               /* reset sets HOST_WROTE (rtl/tok_loop_fsm.vhd) */
   for (k = 0; k < 8; k++) L->stop[k] = 0xFFFFFFFFu;
   L->hrow = calloc(n_embd, sizeof *L->hrow);
   L->held.m = calloc(n_embd, sizeof(uint16_t));
@@ -96,6 +111,8 @@ void jc_loop_swallow_every(jc_loop *a, unsigned long k) { a->swallow_every = k; 
 void jc_loop_lose_silent(jc_loop *a, unsigned long nth) { a->lose_nth = nth; }
 void jc_loop_fail_at(jc_loop *L, uint32_t pos, uint32_t reason) { L->fail_pos = pos; L->fail_reason = reason; L->fail_on = 1; }
 int jc_loop_owns_seam(const jc_loop *L) { return L->owns; }
+void jc_loop_continue_cap(jc_loop *L, int on) { L->cont_cap = on; }
+void jc_loop_host_wrote(jc_loop *L) { L->host_wrote = 1; }
 
 static void deliver(jc_loop *a, const frame *f)
 {
@@ -107,7 +124,7 @@ static void deliver(jc_loop *a, const frame *f)
   if (a->drop_every && a->sent_all % a->drop_every == 0) { b->crc_fails++; return; }
   if (a->swallow_every && a->sent_all % a->swallow_every == 0) { b->link_downs++; b->down = 1; return; }
   if (a->lose_nth && a->frames_sent == a->lose_nth) { a->lose_nth = 0; return; }        /* silent */
-  if (f->pos != b->consumed + (uint32_t)b->qn) { b->seqpos_bad++; return; }     /* stale (rx verdict order) */
+  if (f->pos != b->p0 + b->consumed + (uint32_t)b->qn) { b->seqpos_bad++; return; }   /* stale (rx verdict order) */
   if (b->qn >= 2) { b->overruns++; return; }
   b->q[b->qn].pos = f->pos; b->q[b->qn].exp = f->exp;
   memcpy(b->q[b->qn].m, f->m, b->n * sizeof(uint16_t));
@@ -115,10 +132,13 @@ static void deliver(jc_loop *a, const frame *f)
   if (b->down_every && b->frames_good % b->down_every == 0) { b->link_downs++; b->down = 1; }
 }
 
-static int start(jc_loop *L)
+static int start(jc_loop *L, int cont)
 {
   uint32_t st, tp, sp;
-  L->pos = 0; L->n_gen = 0; L->reason = 0; L->out_ack = 0; L->next_v = 0; L->qn = 0;
+  cont = cont && L->cont_cap;      /* tok_loop_regs: CTRL bit 5 is decoded only under CONTINUE */
+  if (L->cont_cap) { L->run_count++; L->tag_l = L->tag_w; L->tag_w = 0; }
+  L->p0 = cont ? L->c_start_pos : 0;
+  L->pos = L->p0; L->n_gen = 0; L->reason = 0; L->out_ack = 0; L->next_v = 0; L->qn = 0;
   L->has_held = 0; L->consumed = 0; L->frames_sent = L->frames_good = L->crc_fails = L->resends = 0;
   L->cleared = 0; L->seqpos_bad = 0; L->overruns = 0; L->last_arg = 0; L->link_downs = 0; L->sent_all = 0;
   L->down = 0; L->lnk_sticky = 0;
@@ -130,9 +150,19 @@ static int start(jc_loop *L)
   if (!L->plen || L->plen > MAXP || !L->max_new || L->role > 2 || L->row_src > 2
       || ((L->row_src == 2) != (L->role == 2)) || (L->row_src == 0 && !L->emb)) { stop_(L, R_BAD_CONFIG); return 0; }
   L->owns = 1;
+  if (cont) {                      /* tok_loop_fsm F_TAKE..F_RS4 under CONTINUE: check, never reset */
+    if (sr(L, FK33_SEAM_STATUS, &st)) { stop_(L, R_SEAM_ERR); return 0; }
+    if (L->host_wrote) { stop_(L, R_CONT_REFUSED); return 0; }   /* HOST_WROTE (F_RS2, first) */
+    if (st & 6) { stop_(L, R_CONT_REFUSED); return 0; }          /* ERR or a GO running */
+    if (sr(L, FK33_SEAM_TOK_POS, &tp) || sr(L, FK33_SEAM_SEQ_POS, &sp)) { stop_(L, R_SEAM_ERR); return 0; }
+    if (tp != (L->p0 & 0xFFFFu) || sp != L->p0) { stop_(L, R_CONT_REFUSED); return 0; }
+    if (sr(L, FK33_SEAM_KV_MAXPOS, &L->kvmax)) { stop_(L, R_SEAM_ERR); return 0; }
+    return 0;
+  }
   if (sw(L, FK33_SEAM_CTRL, 2) || sr(L, FK33_SEAM_STATUS, &st)) { stop_(L, R_SEAM_ERR); return 0; }
   if (st & 4) { stop_(L, R_SEQ_RESET_FAIL); return 0; }
   if (sr(L, FK33_SEAM_TOK_POS, &tp) || sr(L, FK33_SEAM_SEQ_POS, &sp) || tp || sp) { stop_(L, R_SEQ_RESET_FAIL); return 0; }
+  L->host_wrote = 0;               /* the loop defined the seam: position 0, no error */
   if (sr(L, FK33_SEAM_KV_MAXPOS, &L->kvmax)) { stop_(L, R_SEAM_ERR); return 0; }
   return 0;
 }
@@ -163,7 +193,7 @@ void jc_loop_tick(jc_loop *L)
     uint32_t k;
     if (L->wait == W_OUT) { if (L->n_gen - L->out_ack >= OUT_DEPTH) return; L->wait = W_NONE; goto push; }
     if (L->wait == W_TOKEN) { if (!L->next_v) return; L->g = L->next_tok; L->next_v = 0; L->wait = W_NONE; goto push; }
-    if (L->wait == W_CREDIT) { if (L->credit < L->pos) return; L->wait = W_NONE; }
+    if (L->wait == W_CREDIT) { if (L->credit < L->pos - L->p0) return; L->wait = W_NONE; }
     if (L->fail_on && L->pos == L->fail_pos) {
       L->fail_on = 0;
       if (L->fail_reason) { stop_(L, L->fail_reason); return; }
@@ -172,14 +202,14 @@ void jc_loop_tick(jc_loop *L)
     if (L->pos >= L->kvmax) { stop_(L, R_MAXPOS); return; }
     /* plan D3. The RTL waits after GO, before reading R_X; waiting before the position
      * delivers the same frames in the same order, which is all the host can observe. */
-    if (L->role == 1 && L->credit < L->pos) { L->wait = W_CREDIT; return; }
+    if (L->role == 1 && L->credit < L->pos - L->p0) { L->wait = W_CREDIT; return; }
     if (L->row_src == 1) {
       if (!L->row_ready) { L->wait = W_ROW; return; }
       L->row_ready = 0; L->wait = W_NONE;
       if (position(L, L->hrow, L->row_exp)) return;
     } else if (L->row_src == 0) {   /* the gather: embed_gather reads the table at EMB_BASE */
       int32_t ex = 0;
-      uint32_t tok = L->pos < L->plen ? L->prompt[L->pos] : L->g;
+      uint32_t tok = L->pos - L->p0 < L->plen ? L->prompt[L->pos - L->p0] : L->g;
       if (L->emb_base != L->emb_want
           || pl_embed_mv4i(L->emb, (int)tok, (int16_t *)L->hrow, (int)L->n, &ex)) {
         stop_(L, R_GATHER_ERR); return;
@@ -193,7 +223,7 @@ void jc_loop_tick(jc_loop *L)
       { uint16_t *m0 = L->q[0].m; L->q[0] = L->q[1]; L->q[1].m = m0; }
       L->qn--; L->consumed++;
     }
-    if (L->pos + 1 < L->plen) { L->pos++; continue; }
+    if (L->pos + 1 - L->p0 < L->plen) { L->pos++; continue; }
     if (L->role == 1) { L->wait = W_TOKEN; return; }
     sr(L, FK33_SEAM_ARGMAX, &L->g);
     L->last_arg = L->g;            /* tok_loop_fsm F_ARG: last_arg is set before F_PUSH bumps n_gen */
@@ -211,8 +241,9 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   uint32_t s;
   switch (off) {
   case 0x000: *v = 0x544C5031u; break;
-  case 0x004: *v = 1; break;
-  case 0x008: *v = (2u << 24) | (1u << 20) | (1u << 17) | (L->emb ? 1u << 16 : 0u) | (L->n & 0xFFFF); break;
+  case 0x004: *v = L->cont_cap ? 2u : 1u; break;
+  case 0x008: *v = (2u << 24) | (1u << 20) | (L->cont_cap ? 1u << 18 : 0u) | (1u << 17)
+                   | (L->emb ? 1u << 16 : 0u) | (L->n & 0xFFFF); break;
   case 0x010:
     s = (uint32_t)L->state | (L->reason << 8) | ((uint32_t)L->owns << 16);
     if (L->wait == W_ROW) s |= 1u << 2;
@@ -220,6 +251,7 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
     if (L->crc_fails > L->cleared && L->wait == W_LINK) s |= (1u << 4) | (1u << 5);
     if (L->down) s |= 1u << 4;
     if (L->wait == W_OUT) s |= 1u << 7;
+    if (L->cont_cap && L->host_wrote) s |= 1u << 19;
     if (L->wait == W_CREDIT) s |= 1u << 17;
     if (L->wait == W_LINK) s |= 1u << 18;
     *v = s; break;
@@ -231,7 +263,7 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   case 0x028: *v = L->c_role; break;
   case 0x030: *v = L->tmo_link; break;
   case 0x034: *v = L->resend_cap; break;
-  case 0x044: *v = L->pos < L->plen ? L->prompt[L->pos] : L->g; break;
+  case 0x044: *v = L->pos - L->p0 < L->plen ? L->prompt[L->pos - L->p0] : L->g; break;
   case 0x048: *v = L->next_tok; break;
   case 0x064: *v = L->out_ack; break;
   case 0x068: *v = L->out_addr; break;
@@ -259,6 +291,9 @@ int jc_loop_rd(jc_loop *L, uint32_t off, uint32_t *v)
   case 0x09C: *v = L->overruns; break;
   case 0x098: *v = L->resends; break;
   case 0x0AC: *v = L->kvmax; break;
+  case 0x0B0: *v = L->cont_cap ? L->c_start_pos : 0u; break;
+  case 0x0B4: *v = L->cont_cap ? L->run_count : 0u; break;
+  case 0x0B8: *v = L->cont_cap ? L->tag_l : 0u; break;
   default:
     if (off >= 0x0C0 && off <= 0x0DC) { *v = L->stop[(off - 0x0C0) / 4]; break; }
     *v = 0;
@@ -270,7 +305,7 @@ int jc_loop_wr(jc_loop *L, uint32_t off, uint32_t v)
 {
   switch (off) {
   case 0x00C:
-    if ((v & 1) && L->state != S_RUN) start(L);
+    if ((v & 1) && L->state != S_RUN) start(L, (v >> 5) & 1);
     if ((v & 2) && L->state == S_RUN) stop_(L, R_ABORT);
     if ((v & 4) && L->has_held) {
       if (L->resends >= L->resend_cap) { stop_(L, R_RETRY_EXH); break; }
@@ -304,6 +339,8 @@ int jc_loop_wr(jc_loop *L, uint32_t off, uint32_t v)
     break;
   case 0x0A0: L->emb_base = (L->emb_base & ~0xFFFFFFFFull) | v; break;
   case 0x0A4: L->emb_base = (L->emb_base & 0xFFFFFFFFull) | ((uint64_t)(v & 1u) << 32); break;
+  case 0x0B0: if (L->cont_cap) L->c_start_pos = v; break;
+  case 0x0B8: if (L->cont_cap) L->tag_w = v; break;
   default:
     if (off >= 0x0C0 && off <= 0x0DC) L->stop[(off - 0x0C0) / 4] = v;
   }

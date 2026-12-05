@@ -374,3 +374,24 @@ def test_jc_loops_own_refusal_is_named_when_the_check_is_off(tmp_path):
     p, log, out = _real_loop_run(tmp_path, ["--loop-link-dead", "0"], stub_loop=False, JC_LINK_CHECK="0")
     assert p.returncode == 1
     assert re.search(r"^CTXTEST_FAIL input_r1: link not up: %s; run jc_bc_lane\.sh relink$" % re.escape(DEAD), log, re.M), log
+
+
+def test_single_mode_drops_pair_only_loop_args(tmp_path):
+    """JC_LOOP_ARGS shared by a pair and a single run (2026-12-03): `--relay fast` is the
+    B-to-A relay and jc_loop.py refuses it without --die2, so single mode drops `--relay X`
+    (both spellings) with a note and keeps every other option; pair mode keeps it."""
+    xa = "--relay fast --resend-policy needed --relay=legacy --resend-max 9"
+    p = run(["single", str(tmp_path / "s"), "64", "--dry-run"], tmp_path, JC_LOOP="1",
+            JC_EMBED="/nonexistent/emb.mv4i", JC_LOOP_ARGS=xa)
+    assert p.returncode == 0, p.stdout + p.stderr
+    lps = [l for l in p.stdout.splitlines() if l.startswith("DRYRUN ") and "jc_loop.py" in l]
+    assert lps
+    for l in lps:
+        assert "--relay" not in l and "--die2" not in l, l
+        assert "--resend-policy needed" in l and "--resend-max 9" in l, l
+    assert re.search(r"^ctxtest: single mode drops pair-only jc_loop option", p.stdout + p.stderr, re.M)
+    p = run(["pair", str(tmp_path / "p"), "64", "--dry-run"], tmp_path, JC_LOOP="1",
+            JC_EMBED="/nonexistent/emb.mv4i", JC_LOOP_ARGS=xa)
+    assert p.returncode == 0, p.stdout + p.stderr
+    lps = [l for l in p.stdout.splitlines() if l.startswith("DRYRUN ") and "jc_loop.py" in l]
+    assert lps and all("--relay fast" in l and "--relay=legacy" in l for l in lps), lps

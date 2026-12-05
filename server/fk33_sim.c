@@ -526,6 +526,14 @@ static int sim_reg_read32(void *c, uint32_t off, uint32_t *v)
         *v = (caps_of(s) & FK33_CAP_ENG_KV_BASE)
            ? (s->o.kv_maxpos ? s->o.kv_maxpos : 65536u) : 0xFFFFFFFFu;
         return 0;
+    case FK33_SEAM_SEQ_POS:
+        /* The card's own next position, as rtl/fk33_seam.vhd reads A_SEQ_POS (`cur_pos`,
+         * line ~1119): a written SEQ_POS goes to r_seq_pos, which is never read back, and
+         * SEQ_RESET clears both.  Until 2026-12-03 this model returned the last WRITTEN value,
+         * so a second SEQ_RESET read-back on one broker, or run_prompt --resume, saw the
+         * previous run's last position instead (found by the CONTINUE refusal check). */
+        *v = (uint32_t)s->next_pos;
+        return 0;
     case FK33_SEAM_TOK_POS:
         /* The engine's own position.  This model has one counter where the
          * card has two (the seam's cur_pos and llama_top's tok_pos), so it
@@ -601,6 +609,11 @@ static void sim_close(void *c)
 }
 
 static const char *sim_describe(void *c) { return ((sim_ctx *)c)->desc; }
+
+void fk33_sim_zero_state(fk33_transport *t)
+{
+    ((sim_ctx *)t->ctx)->hist = 2166136261u;
+}
 
 fk33_transport *fk33_transport_open_sim(const void *opts_v)
 {

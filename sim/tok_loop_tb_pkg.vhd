@@ -1,5 +1,6 @@
 -- sim/tok_loop_tb_pkg.vhd -- the loop benches' vector loader and helpers (plan 2026-11-04
--- Task 2). Vector format: tools/jc/gen_tok_loop_vec.py's header.
+-- Task 2). Vector format: tools/jc/gen_tok_loop_vec.py's header; `S <start_pos>` after a C
+-- line (tools/jc/gen_tok_loop_cont_vec.py, the CONTINUE references) sets spos, else 0.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -18,6 +19,7 @@ package tok_loop_tb_pkg is
   type int_arr is array (0 to MAX_INTS-1) of integer;
   type case_t is record
     plen, max_new, n_ids, p0, i0, op0, op1 : natural;
+    spos : natural;
     stop : integer;
     pair : boolean;
     gather : boolean;
@@ -76,7 +78,9 @@ package body tok_loop_tb_pkg is
             read(l, n); v.cs(cur).stop := n;
             read(l, n); v.cs(cur).n_ids := n;
             read(l, n); v.cs(cur).pair := (n = 1); v.cs(cur).gather := (n = 2);
-            v.cs(cur).op0 := v.n_ops; v.cs(cur).op1 := v.n_ops;
+            v.cs(cur).op0 := v.n_ops; v.cs(cur).op1 := v.n_ops; v.cs(cur).spos := 0;
+          when 'S' =>
+            read(l, n); v.cs(cur).spos := n;
           when 'P' =>
             v.cs(cur).p0 := v.n_ints;
             for j in 1 to v.cs(cur).plen loop

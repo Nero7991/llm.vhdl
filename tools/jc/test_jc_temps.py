@@ -399,7 +399,9 @@ def test_collect_against_a_broker_without_the_op_prints_unavailable_not_zero(tmp
             c.close()
     th = threading.Thread(target=serve, daemon=True)
     th.start()
-    T.main(["mark", "--sock", path])
+    # --no-fabric-clear: this fake serves exactly two connections, for mark's and collect's
+    # telemetry ops (the default clear's rd32s are test_fabric_clear_* below)
+    T.main(["mark", "--sock", path, "--no-fabric-clear"])
     out = capsys.readouterr().out
     assert out.startswith("JCTEMP_MARK none err=RuntimeError:_ValueError:_unknown_op")
     T.main(["collect", "--sock", path, "--since", "3", "--run", "r1", "--die", "A",
@@ -676,3 +678,228 @@ def test_sysmon_off_sends_no_scans():
     assert s0["ok"] and board.scan_cmds == [] and s0["dies"]["A"]["slr0_temp"] is None
     line = T.summary("K1", "k1", "A", [s0])
     assert "max_slr0=na max_slr1=na slr_from=na " in line and "samples=1 missing=0" in line
+
+
+# ---------------------------------------------------------------- the fabric SYSMON page (2026-12-03)
+
+def test_decode_against_the_capture_derived_codes():
+    # tools/jc temps report (llama.vhdl-temps/temps-report.md): the bridge capture's codes
+    assert round(T.decode_sysmon("vccint", 0x48F9), 3) == 0.855
+    assert round(T.decode_sysmon("vccaux", 0x98CE), 3) == 1.791
+    assert round(T.decode_sysmon("vccbram", 0x4946), 3) == 0.859
+    assert round(T.decode_sysmon("temp", 0xAACD), 1) == 59.6
+    assert round(T.decode_sysmon("temp", 663 * 64), 3) == 49.530    # the bridge printed 49.531
+    # the transfer functions' anchors (UG580): 0 and full scale
+    assert T.decode_sysmon("vccint", 0) == 0.0 and round(T.decode_sysmon("vccaux", 0xFFFF), 4) == 3.0
+    assert round(T.decode_sysmon("temp", 0), 4) == -280.2309
+
+
+def fab_page(codes=None, flags=0x00030000, ident=T.FABRIC_ID, version=1, caps=0x00C83242,
+             hb=(100, 101), tmo=(0, 1), jdef=(2, 3)):
+    """A FABRIC_WORDS page as rtl/jc_sysmon_win.vhd serves it. codes[(s, kind, c)] -> code,
+    kind in cur/max/min/hwmax/hwmin; a code of None is an invalid (zero) word."""
+    w = [0] * T.FABRIC_WORDS
+    w[0], w[1], w[2], w[4] = ident, version, caps, flags
+    for s in (0, 1):
+        w[(0x14 + 4 * s) // 4], w[(0x20 + 4 * s) // 4], w[(0x30 + 4 * s) // 4] = hb[s], tmo[s], jdef[s]
+    base = {"cur": 0x40, "max": 0x50, "min": 0x60, "hwmax": 0x70}
+    for (s, kind, c), code in (codes or {}).items():
+        off = 0xC0 + 0x10 * s + 4 * c if kind == "hwmin" else base[kind] + 0x40 * s + 4 * c
+        w[off // 4] = 0 if code is None else (1 << 31) | code
+    return w
+
+
+def _distinct_codes():
+    # every (slr, kind, channel) gets its own code, near the capture's values
+    base = (0xAACD, 0x48F9, 0x98CE, 0x4946)
+    kinds = ("cur", "max", "min", "hwmax", "hwmin")
+    return {(s, k, c): base[c] + 64 * s + 8 * kinds.index(k) - 16
+            for s in (0, 1) for k in kinds for c in range(4)}
+
+
+def test_parse_fabric_puts_every_word_in_its_field():
+    codes = _distinct_codes()
+    f, why = T.parse_fabric(fab_page(codes))
+    assert why is None and f["nslr"] == 2 and f["adc_div"] == 50 and f["clk_mhz"] == 200
+    suffix = {"cur": "", "max": "_max", "min": "_min", "hwmax": "_hwmax", "hwmin": "_hwmin"}
+    for (s, k, c), code in codes.items():
+        reg = T.FABRIC_REGS[c]
+        assert f["slr%d_%s%s" % (s, reg, suffix[k])] == T.decode_sysmon(reg, code), (s, k, c)
+    assert (f["slr0_hb"], f["slr1_hb"], f["slr0_tmo"], f["slr1_tmo"], f["slr0_jdef"], f["slr1_jdef"]) == \
+        (100, 101, 0, 1, 2, 3)
+    assert f["slr0_por"] == 1 and f["slr1_por"] == 1 and f["slr0_ot"] == 0
+
+
+def test_parse_fabric_flags_per_slr():
+    # OT live SLR1 (bit 1), ALM live SLR0 (4), OT sticky SLR1 (9), ALM sticky SLR0 (12),
+    # POR SLR0 only (16), JTAG live SLR1 (21), JTAG sticky SLR0 (24)
+    f, _ = T.parse_fabric(fab_page(flags=(1 << 1) | (1 << 4) | (1 << 9) | (1 << 12) | (1 << 16)
+                                   | (1 << 21) | (1 << 24)))
+    assert (f["slr0_ot"], f["slr1_ot"], f["slr0_alarm"], f["slr1_alarm"]) == (0, 1, 1, 0)
+    assert (f["slr0_ot_sticky"], f["slr1_ot_sticky"], f["slr0_alarm_sticky"], f["slr1_alarm_sticky"]) == (0, 1, 1, 0)
+    assert (f["slr0_por"], f["slr1_por"], f["slr0_jtag"], f["slr1_jtag"]) == (1, 0, 0, 1)
+    assert (f["slr0_jtag_sticky"], f["slr1_jtag_sticky"]) == (1, 0)
+
+
+def test_parse_fabric_invalid_is_none_never_zero_and_absent_is_not_an_error():
+    codes = _distinct_codes()
+    codes[(1, "max", 0)] = None
+    f, _ = T.parse_fabric(fab_page(codes))
+    assert f["slr1_temp_max"] is None and f["slr0_temp_max"] is not None
+    # an older bitstream: the loop's register file answers 0 for the whole page
+    assert T.parse_fabric([0] * T.FABRIC_WORDS) == (None, "no fabric SYSMON (ID 0x00000000)")
+    f, why = T.parse_fabric(fab_page(version=2))
+    assert f is None and "VERSION 2" in why
+    f, why = T.parse_fabric(fab_page()[:10])
+    assert f is None and "short page" in why
+
+
+def test_parse_fabric_refuses_a_word_that_is_not_the_map():
+    w = fab_page(_distinct_codes())
+    w[0x40 // 4] |= 1 << 20                      # bits 30:16 must be zero
+    with pytest.raises(ValueError):
+        T.parse_fabric(w)
+    w = fab_page()
+    w[0x50 // 4] = 0x0000ABCD                    # invalid but not zero
+    with pytest.raises(ValueError):
+        T.parse_fabric(w)
+
+
+def _load_page(board, die_index, page):
+    for i, v in enumerate(page):
+        board.ctl[die_index].regs[T.FABRIC_BASE + 4 * i] = v
+
+
+def test_fabric_only_sample_reads_the_page_and_sends_no_bmc_command():
+    b, board, clock, log = tel_broker(telemetry_sysmon=False, telemetry_regulators=False)
+    codes = _distinct_codes()
+    _load_page(board, 0, fab_page(codes))           # die A has JC_SYSMON; die B is an older image
+    ref = regs_round_trip(make(allow_image_read=True)[0])
+    b.allow_image_read = True
+    real_handle = b.handle
+    def handle(req):
+        clock.t += 6.0
+        return real_handle(req)
+    b.handle = handle
+    assert regs_round_trip(b) == ref                 # requests unchanged by the page reads
+    r = b.telemetry(since=0)
+    assert r["ok_count"] == 7 and r["missing_count"] == 0
+    s0 = r["samples"][0]
+    assert s0["fabric"]["A"]["version"] == 1 and s0["fabric"]["B"] == {"absent": "no fabric SYSMON (ID 0x00000000)"}
+    assert s0["dies_src"] == {"A": "fabric", "B": None}
+    a = s0["dies"]["A"]
+    assert a["slr0_temp"] == T.decode_sysmon("temp", codes[(0, "cur", 0)])
+    assert a["slr1_vccbram"] == T.decode_sysmon("vccbram", codes[(1, "cur", 3)])
+    assert all(v is None for v in s0["dies"]["B"].values())
+    assert board.bmc_cmds == [] and board.scan_cmds == [] and board.setup_cmds == []
+    assert board.violations() == []
+    assert b.status()["telemetry"]["fabric"] is True
+    assert b.status()["dies"]["A"]["window_state"] == "ok"
+
+
+def test_with_the_jtag_replay_on_its_values_win_and_the_page_is_still_kept():
+    b, board, clock, log = tel_broker()
+    _load_page(board, 0, fab_page(_distinct_codes()))
+    clock.t += 6.0
+    ok(b.handle({"die": "A", "op": "rd32", "off": 0xE010}))
+    s0 = b.telemetry(since=0)["samples"][0]
+    assert s0["ok"] and s0["dies_src"] == {"A": "jtag", "B": "jtag"}
+    assert round(s0["dies"]["A"]["slr0_temp"], 3) == 59.579           # the capture's, not the page's
+    assert s0["fabric"]["A"]["slr0_temp_max"] is not None and "absent" in s0["fabric"]["B"]
+
+
+def test_fabric_off_reads_no_page():
+    b, board, clock, log = tel_broker(telemetry_fabric=False, telemetry_sysmon=False)
+    _load_page(board, 0, fab_page(_distinct_codes()))
+    clock.t += 6.0
+    ok(b.handle({"die": "A", "op": "rd32", "off": 0xE010}))
+    s0 = b.telemetry(since=0)["samples"][0]
+    assert s0["ok"] and s0["fabric"] == {} and s0["dies_src"] == {"A": None, "B": None}
+
+
+def test_summary_and_csv_carry_the_fabric_group_only_when_the_page_is_there(tmp_path):
+    b, board, clock, log = tel_broker(telemetry_sysmon=False, telemetry_regulators=False)
+    codes = _distinct_codes()
+    _load_page(board, 0, fab_page(codes, flags=0x00031000))    # ALM sticky on SLR0
+    for _ in range(3):
+        clock.t += 6.0
+        ok(b.handle({"die": "A", "op": "rd32", "off": 0xE010}))
+    smp = b.telemetry(since=0)["samples"]
+    la = T.summary("JCLOOP", "r", "A", smp)
+    lb = T.summary("JCLOOP", "r", "B", smp)
+    assert "slr_from=fabric(3)" in la and "fab=3 " in la
+    assert "fab_max_slr0=%.1f " % T.decode_sysmon("temp", codes[(0, "max", 0)]) in la
+    assert "fab_max_slr1=%.1f " % T.decode_sysmon("temp", codes[(1, "max", 0)]) in la
+    vmin = min(T.decode_sysmon("vccint", codes[(s, "min", 1)]) for s in (0, 1))
+    assert "fab_vccint_min=%.3f " % vmin in la and "fab_ot=0 fab_alarm=1" in la
+    assert "fab=" not in lb and "slr_from=na" in lb             # die B: the line as before
+    csv = tmp_path / "t.csv"
+    T.write_csv(str(csv), smp)
+    rows = [r.split(",") for r in csv.read_text().splitlines()]
+    h = rows[0]
+    ra = [r for r in rows[1:] if r[h.index("slot")] == "A"][0]
+    rb = [r for r in rows[1:] if r[h.index("slot")] == "B"][0]
+    assert ra[h.index("fab_src")] == "fabric" and rb[h.index("fab_src")] == "absent"
+    assert abs(float(ra[h.index("slr1_temp_hwmax")]) - T.decode_sysmon("temp", codes[(1, "hwmax", 0)])) < 1e-3
+    assert rb[h.index("slr0_temp_max")] == ""
+
+
+def test_fabric_clear_writes_the_keyed_clear_only_where_the_page_is(tmp_path, capsys):
+    b, board, clock, _ = tel_broker(secs=5.0)
+    _load_page(board, 0, fab_page(_distinct_codes()))
+    srv = Served(tmp_path, b)
+    try:
+        T.main(["mark", "--sock", srv.path])
+        out = capsys.readouterr().out.splitlines()
+        assert out[:2] == ["JCTEMP_FABRIC_CLEAR die=A cleared", "JCTEMP_FABRIC_CLEAR die=B absent"]
+        assert out[2].startswith("JCTEMP_MARK next=")
+        assert board.ctl[0].wlog[T.FABRIC_BASE + T.FABRIC_CTRL] == [T.FABRIC_CLEAR]
+        assert T.FABRIC_BASE + T.FABRIC_CTRL not in board.ctl[1].wlog
+        T.main(["mark", "--sock", srv.path, "--no-fabric-clear"])
+        out = capsys.readouterr().out.splitlines()
+        assert len(out) == 1 and out[0].startswith("JCTEMP_MARK next=")
+        assert board.ctl[0].wlog[T.FABRIC_BASE + T.FABRIC_CTRL] == [T.FABRIC_CLEAR]
+    finally:
+        srv.close()
+
+
+def test_fabric_clear_failure_is_reported_never_raised():
+    out = T.fabric_clear("/nonexistent/x.sock", ["A"])
+    assert len(out) == 1 and out[0].startswith("JCTEMP_FABRIC_CLEAR die=A err=")
+
+
+def test_the_page_constants_are_the_rtls():
+    rtl = open(os.path.join(os.path.dirname(os.path.abspath(T.__file__)), "..", "..", "rtl",
+                            "jc_sysmon_win.vhd")).read()
+    assert 'ID_MAGIC : std_logic_vector(31 downto 0) := x"%08X"' % T.FABRIC_ID in rtl
+    assert 'CLR_KEY : std_logic_vector(23 downto 0) := x"%06X"' % (T.FABRIC_CLEAR >> 8) in rtl
+    assert 'VERSION  : std_logic_vector(31 downto 0) := x"%08X"' % max(T.FABRIC_VERSIONS) in rtl
+    gen = open(os.path.join(os.path.dirname(os.path.abspath(T.__file__)), "..", "..", "hw", "jc",
+                            "card", "gen_jc_card.py")).read()
+    assert "TOK_CTL_BASE = 0x%08X" % (T.FABRIC_BASE - 0xF000) in gen
+    assert "PAGE     : natural  := 16#F0#" in rtl
+
+
+def test_back_to_back_clients_never_kill_the_serve_loop(tmp_path):
+    # jc_temps mark/wrap open one client per request; when one ends and the next connects in
+    # the same select() round, the new socket can reuse the closed one's fd (MEASURED
+    # 2026-12-03: KeyError "already registered" ended serve). A client that closes without
+    # reading its reply leaves the end and the next connect for the same round.
+    b, board, clock, _ = tel_broker(secs=0.0)
+    srv = Served(tmp_path, b)
+    try:
+        for i in range(200):
+            k = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            k.connect(srv.path)
+            try:
+                k.sendall(b'{"op":"status"}\n')
+            except OSError:
+                pass                       # refused Busy and closed: allowed, it is retried
+            k.close()
+        assert srv.th.is_alive()
+        # back-to-back request() calls: each answered, a Busy refusal retried, never returned
+        for i in range(50):
+            assert T.request(srv.path, {"op": "status"}, timeout=5.0)["ok"]
+        assert srv.th.is_alive()
+    finally:
+        srv.close()

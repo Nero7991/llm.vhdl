@@ -1,0 +1,9 @@
+OOCSM_BEGIN part=xcvu35p-fsvh2104-2L-e mhz=200 repo=/home/orencollaco/GitHub/llama.vhdl-sysmon
+OOCSM_CENSUS synth SYSMONE4=2 prim/u_sm0 prim/u_sm1
+OOCSM_CENSUS opt SYSMONE4=2 prim/u_sm0 prim/u_sm1
+OOCSM_CENSUS routed SYSMONE4=2 prim/u_sm0 prim/u_sm1
+OOCSM_LOC prim/u_sm0 SYSMONE4_X0Y0 SLR=SLR0
+OOCSM_LOC prim/u_sm1 SYSMONE4_X0Y1 SLR=SLR1
+OOCSM_WNS 1.184
+OOCSM_WHS 0.042
+OOCSM_PASS

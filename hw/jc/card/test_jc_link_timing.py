@@ -119,3 +119,18 @@ def test_cb_data_replication_runs_after_every_placement_and_before_routing():
     # the sentinel is printed only once the replicas are seen (MEASURED mutant: with
     # phys_opt_design stubbed out, the proc printed JCCARD_FAIL ... drivers 12 -> 12)
     assert body.index("if {$after <= $before}") < body.index("JCCARD_CBDATA_REPL nets=")
+
+
+def test_link_audit_extra_allow_is_idlepwr_only():
+    # jccard_ip2 (2026-12-05): the pwr controller's GT_PD synchroniser (sg, clk_core -> init_clk)
+    # crosses into the link's init_clk; the audit may allow it only with JC_IDLE_PWR on, and only
+    # its first stage.
+    import pathlib
+    here = pathlib.Path(__file__).resolve().parent
+    bc = (here / "build_card.tcl").read_text()
+    i = bc.index("set lk_bad [jlk_cdc_audit $CORE_TOK")
+    pre = bc[i - 400:i]
+    assert 'if {$_ipw} { set lk_extra [list "*/jcc_i/pwr/inst/ctl/sg_reg?0?"] }' in pre
+    assert "set lk_extra {}" in pre
+    lt = (here.parent / "link" / "jc_link_timing.tcl").read_text()
+    assert "proc jlk_cdc_audit {pre clk_a clk_u {clk_i \"\"} {drop \"\"} {extra {}}} {\n  set ok $extra" in lt

@@ -13,6 +13,8 @@ import os
 import re
 import subprocess
 
+import pytest
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 RUN_CARD = os.path.join(HERE, "run_card.sh")
@@ -1348,6 +1350,126 @@ def test_n2_build_card_checks_the_trace_before_levers_ok():
     i = t.index("jccard_n2_lever_checks $_n2bg $logtxt")
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
     assert i < j < t.index('puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg')
+
+
+# ---- 2026-12-03: JC_TOK_CONT, the token loop's CONTINUE mode ---------------------------------
+def _dry_tc(root, env):
+    e = dict(env)
+    for k in ("JC_SWG_LEVERS", "JC_NORM_LEVERS", "JC_BG_LEVERS", "JC_TOK_CONT") + _N1_KNOBS:
+        e.setdefault(k, "")
+    return _dry_env(root, e)
+
+
+def test_tok_cont_knob_plan_line_and_environment(tmp_path):
+    r = _dry_tc(str(tmp_path / "a"), {"JC_TOK_CONT": "1"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_TOK_CONT JC_TOK_CONT=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_TC_PLAN bd=TOK_CONTINUE:true check=every_occurrence\(refuse\) "
+                     r"jc_tok_top=TOK_CONTINUE:1 tok_loop_fsm=CONTINUE:1 tok_loop_regs=CONTINUE:1$",
+                     r.stdout, re.M), r.stdout
+    # it reaches gen_jc_card.py through the environment, never gen_fk33_card.py's
+    assert "FK33_TOK" not in r.stdout
+    r = _dry_tc(str(tmp_path / "c"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_TOK_CONT JC_TOK_CONT=\(unset\)$", r.stdout, re.M)
+    assert "JCCARD_TC_PLAN" not in r.stdout
+
+
+def test_tok_cont_refusals_and_record(tmp_path):
+    r = _dry_tc(str(tmp_path / "r"), {"JC_TOK_CONT": "2"})
+    assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_TOK_CONT=2 is 0 or 1", r.stdout, re.M), r.stdout
+    t = _run_card_text()
+    assert 'echo "jc_tok_cont=${JC_TOK_CONT:-(unset)}"' in t
+    assert re.search(r"for v in [^;]* JC_TOK_CONT [^;]*; do", t)          # refused on a resume
+
+
+def test_tok_cont_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    assert 'regexp -line "^#\\\\s+env\\\\s+JC_TOK_CONT' in t
+    i = t.index("jccard_tc_lever_checks $_tc $logtxt")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_TOK_CONT_OK JC_TOK_CONT=$_tc')
+
+
+# ---- pcont review M8 (2026-12-04): the post-build TOK_CONT gate, executed ------------------
+def _tc_gate(tmp_path, log_lines, prov, resume="0"):
+    """Run run_card.sh's own jccard_tok_cont_gate (extracted from the script text) on a crafted
+    build log and PROVENANCE.txt (resume: run_card's RESUME). Returns (rc, stdout)."""
+    t = _run_card_text()
+    m = re.search(r"^jccard_tok_cont_gate\(\) \{\n.*?^\}\n", t, re.M | re.S)
+    assert m, "run_card.sh defines no jccard_tok_cont_gate"
+    log = tmp_path / "build.log"; log.write_text("\n".join(log_lines) + "\n")
+    pv = tmp_path / "PROVENANCE.txt"; pv.write_text(prov)
+    nl = next(i + 1 for i, l in enumerate(log_lines) if l.startswith("JCCARD_NONCE "))
+    r = subprocess.run(["bash", "-c", m.group(0) + 'jccard_tok_cont_gate "$1" "$2" "$3" "$4"', "x",
+                        str(log), str(nl), str(pv), resume], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+ON = "JCCARD_TOK_CONT_OK JC_TOK_CONT=1 jc_tok_top.TOK_CONTINUE=1 tok_loop_fsm.CONTINUE=1 tok_loop_regs.CONTINUE=1"
+OFF = "JCCARD_TOK_CONT_OK JC_TOK_CONT=0 jc_tok_top.TOK_CONTINUE=0"
+
+
+def test_tok_cont_post_gate_passes_the_right_line_after_the_nonce(tmp_path):
+    rc, out = _tc_gate(tmp_path, ["x", "JCCARD_NONCE n1", ON, "JCCARD_DONE"], "jc_tok_cont=1\n")
+    assert rc == 0 and out == "JCCARD_TOK_CONT_CHECKED %s\n" % ON, out
+    rc, out = _tc_gate(tmp_path, ["JCCARD_NONCE n1", OFF, "JCCARD_DONE"], "jc_tok_cont=(unset)\n")
+    assert rc == 0 and out.startswith("JCCARD_TOK_CONT_CHECKED " + OFF), out
+
+
+@pytest.mark.parametrize("lines,prov", [
+    (["JCCARD_NONCE n1", "JCCARD_DONE"], "jc_tok_cont=1\n"),                   # absent
+    ([ON, "JCCARD_NONCE n1", "JCCARD_DONE"], "jc_tok_cont=1\n"),               # before the nonce
+    (["JCCARD_NONCE n1", OFF, "JCCARD_DONE"], "jc_tok_cont=1\n"),              # want 1, built 0
+    (["JCCARD_NONCE n1", ON, "JCCARD_DONE"], "jc_tok_cont=0\n"),               # want 0, built 1
+    (["JCCARD_NONCE n1", "  " + ON, "JCCARD_DONE"], "jc_tok_cont=1\n"),        # not anchored
+    (["JCCARD_NONCE n1", ON.replace("tok_loop_regs.CONTINUE=1", "tok_loop_regs.CONTINUE=0"),
+      "JCCARD_DONE"], "jc_tok_cont=1\n"),                                     # one module off
+    (["JCCARD_NONCE n1", "JCCARD_TOK_CONT_OK JC_TOK_CONT=0 jc_tok_top.TOK_CONTINUE=1"], "\n"),
+], ids=["absent", "before_nonce", "want1_got0", "want0_got1", "unanchored", "one_off", "off_mixed"])
+def test_tok_cont_post_gate_refuses(tmp_path, lines, prov):
+    rc, out = _tc_gate(tmp_path, lines, prov)
+    assert rc == 1 and re.match(r"^JCCARD_FAIL no JCCARD_TOK_CONT_OK JC_TOK_CONT=[01] after this run's nonce", out), out
+
+
+def test_tok_cont_post_gate_runs_after_the_sentinel_gate():
+    t = _run_card_text()
+    i = t.index('echo "JCCARD_SYSMON_CHECKED')
+    j = t.index('jccard_tok_cont_gate "$BUILD_LOG" "$NONCE_LINE" "$ROOT/PROVENANCE.txt" "$RESUME" || exit 1')
+    assert t.index("SENTINEL_OK=1") < j and i < j < t.index("# ---- 6. harvest")
+
+
+# A resumed build (--resume-routed) never runs build_card.tcl's lever block, so it never prints
+# JCCARD_TOK_CONT_OK; its resume branch prints JCCARD_TOK_CONT_RESUMED from the stamp instead.
+# Before 2026-12-04 (second fix pass) the gate demanded the OK line and failed every resume.
+RES1 = "JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=1 (resume: /x/jc_card_bd.tcl)"
+RES0 = "JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=0 (resume: /x/jc_card_bd.tcl)"
+
+
+def test_tok_cont_post_gate_passes_a_resumed_build(tmp_path):
+    rc, out = _tc_gate(tmp_path, ["JCCARD_NONCE n1", RES1, "JCCARD_DONE"], "jc_tok_cont=1\n", "1")
+    assert rc == 0 and out == "JCCARD_TOK_CONT_CHECKED %s\n" % RES1, out
+    rc, out = _tc_gate(tmp_path, ["JCCARD_NONCE n1", RES0, "JCCARD_DONE"], "jc_tok_cont=(unset)\n", "1")
+    assert rc == 0 and out == "JCCARD_TOK_CONT_CHECKED %s\n" % RES0, out
+
+
+@pytest.mark.parametrize("lines,prov", [
+    (["JCCARD_NONCE n1", "JCCARD_DONE"], "jc_tok_cont=1\n"),                   # absent
+    ([RES1, "JCCARD_NONCE n1", "JCCARD_DONE"], "jc_tok_cont=1\n"),             # before the nonce
+    (["JCCARD_NONCE n1", RES0, "JCCARD_DONE"], "jc_tok_cont=1\n"),             # stamp 0, want 1
+    (["JCCARD_NONCE n1", RES1, "JCCARD_DONE"], "jc_tok_cont=0\n"),             # stamp 1, want 0
+    (["JCCARD_NONCE n1", ON, "JCCARD_DONE"], "jc_tok_cont=1\n"),               # the full flow's line
+], ids=["absent", "before_nonce", "want1_got0", "want0_got1", "full_flow_line"])
+def test_tok_cont_post_gate_refuses_a_resumed_build(tmp_path, lines, prov):
+    rc, out = _tc_gate(tmp_path, lines, prov, "1")
+    assert rc == 1 and re.match(r"^JCCARD_FAIL no JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=[01] after this run's nonce", out), out
+
+
+def test_build_card_resume_branch_prints_the_tok_cont_stamp():
+    t = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "build_card.tcl")).read()
+    i = t.index('puts "JCCARD_RESUMED_FROM $resume $_rsha"')
+    j = t.index('puts "JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=$_tcr (resume: $bdstamp)"')
+    assert i < j < t.index('} err]} { jcc_fail "resume: $err" }')
 
 
 # ---- plan 2026-12-03-jc-tp-phase1 Task 14: JC_TP_LEVERS ---------------------------------------

@@ -38,8 +38,11 @@ def test_rezero_dry_run_order_and_flags():
     assert p.returncode == 0, p.stderr
     assert p.stdout.splitlines()[0] == "DRYRUN ssh user@bc250.invalid bash -s <<REMOTE"
     r = remote_of(p.stdout)
-    tail = [l for l in r.splitlines() if re.match(r"^(stop_broker|zero_die|start_broker)$|^zero_die ", l)]
-    assert tail == ["stop_broker", "zero_die 0 A", "zero_die 1 B", "start_broker"], tail
+    tail = [l for l in r.splitlines() if re.match(r"^(stop_broker|zero_die|start_broker)$|^(zero_die|seq_reset_dies) ", l)]
+    # pcont review C1 (2026-12-04): the zero moves no position, so the rezero ends with a
+    # SEQ_RESET on both seams through the new broker: zeroed state stands at position 0
+    assert tail == ["stop_broker", "zero_die 0 A", "zero_die 1 B", "start_broker", "seq_reset_dies rezero"], tail
+    assert 'tools/jc/jc_relink.py seqreset --sock "$W/broker.sock" --die A --die2 B' in r
     assert 'tools/jc/coe_load.py load "$s"' in r and 'tools/jc/coe_load.py verify "$s"' in r
     assert '$W/card$1/side_gdn.json' in r
     # the die already holds the image: the zero is an append, and the default checkpoint
@@ -114,7 +117,8 @@ def scratch():
     shutil.rmtree(d, ignore_errors=True)
 
 
-def _exec_remote(tmp_path, verify_ok, load_body=None, verify_body=None):
+def _exec_remote(tmp_path, verify_ok, load_body=None, verify_body=None,
+                 seqreset_body='echo "JCSEQRESET_DONE A=0/0 B=0/0"'):
     """Run the rezero remote script under bash with python3 replaced by a stub that logs its
     argv, so the ORDER and the GATES are exercised, not just printed."""
     repo = tmp_path / "repo"; (repo / "tools/jc").mkdir(parents=True)
@@ -130,9 +134,10 @@ case "$1 $2" in
   "tools/jc/coe_load.py load") echo "JCLOAD_DONE last=1 committed=1" ;;
   "tools/jc/coe_load.py verify") %s ;;
   "tools/jc/jc_broker.py serve") echo "JCBROKER_READY sock" ;;
+  "tools/jc/jc_relink.py seqreset") %s ;;
 esac
 """ % (log, verify_body or ('echo "JCVERIFY_PASS 2 pieces, 0 bad"' if verify_ok
-                             else 'echo "JCVERIFY_FAIL 2 pieces, 1 bad"')))
+                             else 'echo "JCVERIFY_FAIL 2 pieces, 1 bad"'), seqreset_body))
     if load_body:
         txt = (bindir / "python3").read_text().replace('echo "JCLOAD_DONE last=1 committed=1"', load_body)
         (bindir / "python3").write_text(txt)
@@ -153,7 +158,16 @@ def test_remote_rezero_runs_in_order(scratch):
              if "--die" in c.split() else " ".join(c.split()[:2]) for c in calls]
     assert kinds == ["tools/jc/coe_load.py load A", "tools/jc/coe_load.py verify A",
                      "tools/jc/coe_load.py load B", "tools/jc/coe_load.py verify B",
-                     "tools/jc/jc_broker.py serve"], kinds
+                     "tools/jc/jc_broker.py serve", "tools/jc/jc_relink.py seqreset A"], kinds
+    assert re.search(r"^JCLANE_SEQRESET A=0/0 B=0/0$", q.stdout, re.M), q.stdout
+
+
+def test_remote_rezero_fails_when_the_seq_reset_fails(scratch):
+    q, calls = _exec_remote(scratch, True, seqreset_body='echo "JCSEQRESET_FAIL die B STATUS 0x6 TOK_POS 7 SEQ_POS 7 after SEQ_RESET"; exit 1')
+    assert re.search(r"^JCLANE_FAIL rezero: SEQ_RESET after the zero: JCSEQRESET_FAIL die B", q.stdout, re.M), q.stdout
+    assert not re.search(r"^JCLANE_DONE", q.stdout, re.M), q.stdout
+    q, calls = _exec_remote(scratch / "b", True, seqreset_body='echo "Traceback"; exit 1')
+    assert re.search(r"^JCLANE_FAIL rezero: SEQ_RESET after the zero: .*printed no JCSEQRESET_ line", q.stdout, re.M), q.stdout
 
 
 def test_remote_rezero_stops_before_the_broker_on_a_bad_verify(scratch):
@@ -188,7 +202,7 @@ def test_remote_rezero_retries_a_lost_link(scratch):
     assert _kinds(calls) == ["tools/jc/coe_load.py load A", "tools/jc/coe_load.py load A",
                              "tools/jc/coe_load.py verify A", "tools/jc/coe_load.py verify A",
                              "tools/jc/coe_load.py load B", "tools/jc/coe_load.py verify B",
-                             "tools/jc/jc_broker.py serve"], _kinds(calls)
+                             "tools/jc/jc_broker.py serve", "tools/jc/jc_relink.py seqreset A"], _kinds(calls)
 
 
 def test_remote_rezero_gives_up_after_three_lost_links(scratch):
@@ -318,7 +332,7 @@ def test_remote_scan_failure_is_a_note_not_a_failure(scratch):
 
 # ---- the lane after a bridge scan (2026-12-03, docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md)
 
-def _tail(r, pat=r"^(stop_broker|scan_dies|zero_die .*|start_broker|relink_link .*|relink_after_scan .*)$"):
+def _tail(r, pat=r"^(stop_broker|scan_dies|zero_die .*|start_broker|relink_link .*|relink_after_scan .*|seq_reset_dies .*)$"):
     return [l for l in r.splitlines() if re.match(pat, l)]
 
 
@@ -339,7 +353,9 @@ def test_scan_and_rezero_relink_after_restarting_the_broker():
     assert _tail(r) == ["stop_broker", "scan_dies", "start_broker", "relink_after_scan scan"]
     r = remote_of(run(["rezero", "--dry-run"]).stdout)
     assert _tail(r) == ["stop_broker", "scan_dies", "zero_die 0 A", "zero_die 1 B", "start_broker",
-                        "relink_after_scan rezero"]
+                        "relink_after_scan rezero", "seq_reset_dies rezero"]
+    r = remote_of(run(["seqreset", "--dry-run"], JC_BC_MAN0=None, JC_BC_MAN1=None).stdout)
+    assert _tail(r) == ["seq_reset_dies seqreset"] and 'echo "JCLANE_DONE seqreset"' not in r, r
 
 
 def test_telemetry_setup_and_bisection_flags():
@@ -447,3 +463,55 @@ def test_whole_lane_relink_against_the_sim_broker(scratch, mode, want):
         assert not re.search(r"^JCLANE_DONE", p.stdout, re.M)
     writes = re.findall(r"^[AB] loop wr32 0x2007c val=(\S+)", (w / "b.log").read_text(), re.M)
     assert writes == ["0x3", "0x3", "0x1", "0x1", "0x0", "0x0"], writes
+
+
+@pytest.mark.parametrize("pair", [True])
+def test_whole_lane_seqreset_against_the_sim_broker(scratch, pair):
+    """pcont review C1: the local wrapper (fake ssh), the remote seq_reset_dies, the REAL
+    tools/jc/jc_relink.py seqreset and jc_sim_broker's CONTINUE loop model. After a jc_loop run
+    the dies stand at the held position; after `seqreset` they stand at 0/0 and the continue the
+    server would make (every expectation it records) is refused by the dies themselves."""
+    sys.path.insert(0, os.path.join(REPO, "tools", "jc"))
+    import gen_tok_loop_vec as GV
+    r = subprocess.run(["make", "-C", os.path.join(REPO, "server"), "jc_sim_broker", "run_prompt"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    w = scratch / "w"; w.mkdir()
+    GV.write_programs(str(w))
+    sock = str(w / "broker.sock")
+    b = subprocess.Popen([SIM, sock, str(w / "b.log"), "--kv-maxpos", "16384", "--dies", "A,B", "--loop",
+                          "--loop-continue", "--loop-pair", "A,B"], stdout=subprocess.PIPE, text=True)
+    try:
+        assert b.stdout.readline().startswith("JCSIMBROKER_READY")
+        open(str(w / "o.txt"), "w").write("1\n")
+        r = subprocess.run([GV.RUN_PROMPT, "--jc", sock, "--jc-die", "A", "--jc-die2", "B", "--prompt", "o.txt",
+                            "--v2", "--seq-reset", "--dtbl", "a.dtbl", "--rel", "a.rel", "--manifest", GV.MAN_A,
+                            "--dtbl2", "b.dtbl", "--rel2", "b.rel", "--manifest2", GV.MAN_B, "--max-new", "1",
+                            "--stop", "-1", "--ids-out", "open.txt", "--open-only"],
+                           cwd=str(w), capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+        def loop(prompt, extra=()):
+            pf = str(w / "p.txt"); open(pf, "w").write(" ".join(map(str, prompt)) + "\n")
+            idf = str(w / "ids.txt")
+            q = subprocess.run([sys.executable, os.path.join(REPO, "tools", "jc", "jc_loop.py"), "--sock", sock,
+                                "--die", "A", "--die2", "B", "--prompt", pf, "--max-new", "5", "--synthetic",
+                                "--ids-out", idf, "--timeout-s", "300"] + list(extra),
+                               capture_output=True, text=True, timeout=600)
+            runs = [l for l in q.stdout.splitlines() if l.startswith("JCLOOP_RUNS ")]
+            return q.stdout.strip().splitlines()[-1], [int(x) for x in open(idf).read().split()], runs
+        last, ids, runs = loop([1, 2, 3])
+        assert last.startswith("JCLOOP_DONE") and runs, last
+        held = 3 + len(ids) - 1
+        m = re.match(r"^JCLOOP_RUNS A=(\d+) B=(\d+) tag=(\S+) broker=(\S+)$", runs[-1])
+        bindir = scratch / "bin"; bindir.mkdir()
+        _fake_bin(str(bindir), "ssh", 'shift; exec bash -s\n')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JC_")}
+        env.update(ENV, JC_BC_REPO=REPO, JC_BCW=str(w), PATH=str(bindir) + ":" + os.environ["PATH"])
+        p = subprocess.run(["bash", SCRIPT, "seqreset"], env=env, capture_output=True, text=True, timeout=120)
+        assert p.returncode == 0 and re.search(r"^JCLANE_DONE seqreset A=0/0 B=0/0$", p.stdout, re.M), p.stdout + p.stderr
+        last, _, _ = loop([ids[-1], 11], ["--continue-at", str(held), "--expect-runs", "%s,%s" % (m.group(1), m.group(2)),
+                                          "--expect-tag", m.group(3), "--expect-broker", m.group(4)])
+    finally:
+        b.terminate(); b.wait(timeout=10)
+    assert last.startswith("JCLOOP_FAIL") and "CONT_REFUSED" in last, last

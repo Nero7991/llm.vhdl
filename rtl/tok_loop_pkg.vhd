@@ -70,6 +70,20 @@ package tok_loop_pkg is
   constant TL_EMB_BASE_HI  : natural := 16#0A4#;
   constant TL_POS_CYCLES   : natural := 16#0A8#;
   constant TL_KVMAX        : natural := 16#0AC#;
+  -- CONTINUE mode (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md, built only
+  -- under tok_loop's CONTINUE generic): the absolute position a CONTINUE run starts at
+  constant TL_START_POS    : natural := 16#0B0#;
+  -- RO, CONTINUE only: STARTs taken since reset. The host records it after a clean run and
+  -- refuses to CONTINUE if it moved (another client ran the loop in between; Fable ruling
+  -- 2026-12-03). Reads 0 without CONTINUE.
+  constant TL_RUN_COUNT    : natural := 16#0B4#;
+  -- RW, CONTINUE only (pcont review M1, 2026-12-04): a host-chosen 32-bit tag. A write sets the
+  -- tag the next START latches; a read returns the tag the last START latched. Every START
+  -- consumes the written tag, so a START with no fresh write latches 0. The host writes a random
+  -- non-zero tag before each START and, before a CONTINUE, refuses unless the dies read the tag
+  -- of the run that left the held state (RUN_COUNT alone can alias across a reset). Reads 0
+  -- without CONTINUE.
+  constant TL_RUN_TAG      : natural := 16#0B8#;
   constant TL_STOP_ID0     : natural := 16#0C0#;
   constant TL_ID_MAGIC     : std_logic_vector(31 downto 0) := x"544C5031";
 
@@ -80,6 +94,21 @@ package tok_loop_pkg is
   constant R_LINK_TIMEOUT : natural := 8;    constant R_LINK_RETRY_EXHAUSTED : natural := 9;
   constant R_BAD_CONFIG : natural := 10;     constant R_SEQ_RESET_FAIL : natural := 11;
   constant R_GATHER_ERR : natural := 12;
+  -- a CONTINUE whose START_POS is not where this die's seam is (SEQ_POS, TOK_POS), or whose
+  -- seam reads an error: nothing was written to the seam, the held sequence is untouched
+  constant R_CONT_REFUSED : natural := 13;
+  -- CTRL bits (tok_loop_regs): START 0, ABORT 1, RESEND 2, ROW_READY 3, CLEAR 4, CONTINUE 5
+  constant CTRL_BIT_CONTINUE : natural := 5;
+  -- VERSION reads TL_VERSION_CONT when the CONTINUE generic is on, else 1; CAPS bit 18 too
+  constant TL_VERSION_BASE : natural := 1;
+  constant TL_VERSION_CONT : natural := 2;
+  constant CAPS_BIT_CONTINUE : natural := 18;
+  -- STATUS bit 19, CONTINUE only (pcont review M2, 2026-12-04): HOST_WROTE, sticky. Set by
+  -- every host-path write that reaches the seam (jc_seam_mux forwards it: the loop does not own
+  -- the seam) and by reset; cleared only when a non-CONTINUE START's SEQ_RESET read-backs pass.
+  -- A CONTINUE refuses (R_CONT_REFUSED) while it is set: the seam may hold a sequence the loop
+  -- did not write (run_prompt over the host path, a reload). Reads 0 without CONTINUE.
+  constant ST_BIT_HOST_WROTE : natural := 19;
 
   constant ROLE_SINGLE : natural := 0;  constant ROLE_A : natural := 1;  constant ROLE_B : natural := 2;
   constant SRC_GATHER  : natural := 0;  constant SRC_HOST : natural := 1; constant SRC_LINK : natural := 2;
@@ -106,6 +135,9 @@ package tok_loop_pkg is
     tmo_engine, tmo_link, resend_cap : unsigned(31 downto 0);
     stop_id             : slv32_arr8;
     start, abort, resend, row_ready, clear : std_logic;
+    cont                : std_logic;              -- CTRL bit 5, a pulse with START
+    start_pos           : unsigned(31 downto 0);  -- TL_START_POS
+    run_tag             : unsigned(31 downto 0);  -- TL_RUN_TAG as written (consumed by START)
     next_tok            : unsigned(31 downto 0);
     next_tok_v          : std_logic;
     row_exp             : std_logic_vector(31 downto 0);
@@ -120,6 +152,10 @@ package tok_loop_pkg is
     need_row, need_token, out_full, owns, tx_wait, link_wait, tok_take : std_logic;
     err_addr, err_status, err_info, last_argmax : std_logic_vector(31 downto 0);
     row_tok, pos_cycles, kvmax : unsigned(31 downto 0);
+    p0                  : unsigned(31 downto 0);  -- the run's start position (0 unless CONTINUE)
+    run_count           : unsigned(31 downto 0);  -- STARTs taken (0 unless CONTINUE)
+    run_tag             : unsigned(31 downto 0);  -- the tag the last START latched (0 unless CONTINUE)
+    host_wrote          : std_logic;              -- STATUS bit 19 HOST_WROTE ('0' unless CONTINUE)
     row_src, role       : unsigned(1 downto 0);
   end record;
   type tl_lnk_t is record
@@ -135,6 +171,7 @@ package tok_loop_pkg is
     resend_cap => to_unsigned(3, 32),
     stop_id => (others => x"FFFFFFFF"),
     start => '0', abort => '0', resend => '0', row_ready => '0', clear => '0',
+    cont => '0', start_pos => (others => '0'), run_tag => (others => '0'),
     next_tok => (others => '0'), next_tok_v => '0', row_exp => (others => '0'),
     out_ack => (others => '0'), link_credit => (others => '0'),
     link_ctrl => (others => '0'), emb_base => (others => '0'));

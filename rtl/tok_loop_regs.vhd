@@ -2,6 +2,12 @@
 -- registers, the prompt RAM (PROMPT_ADDR/PROMPT_DATA), the OUT ring (OUT_ADDR/OUT_DATA,
 -- read non-destructively, plan D10) and the host row RAM (ROW_ADDR/ROW_DATA). Config is
 -- presented live on `cfg`; tok_loop_fsm latches what it must at START.
+-- CONTINUE (generic, default false = the register map before 2026-12-03, VERSION 1): START_POS
+-- (0x0B0, RW) and CTRL bit 5 CONTINUE, VERSION 2 (docs/debugging/
+-- 2026-12-03_jc-loop-prompt-cache-needs-rtl.md). Off, START_POS reads 0 and ignores writes and
+-- CTRL bit 5 is ignored, as on every bitstream before it. Also under CONTINUE (2026-12-04, pcont
+-- review M1/M2): RUN_TAG (0x0B8; a START consumes the written tag) and STATUS bit 19 HOST_WROTE;
+-- off, RUN_TAG reads 0 and ignores writes and bit 19 reads 0.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -9,7 +15,8 @@ use work.tok_loop_pkg.all;
 
 entity tok_loop_regs is
   generic(N_EMBD : positive := 4096; PROMPT_MAX : positive := 4096;
-          OUT_DEPTH : positive := 1024; CAPS : std_logic_vector(31 downto 0) := x"00000000");
+          OUT_DEPTH : positive := 1024; CAPS : std_logic_vector(31 downto 0) := x"00000000";
+          CONTINUE : boolean := false);
   port(
     clk, rst  : in  std_logic;
     s_awaddr  : in  std_logic_vector(15 downto 0);
@@ -90,6 +97,8 @@ begin
   begin
     if rising_edge(clk) then
       c.start <= '0'; c.abort <= '0'; c.resend <= '0'; c.row_ready <= '0'; c.clear <= '0';
+      c.cont <= '0';
+      if CONTINUE and c.start = '1' then c.run_tag <= (others => '0'); end if;   -- consumed by START
       if st.tok_take = '1' then c.next_tok_v <= '0'; end if;
       if bv = '1' and s_bready = '1' then bv <= '0'; end if;
       if rv = '1' and s_rready = '1' then rv <= '0'; end if;
@@ -105,6 +114,7 @@ begin
           case a is
             when TL_CTRL =>
               c.start <= d(0); c.abort <= d(1); c.resend <= d(2); c.row_ready <= d(3); c.clear <= d(4);
+              if CONTINUE then c.cont <= d(CTRL_BIT_CONTINUE); end if;
               if d(0) = '1' and st.state /= 1 then
                 -- finding 14: link_credit cleared alongside out_ack/next_tok_v, or a rerun
                 -- without the host rewriting it could let A outrun B (Review Focus 5)
@@ -129,6 +139,8 @@ begin
               if unsigned(d) > st.n_gen then c.out_ack <= st.n_gen; else c.out_ack <= unsigned(d); end if;
             when TL_OUT_ADDR     => oaddr <= unsigned(d);
             when TL_LINK_CREDIT  => c.link_credit <= unsigned(d);
+            when TL_START_POS    => if CONTINUE then c.start_pos <= unsigned(d); end if;
+            when TL_RUN_TAG      => if CONTINUE then c.run_tag <= unsigned(d); end if;
             when TL_LINK_CTRL    => c.link_ctrl <= d;
             when TL_EMB_BASE_LO  => c.emb_base(31 downto 0) <= unsigned(d);
             when TL_EMB_BASE_HI  => c.emb_base(32) <= d(0);
@@ -150,7 +162,8 @@ begin
           rvv := (others => '0');
           case ra is
             when TL_ID          => rvv := TL_ID_MAGIC;
-            when TL_VERSION     => rvv := x"00000001";
+            when TL_VERSION     =>
+              if CONTINUE then rvv := tl_u32(TL_VERSION_CONT); else rvv := tl_u32(TL_VERSION_BASE); end if;
             when TL_CAPS        => rvv := CAPS;
             when TL_STATUS      =>
               rvv(1 downto 0) := std_logic_vector(st.state);
@@ -159,6 +172,7 @@ begin
               rvv(6) := lnk.status(LS_DOWN);    rvv(7) := st.out_full;
               rvv(15 downto 8) := std_logic_vector(st.reason);
               rvv(16) := st.owns;  rvv(17) := st.tx_wait;  rvv(18) := st.link_wait;
+              rvv(ST_BIT_HOST_WROTE) := st.host_wrote;
             when TL_POS          => rvv := std_logic_vector(st.pos);
             when TL_N_GEN | TL_OUT_COUNT => rvv := std_logic_vector(st.n_gen);
             when TL_PROMPT_LEN   => rvv := std_logic_vector(c.prompt_len);
@@ -196,6 +210,9 @@ begin
             when TL_EMB_BASE_HI  => rvv(0) := c.emb_base(32);
             when TL_POS_CYCLES   => rvv := std_logic_vector(st.pos_cycles);
             when TL_KVMAX        => rvv := std_logic_vector(st.kvmax);
+            when TL_START_POS    => rvv := std_logic_vector(c.start_pos);
+            when TL_RUN_COUNT    => rvv := std_logic_vector(st.run_count);
+            when TL_RUN_TAG      => rvv := std_logic_vector(st.run_tag);
             when others =>
               if ra >= TL_STOP_ID0 and ra < TL_STOP_ID0 + 32 then
                 rvv := c.stop_id((ra - TL_STOP_ID0) / 4);

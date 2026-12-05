@@ -1,0 +1,70 @@
+Device Grade = extended
+Process Type = typical
+Junction Temp = 26.0 (C)
+Ambient Temp = 25.0 (C)
+ThetaJa = 0.53
+ThetaSa = 0.7 (C/W)
+ThetaJb = 1.8 (C/W)
+Airflow = 250 (LFM)
+Heat Sink Type = medium (Medium Profile)
+Board Type = medium (10"x10")
+Board Temp = 25.0 (C)
+Number Of Board Layers = 12to15 (12 to 15 Layers)
+Vccint = 0.850 V
+Vccint_io = 0.850 V
+Vccbram = 0.850 V
+Vccaux = 1.800 V
+Vccaux_io = 1.800 V
+Vcco33 = 3.300 V
+Vcco25 = 2.500 V
+Vcco18 = 1.800 V
+Vcco15 = 1.500 V
+Vcco135 = 1.350 V
+Vcco12 = 1.200 V
+Vcco10 = 1.000 V
+Vccadc = 1.800 V
+VCC_IO_HBM = 1.200 V
+VCC_HBM = 1.200 V
+VCCAUX_HBM = 2.500 V
+MGTYAVcc = 0.900 V
+MGTYAVtt = 1.200 V
+MGTYVccaux = 1.800 V
+{{Vccint 0.825V 0.850V 0.875V}
+ {Vccint_io 0.825V 0.850V 0.875V}
+ {Vccbram 0.825V 0.850V 0.875V}
+ {Vccaux 1.746V 1.800V 1.854V}
+ {Vccaux_io 1.746V 1.800V 1.854V}
+ {Vcco33 3.201V 3.300V 3.399V}
+ {Vcco25 2.425V 2.500V 2.575V}
+ {Vcco18 1.746V 1.800V 1.854V}
+ {Vcco15 1.455V 1.500V 1.545V}
+ {Vcco135 1.310V 1.350V 1.391V}
+ {Vcco12 1.164V 1.200V 1.236V}
+ {Vcco10 0.970V 1.000V 1.030V}
+ {Vccadc 1.746V 1.800V 1.854V}
+ {VCC_IO_HBM 1.140V 1.200V 1.260V}
+ {VCC_HBM 1.140V 1.200V 1.260V}
+ {VCCAUX_HBM 2.375V 2.500V 2.750V}
+ {MGTYAVcc 0.873V 0.900V 0.927V}
+ {MGTYAVtt 1.164V 1.200V 1.236V}
+ {MGTYVccaux 1.746V 1.800V 1.854V}}
+Design Power Budget = Unspecified
+Supply Current Budget: Vccint = Unspecified
+Supply Current Budget: Vccint_io = Unspecified
+Supply Current Budget: Vccbram = Unspecified
+Supply Current Budget: Vccaux = Unspecified
+Supply Current Budget: Vccaux_io = Unspecified
+Supply Current Budget: Vcco33 = Unspecified
+Supply Current Budget: Vcco25 = Unspecified
+Supply Current Budget: Vcco18 = Unspecified
+Supply Current Budget: Vcco15 = Unspecified
+Supply Current Budget: Vcco135 = Unspecified
+Supply Current Budget: Vcco12 = Unspecified
+Supply Current Budget: Vcco10 = Unspecified
+Supply Current Budget: Vccadc = Unspecified
+Supply Current Budget: VCC_IO_HBM = Unspecified
+Supply Current Budget: VCC_HBM = Unspecified
+Supply Current Budget: VCCAUX_HBM = Unspecified
+Supply Current Budget: MGTYAVcc = Unspecified
+Supply Current Budget: MGTYAVtt = Unspecified
+Supply Current Budget: MGTYVccaux = Unspecified

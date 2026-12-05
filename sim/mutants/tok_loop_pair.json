@@ -4,7 +4,7 @@
            "rtl/tok_loop_regs.vhd", "rtl/tok_loop_axm.vhd", "rtl/tok_loop_fsm.vhd", "rtl/jc_seam_mux.vhd",
            "rtl/embed_gather.vhd", "rtl/jc_loader_pkg.vhd", "rtl/jc_link_pkg.vhd", "rtl/jc_link_tx.vhd",
            "rtl/jc_link_rx.vhd", "rtl/tok_loop.vhd", "rtl/util_pkg.vhd", "rtl/async_fifo.vhd",
-           "rtl/jc_tok_top.vhd",
+           "rtl/jc_sysmon_win.vhd", "sim/jc_sysmon_model_pkg.vhd", "sim/jc_sysmon_prim_model.vhd", "rtl/jc_tok_top.vhd",
            "sim/jc_link_chan_model.vhd", "sim/seam_beh_model.vhd", "sim/seam_trace_chk.vhd",
            "sim/tb_tok_loop_pair.vhd"],
   "vectors": ["sim/tok_loop_vec.txt"],

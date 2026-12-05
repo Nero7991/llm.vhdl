@@ -141,6 +141,11 @@ row_top() {
     g_h27) echo gdn_block;;
     b_x27|b_x27w|b_x27bg) echo gdn_bsplit_x27;;
     j_bg) echo gdn_job_seq;;
+    tl_c0|tl_c1) echo tok_loop;;
+    t_tc1|t_tcsm) echo jc_tok_top;;
+    p_pwr|p_pwrgt) echo jc_pwr_top;;
+    t_pwr|t_pwrtc) echo jc_tok_top;;
+    j_sm|j_smoff|j_sm250|j_smslow) echo jc_tok_top;;
     a_base|a_chkjob|a_tiled|a_tsplit|a_xw|a_xw_untiled|a_shf) echo matvec_int4_desc_axi;;
     d_card|d_hostwin|d_adw|d_swgw1|d_swgw8|d_normanchor|d_aio|d_blv|d_bnw0|d_bl32|d_bh2|d_bh4|d_bsx|d_bsxnw0|d_nhbm|d_normw8|d_normw_nohbm|d_n1off|d_n1bw|d_n1cw|d_n1bc|d_n1bw_nosplit|d_n1cw_nocreal|d_n2off|d_n2bg|d_n2bg_nosplit) echo fk33_llama_top;;
     *) return 1;;
@@ -153,8 +158,11 @@ row_extra() {
   # The TP rows (plan 2026-12-03-jc-tp-phase1 Task 16) read sim/elab_tp2/model_cfg_pkg.vhd, the
   # package with MODEL bound to QWEN38_27B_TP2 (tools/model_cfg.py bound_text; the tree must
   # carry it), read AFTER rtl/ so it replaces the 9B binding.  d_tp_wrongpkg omits it on purpose.
+  # j_sm*: the real SYSMONE4 wrapper is not in rtl/ (GHDL has no UNISIM; sim/ holds its model)
   case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn) echo "$ROOT/sim/elab_tp2";; *) echo "";; esac
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn) echo "$ROOT/sim/elab_tp2";;
+    j_sm|j_smoff|j_sm250|j_smslow|t_tc1|t_tcsm) echo "$ROOT/hw/jc/sysmon/rtl";;
+    t_pwr|t_pwrtc) echo "$ROOT/hw/jc/sysmon/rtl";; *) echo "";; esac
 }
 # EC_REPLACE (plan 2026-12-03-jc-tp-phase1 Task 16): rtl files read from EC_EXTRA in place of
 # rtl/'s copy (sim/elab_check.tcl).  The TP rows swap the package itself: read after rtl/, an
@@ -215,6 +223,14 @@ row_gen() {
     # the sequencer alone at the 27B card's shape with BG (check_elab_rows names BG on
     # gdn_job_seq: a row generic, not only a transitive one)
     j_bg)     echo "VAL_HEADS=48 DIM=128 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYERS=48 BG=true";;
+    # the fabric SYSMON readout (2026-12-03, JC_SYSMON=1): the token loop's module-reference top
+    # at the card's binding (gen_jc_card.py: N_EMBD 5120, one lane, gather) with HAS_SYSMON on;
+    # j_smoff is its control (the card as it is); j_sm250 the top of JC_CLK_CORE_MHZ (divider
+    # 63); j_smslow MUST FAIL: 20 MHz gives divider 5, under jc_sysmon_prim's DIV_OK 8..255.
+    j_sm)     echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 HAS_SYSMON=true SM_CLK_MHZ=200";;
+    j_smoff)  echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 HAS_SYSMON=false";;
+    j_sm250)  echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 HAS_SYSMON=true SM_CLK_MHZ=250";;
+    j_smslow) echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 HAS_SYSMON=true SM_CLK_MHZ=20";;
     g_h27)    echo "KEY_HEADS=16 VAL_HEADS=48 DIM=128 KCONV=4 LAYERS=48 CONV_LANES=4 RECUR_LANES=16 RECUR_SLOTS=16 L2_LANES=4 SILU_LANES=8 RMS_LANES=4 STRICT_PRODUCER=true NB_ENG=3";;
     s_h27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3";;
     s_x27)    echo "VAL_HEADS=48 DIM=128 RECUR_LANES=16 LAYERS=48 KEY_HEADS=16 KCONV=4 CONV_LANES=4 LAYER_STRIDE=1640448 MANT_BYTES=1572864 EXP_BYTES=6144 CONV_BYTES=61440 CONST_EN=true CONST_STRIDE=82432 CONST_BYTES=82432 MAXB=16 MAXOUT=8 PIPE=true WIDE=true NWIDE=true NB_ENG=3 CLK_SPLIT=true";;
@@ -263,6 +279,22 @@ row_gen() {
     d_tp_wrongpkg) echo "$TPCARD TP_RES3=true TP_EMU=true";;
     # seq_vec_res's VEC_RES3 path standalone at the card's widths (ADDR_W 14 = the TP2 VN_W)
     v_res3)   echo "LANES=8 MANT_W=16 ACC_W=32 EXP_W=16 ADDR_W=14 STRICT=true RES3=true";;
+    # 2026-12-03, the token loop's CONTINUE mode (the prompt cache): the loop at the card's
+    # geometry (jc_tok_top's generic map) with CONTINUE off (the control) and on, and the
+    # card's module-reference top with TOK_CONTINUE on (what JC_TOK_CONT=1 builds)
+    tl_c0)    echo "N_EMBD=5120 HAS_GATHER=true HAS_LINK=true NLANES=1 CONTINUE=false";;
+    tl_c1)    echo "N_EMBD=5120 HAS_GATHER=true HAS_LINK=true NLANES=1 CONTINUE=true";;
+    t_tc1)    echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 TOK_CONTINUE=true";;
+    # both knobs together (the merge of sysmon and pcont): TOK_CONTINUE with the SYSMON window
+    t_tcsm)   echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 TOK_CONTINUE=true HAS_SYSMON=true SM_CLK_MHZ=200";;
+    # 2026-12-03, the idle-power controller (JC_IDLE_PWR=1): its module-reference top at the card's
+    # binding (gen_jc_card.py: WIN = VOK_WIN = 1 ms of clk_core at 125 MHz) without and with
+    # JC_GT_PD; and the tok cell as JC_IDLE_PWR builds it (it needs JC_SYSMON=1: the VCCINT
+    # outputs sm_vcc_* come from the SYSMON window), alone and with JC_TOK_CONT=1
+    p_pwr)    echo "WIN=125000 VOK_WIN=125000 HAS_GT=false";;
+    p_pwrgt)  echo "WIN=125000 VOK_WIN=125000 HAS_GT=true";;
+    t_pwr)    echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 HAS_SYSMON=true SM_CLK_MHZ=125";;
+    t_pwrtc)  echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 TOK_CONTINUE=true HAS_SYSMON=true SM_CLK_MHZ=125";;
     *) return 1;;
   esac
 }
@@ -270,10 +302,10 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit|d_tp_wrongpkg) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit|d_tp_wrongpkg|j_smslow) echo fail;; *) echo pass;; esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg}"
+ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg j_smoff j_sm j_sm250 j_smslow tl_c0 tl_c1 t_tc1 t_tcsm p_pwr p_pwrgt t_pwr t_pwrtc}"
 
 vivado_present() {
   local p e

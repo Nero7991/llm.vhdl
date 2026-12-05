@@ -102,6 +102,21 @@
  * The rd32 log line is the usual one.  It is a model of the CONTRACT the sweep relies on
  * (single-issue, additive steps), not of the card's timing.
  *
+ * CONTINUE (--loop-continue, 2026-12-03): every die's loop model is the CONTINUE bitstream's
+ * (tests/jc_sim_loop.h jc_loop_continue_cap): VERSION 2, START_POS, CTRL bit 5, RUN_COUNT,
+ * RUN_TAG and STATUS bit 19 HOST_WROTE (2026-12-04: every wr32/wrn this broker forwards to a
+ * die's seam, 0xE000..0xEFFF, is a host-path write and sets it).
+ * Without it the model is VERSION 1, as every bitstream before rtl/tok_loop's CONTINUE generic.
+ *
+ * BROKER IDENTITY AND THE REZERO MODEL (2026-12-04, pcont review C1). Three die-less or
+ * test-only ops: {"op":"status"} answers {"ok":true,"broker_id":"<pid>-<16 hex>"} as
+ * tools/jc/jc_broker.py's status does (a fresh nonce per broker process); {"op":"sim_restart"}
+ * models a broker restart that KEEPS the card (on silicon the dies' state lives in the FPGA,
+ * not in the broker): a new broker_id, every die untouched; {"die":D,"op":"sim_zero"} models
+ * the USER4 GDN-state zero of hw/jc/host/jc_bc_lane.sh rezero: the die's state chain is reset
+ * (fk33_sim_zero_state) with no seam write and no position moved. A real rezero is
+ * sim_zero on each die plus sim_restart.
+ *
  * THE GATHER (--loop-gather DIE:MV4I:BASE, 2026-12-02). DIE's loop model reports HAS_GATHER in
  * CAPS and accepts ROW_SRC 0: each position's row is server/embed_mv4i.c's pl_embed_mv4i of
  * that position's token, served only while the host-written EMB_BASE equals BASE (a wrong
@@ -149,6 +164,8 @@ static FILE *g_trace;                /* --trace: every register value, for tools
 static char g_failw_die[16];
 static unsigned long g_failw_off, g_failw_nth, g_failw_times = 1, g_failw_seen;
 static int g_failw_ran = -1;         /* -1: no wr32 injection (--fail-wr, loop window only) */
+static char g_broker_id[48];         /* status's broker_id: "<pid>-<nonce>", new per sim_restart */
+static unsigned long g_restarts;
 
 #define SIM_MAX_N     65536ul        /* jc_broker.py MAX_N */
 #define SIM_MAX_ITEMS 496ul          /* jc_ctl.MAX_ITEMS: items per frame */
@@ -248,15 +265,51 @@ static int load_step_model(const char *spec)
     return g_sm_n[k] ? 0 : -1;
 }
 
+static void new_broker_id(void)
+{
+    unsigned char r[8];
+    unsigned long long x = 0;
+    FILE *u = fopen("/dev/urandom", "rb");
+    int k;
+    if (!u || fread(r, 1, sizeof r, u) != sizeof r) {
+        for (k = 0; k < 8; k++) r[k] = (unsigned char)((unsigned long)getpid() * 131u + g_restarts * 7u + (unsigned)k);
+    }
+    if (u) fclose(u);
+    for (k = 0; k < 8; k++) x = (x << 8) | r[k];
+    snprintf(g_broker_id, sizeof g_broker_id, "%d-%016llx", (int)getpid(), x);
+}
+
+/* a host-path write reached die d's seam: the CONTINUE loop model's HOST_WROTE */
+static void seam_host_write(int d, unsigned long long off)
+{
+    if (g_loop[d] && off >= FK33_SEAM_BASE && off < FK33_SEAM_BASE + 0x1000) jc_loop_host_wrote(g_loop[d]);
+}
+
 static void handle(int fd, const char *line)
 {
     int d;
     unsigned long long off = 0, val = 0, addr = 0, n = 0;
     char buf[256];
+    if (has_op(line, "status")) {
+        snprintf(buf, sizeof buf, "{\"ok\":true,\"broker_id\":\"%s\"}\n", g_broker_id);
+        fprintf(g_log, "- status %s\n", g_broker_id);
+        reply(fd, buf); fflush(g_log); return;
+    }
+    if (has_op(line, "sim_restart")) {
+        g_restarts++;
+        new_broker_id();
+        fprintf(g_log, "- sim_restart broker_id=%s (the dies keep their state)\n", g_broker_id);
+        reply(fd, "{\"ok\":true}\n"); fflush(g_log); return;
+    }
     if (find_die(line, &d)) {
         reply(fd, "{\"ok\":false,\"err\":\"KeyError: unknown die\"}\n");
         fprintf(g_log, "? refused %s\n", line);
         return;
+    }
+    if (has_op(line, "sim_zero")) {
+        fk33_sim_zero_state(g_t[d]);
+        fprintf(g_log, "%s sim_zero (state chain reset, no seam write, positions kept)\n", g_name[d]);
+        reply(fd, "{\"ok\":true}\n"); fflush(g_log); return;
     }
     if (g_loop[d]) {
         unsigned long long o = 0, vv = 0;
@@ -318,6 +371,7 @@ static void handle(int fd, const char *line)
         reply(fd, buf);
     } else if (has_op(line, "wr32") && !get_num(line, "off", &off) && !get_num(line, "val", &val)) {
         int rc = g_t[d]->reg_write32(g_t[d]->ctx, (uint32_t)off, (uint32_t)val);
+        if (!rc) seam_host_write(d, off);
         fprintf(g_log, "%s wr32 0x%llx 1\n", g_name[d], off);
         if (g_trace && !rc) fprintf(g_trace, "W %s 0x%llx 0x%llx\n", g_name[d], off, val);
         reply(fd, rc ? "{\"ok\":false,\"err\":\"AxiError: sim write\"}\n" : "{\"ok\":true}\n");
@@ -335,6 +389,7 @@ static void handle(int fd, const char *line)
             if (!rc) rc = (g_loop[d] && off >= JC_LOOP_BASE && off < JC_LOOP_BASE + JC_LOOP_SPAN)
                           ? jc_loop_wr(g_loop[d], (uint32_t)(off - JC_LOOP_BASE), (uint32_t)v)
                           : g_t[d]->reg_write32(g_t[d]->ctx, (uint32_t)off, (uint32_t)v);
+            if (!rc) seam_host_write(d, off);
             if (g_trace) fprintf(g_trace, "W %s 0x%llx 0x%llx\n", g_name[d], off, v);
             cnt++;
             p = end;
@@ -441,7 +496,7 @@ int main(int argc, char **argv)
     struct sockaddr_un a;
     struct sigaction sa;
     int ls, i;
-    int loop_on = 0;
+    int loop_on = 0, loop_cont = 0;
     const char *loop_pair = NULL;
     char lg_die[16] = "", lg_path[512] = "";
     long long lg_base = 0;
@@ -455,7 +510,7 @@ int main(int argc, char **argv)
     if (argc < 3) {
         fprintf(stderr, "usage: jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B] "
                 "[--fail-rd DIE:OFF:NTH:MODE[:TIMES]] [--fail-rdn DIE:OFF:NTH:MODE:AT[:TIMES]] "
-                "[--trace FILE] [--loop [--loop-pair A,B [--loop-drop N] [--loop-drop-every K] "
+                "[--trace FILE] [--loop [--loop-continue] [--loop-pair A,B [--loop-drop N] [--loop-drop-every K] "
                 "[--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N] "
                 "[--loop-link-dead SLOW|stuck]] "
                 "[--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]] "
@@ -465,8 +520,8 @@ int main(int argc, char **argv)
     sock = argv[1]; logp = argv[2];
     /* --loop takes no value; the option loop below reads pairs, so take it out first */
     for (i = 3; i < argc; i++)
-        if (!strcmp(argv[i], "--loop")) {
-            loop_on = 1;
+        if (!strcmp(argv[i], "--loop") || !strcmp(argv[i], "--loop-continue")) {
+            if (!strcmp(argv[i], "--loop")) loop_on = 1; else loop_cont = 1;
             memmove(&argv[i], &argv[i + 1], (size_t)(argc - i - 1) * sizeof *argv);
             argc--; i--;
         }
@@ -514,8 +569,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--loop-link-dead")) loop_link_dead = argv[i + 1];
         else if (!strcmp(argv[i], "--loop-fail")) {
             if (sscanf(argv[i + 1], "%15[^:]:%lu:%lu", lf_die, &lf_pos, &lf_reason) != 3
-                || lf_reason > 12) {
-                fprintf(stderr, "jc_sim_broker: --loop-fail DIE:POS:REASON (0..12)\n");
+                || lf_reason > 13) {
+                fprintf(stderr, "jc_sim_broker: --loop-fail DIE:POS:REASON (0..13)\n");
                 return 2;
             }
         }
@@ -575,6 +630,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "jc_sim_broker: --loop-down-every/--loop-swallow-every/--loop-lose-silent/--loop-link-dead need --loop-pair\n");
         return 2;
     }
+    if (loop_cont && !loop_on) {
+        fprintf(stderr, "jc_sim_broker: --loop-continue needs --loop\n"); return 2;
+    }
     if ((loop_pair || loop_drop) && !loop_on) {
         fprintf(stderr, "jc_sim_broker: --loop-pair/--loop-drop need --loop\n"); return 2;
     }
@@ -588,6 +646,7 @@ int main(int argc, char **argv)
         for (i = 0; i < g_ndies; i++) {
             g_loop[i] = jc_loop_new(g_t[i], shape27 ? 5120 : 4096);   /* the sim's n_embd */
             if (!g_loop[i]) { fprintf(stderr, "jc_sim_broker: loop model alloc failed\n"); return 1; }
+            jc_loop_continue_cap(g_loop[i], loop_cont);
         }
         if (loop_pair) {
             char pa[16] = "", pb[16] = "";
@@ -658,6 +717,7 @@ int main(int argc, char **argv)
         perror("jc_sim_broker: bind/listen");
         return 1;
     }
+    new_broker_id();
     printf("JCSIMBROKER_READY %s\n", sock);
     fflush(stdout);
 

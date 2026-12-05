@@ -70,3 +70,21 @@ had die A at 59.5 C and die B at 73.4 C, so the hotter die has swapped; not expl
 - aclk_a hold slack is exactly 0.000.
 - Temperatures during runs: branch temps (broker telemetry; SYSMON_DRP read-only allowed by Oren
   2026-12-03).
+
+## 2026-12-04: reload after the fan-off shutdown, and a false K1 pass
+
+The dies lost configuration overnight (docs/debugging/2026-12-04_jc-ibert-thermal-runaway-fan-off.md).
+Reprogrammed jccard_n2a (die temps 54.5 / 41.6 C at load), full weight reload (LA_ALL_DONE
+20:58 EST: JCVERIFY_PASS 7198 and 6750 pieces, 0 bad; side images 3 pieces, 0 bad; 2.48-2.49 MB/s,
+3167 s and 3012 s wall).
+
+**Trap hit (mine): the first step2.sh after the reload printed `K1_ANCHOR_OK` without running K1.**
+The workstation's socket forward to the broker had died with the previous session, so run_prompt
+failed at connect (`pl_open refused the layout`), wrote nothing, and the cmp compared the
+2026-12-03 09:08 output files, which match the anchor. step2.sh now touches a marker at start and
+refuses (`K1_STALE`) any K1 output not newer than it. The rezero in the same run also failed:
+the workstation's jc_bc_lane.sh (merged pcont) calls `jc_relink.py seqreset`, absent from the
+BC-250's relay_tree; relay_tree was re-synced from jc-card 9b75fc7f by git archive.
+
+After both fixes (MEASURED, fresh files): JCLANE_SEQRESET A=0/0 B=0/0, JCLANE_DONE rezero,
+K1 last 8678, K1_ANCHOR_OK, KCYC die A 6244139, die B 6032715, faults 0 on both.

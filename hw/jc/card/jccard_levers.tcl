@@ -334,6 +334,17 @@ proc jccard_tp_lever_checks {tp text} {
     [jccard_n1_mod_check {seq_vec_res(?:__parameterized[0-9]+)?} RES3 $tp $text]]
 }
 
+# ---- 2026-12-03: JC_TOK_CONT, the token loop's CONTINUE mode ---------------------------------
+# jccard_tc_lever_checks <tc> <text>: jc_tok_top's TOK_CONTINUE and every tok_loop_fsm's and
+# tok_loop_regs's CONTINUE (jccard_n1_mod_check's rules: want 1 needs at least one elaboration
+# and every one bound to 1; want 0 refuses only a 1).
+proc jccard_tc_lever_checks {tc text} {
+  return [list \
+    [jccard_n1_mod_check {jc_tok_top(?:__parameterized[0-9]+)?} TOK_CONTINUE $tc $text] \
+    [jccard_n1_mod_check {tok_loop_fsm(?:__parameterized[0-9]+)?} CONTINUE $tc $text] \
+    [jccard_n1_mod_check {tok_loop_regs(?:__parameterized[0-9]+)?} CONTINUE $tc $text]]
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -357,6 +368,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     exit 0
   }
   # `tclsh jccard_levers.tcl n2_checks <bg> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl tc_checks <tc> <file>`: one CHECK line per check
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "tc_checks"} {
+    lassign $argv - tc f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_tc_lever_checks $tc $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
   if {[llength $argv] == 3 && [lindex $argv 0] eq "n2_checks"} {
     lassign $argv - bg f
     set fh [open $f]; set text [read $fh]; close $fh

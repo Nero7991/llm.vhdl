@@ -130,8 +130,11 @@ proc jlk_cdc {pre clk_a clk_u clk_i} {
 # synchroniser first stage exactly (no "s_*" wildcard, which would also cover any register
 # whose name merely contains "s_"). `drop` (teeth checks only) removes the allowed entries
 # ending in that string, so a synchroniser the list stops naming must show as unexpected.
-proc jlk_cdc_audit {pre clk_a clk_u {clk_i ""} {drop ""}} {
-  set ok {}
+# `extra` names further synchroniser first stages outside the token loop that cross into
+# these clocks and are bounded elsewhere (the idle-power controller's GT_PD request into
+# init_clk: rtl/jc_pwr_ctl.vhd sg, bounded by jccard_idlepwr.tcl).
+proc jlk_cdc_audit {pre clk_a clk_u {clk_i ""} {drop ""} {extra {}}} {
+  set ok $extra
   foreach f {txf rxf} {
     foreach r {wp_g_s1_reg* rp_g_s1_reg* clr_r_s1_reg clr_a_s1_reg} { lappend ok "${pre}${f}/$r" }
   }

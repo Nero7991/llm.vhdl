@@ -182,7 +182,14 @@ if [ -n "$logfile" ]; then
     echo "JCOOC27_NONCE $nonce"
     echo "JCCARD_NONCE $nonce"
     echo "stub vivado (test_exactly_once.py): pretend synth/place/route ok"
+    echo "JCCARD_SYSMON_OK stage=pre_write_bitstream want=0 n=0"
+    echo "JCCARD_IDLEPWR_MON_OK want=0"
+    echo "JCCARD_IDLEPWR_OK stage=pre_write_bitstream want=0 n=0"
     echo "JCOOC27_DONE"
+    # run_card.sh's post-build gates (JC_SYSMON 2026-12-03, JC_TOK_CONT 2026-12-04): the
+    # lever-off lines a real build_card.tcl prints after the nonce
+    echo "JCCARD_SYSMON_OK stage=pre_write_bitstream want=0 n=0"
+    echo "JCCARD_TOK_CONT_OK JC_TOK_CONT=0 jc_tok_top.TOK_CONTINUE=0 tok_loop_fsm.CONTINUE=0 tok_loop_regs.CONTINUE=0"
     echo "JCCARD_DONE"
   } > "$logfile"
 fi

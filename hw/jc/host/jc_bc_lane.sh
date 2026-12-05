@@ -4,7 +4,8 @@
 #
 #     hw/jc/host/jc_bc_lane.sh start  [--dry-run]   # broker up, gate ^JCBROKER_READY
 #     hw/jc/host/jc_bc_lane.sh stop   [--dry-run]   # SIGINT the broker (clean close)
-#     hw/jc/host/jc_bc_lane.sh rezero [--dry-run]   # stop, [die scan,] zero GDN state on both dies, start
+#     hw/jc/host/jc_bc_lane.sh rezero [--dry-run]   # stop, [die scan,] zero GDN state on both dies, start, SEQ_RESET
+#     hw/jc/host/jc_bc_lane.sh seqreset [--dry-run] # SEQ_RESET|CLR_ERR on both seams, through the broker
 #     hw/jc/host/jc_bc_lane.sh scan   [--dry-run]   # stop, die scan, start, relink (temps after a run)
 #     hw/jc/host/jc_bc_lane.sh relink [--dry-run]   # Aurora reset of the die-to-die lane, through the broker
 #
@@ -29,6 +30,16 @@
 # `jc_telemetry.py --once --print-dies` scan while the broker is stopped and echo its
 # ^JCTEL_DIE lines.  A scan that fails prints ^JCLANE_NOTE and the lane goes on: a missing
 # temperature is reported as missing, it never fails a run.
+#
+# REZERO ENDS WITH A SEQ_RESET (2026-12-04, pcont review C1).  The USER4 zero rewrites the GDN
+# state in HBM and moves no position: the seam's cur_pos and the engine's tok_pos stay where the
+# last sequence left them.  A prompt-cache client (llmvhdl_server --jc-loop-cache) holding that
+# sequence would then CONTINUE at a position the dies still report, over a zeroed recurrent
+# state, and nothing on the card could refuse it.  So after the new broker is up (and the lane
+# relinked, when a bridge scan ran) `seq_reset_dies` runs tools/jc/jc_relink.py seqreset: CTRL
+# SEQ_RESET|CLR_ERR on both seams over the broker's host path, read back 0/0 with no error,
+# ^JCLANE_SEQRESET A=0/0 B=0/0, or ^JCLANE_FAIL.  A zeroed state IS position 0.  `seqreset`
+# alone runs the same step against the running broker.
 #
 # WHY REZERO EXISTS (runbook gap 4, 2026-10-09).  The FK33 host zeroes the WHOLE GDN state
 # region (hbm.gdn_state_base, hbm.gdn_state_bytes: recurrent mantissas, exponents and the
@@ -71,15 +82,15 @@ DRY=0; CMD=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
-    start|stop|rezero|scan|relink) CMD="$a" ;;
-    *) echo "usage: jc_bc_lane.sh start|stop|rezero|scan|relink [--dry-run]" >&2; exit 2 ;;
+    start|stop|rezero|scan|relink|seqreset) CMD="$a" ;;
+    *) echo "usage: jc_bc_lane.sh start|stop|rezero|scan|relink|seqreset [--dry-run]" >&2; exit 2 ;;
   esac
 done
-[[ -n "$CMD" ]] || { echo "usage: jc_bc_lane.sh start|stop|rezero|scan|relink [--dry-run]" >&2; exit 2; }
+[[ -n "$CMD" ]] || { echo "usage: jc_bc_lane.sh start|stop|rezero|scan|relink|seqreset [--dry-run]" >&2; exit 2; }
 need() { [[ -n "${!1:-}" ]] || { echo "jc_bc_lane.sh: $1 is not set" >&2; exit 2; }; }
 need JC_BC; need JC_BMC; need JC_BCW
 [[ "$JC_BCW" == /* && "$JC_BCW" != /tmp* ]] || { echo "jc_bc_lane.sh: JC_BCW must be absolute and not under /tmp" >&2; exit 2; }
-if [[ $CMD != stop && $CMD != relink ]]; then need JC_BC_MAN0; need JC_BC_MAN1; fi
+if [[ $CMD != stop && $CMD != relink && $CMD != seqreset ]]; then need JC_BC_MAN0; need JC_BC_MAN1; fi
 DIE0="${JC_DIE0:-A}"; DIE1="${JC_DIE1:-B}"; CHAIN="${JC_CHAIN:-AB}"
 [[ "$DIE0" =~ ^[AB]$ && "$DIE1" =~ ^[AB]$ && "$DIE0" != "$DIE1" ]] || { echo "jc_bc_lane.sh: JC_DIE0/JC_DIE1 must be A and B in some order" >&2; exit 2; }
 [[ "$CHAIN" =~ ^(AB|BA)$ ]] || { echo "jc_bc_lane.sh: JC_CHAIN must be AB or BA" >&2; exit 2; }
@@ -175,6 +186,19 @@ relink_after_scan() {  # a bridge session drops the GT PLL on both dies: always 
   if [[ -z "\$BRIDGE" ]]; then return 0; fi
   relink_link "\$1: after the bridge scan"
 }
+seq_reset_dies() {  # \$1 = what the lines name ("rezero" or "seqreset"); needs the broker up
+  local out d f
+  out=\$(timeout 60 python3 tools/jc/jc_relink.py seqreset --sock "\$W/broker.sock" --die $DIE0 --die2 $DIE1 2>&1)
+  printf '%s\n' "\$out" >> "\$W/seqreset.log"
+  d=\$(grep -E '^JCSEQRESET_DONE ' <<< "\$out" | tail -1)
+  if [[ -n "\$d" ]]; then
+    if [[ "\$1" == seqreset ]]; then echo "JCLANE_DONE seqreset \${d#JCSEQRESET_DONE }"; else echo "JCLANE_SEQRESET \${d#JCSEQRESET_DONE }"; fi
+    return 0
+  fi
+  f=\$(grep -E '^JCSEQRESET_FAIL' <<< "\$out" | tail -1)
+  echo "JCLANE_FAIL \$1: SEQ_RESET after the zero: \${f:-jc_relink.py printed no JCSEQRESET_ line (see \$W/seqreset.log)}"
+  exit 1
+}
 zero_die() {   # \$1 = card number, \$2 = die
   local s="\$W/card\$1/side_gdn.json"
   [[ -f "\$s" ]] || { echo "JCLANE_FAIL missing \$s (hw/jc/host/jc_side_image.py, runbook 3.2)"; exit 1; }
@@ -204,11 +228,12 @@ EOF
 case "$CMD" in
   start)  echo "start_broker" ;;
   stop)   echo "stop_broker" ;;
-  rezero) printf '%s\n' "stop_broker" "scan_dies" "zero_die 0 $DIE0" "zero_die 1 $DIE1" "start_broker" "relink_after_scan rezero" ;;
+  rezero) printf '%s\n' "stop_broker" "scan_dies" "zero_die 0 $DIE0" "zero_die 1 $DIE1" "start_broker" "relink_after_scan rezero" "seq_reset_dies rezero" ;;
   scan)   printf '%s\n' "stop_broker" "scan_dies" "start_broker" "relink_after_scan scan" ;;
   relink) echo "relink_link relink" ;;
+  seqreset) echo "seq_reset_dies seqreset" ;;
 esac
-[[ $CMD == relink ]] || echo "echo \"JCLANE_DONE $CMD\""
+[[ $CMD == relink || $CMD == seqreset ]] || echo "echo \"JCLANE_DONE $CMD\""
 }
 
 if [[ $DRY == 1 ]]; then

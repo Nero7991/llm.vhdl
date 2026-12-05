@@ -9,7 +9,7 @@
     {"tag": "Z0", "expect": "PASS"},
     {"tag": "K1", "expect": "KILLED", "file": "rtl/tok_loop_fsm.vhd",
      "why": "credit gate removed (plan D3): A overwrites a frame B has not consumed",
-     "old": "elsif cfg.link_credit >= p then",
+     "old": "elsif cfg.link_credit >= p - p0 then",
      "new": "elsif true then"},
     {"tag": "K8", "expect": "KILLED", "file": "rtl/tok_loop_fsm.vhd",
      "why": "ROLE latched live instead of at START (Review Focus 1)",

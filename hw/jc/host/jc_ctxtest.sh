@@ -233,7 +233,23 @@ rp_cmd() {
     LP+=(--prompt "$OUT/prompt_$1.txt" --max-new "$2" --stop -1 --mv4i "$EMB" --ids-out "$OUT/$3.ids")
     # JC_LOOP_ARGS: extra jc_loop.py options, e.g. "--resend-max 1000" while a lane drops
     # (jccard_loop5 silicon 2026-11-12: die B's link drops every 2-4 s, each costs a RESEND).
-    if [[ -n "${JC_LOOP_ARGS:-}" ]]; then read -r -a _xa <<< "$JC_LOOP_ARGS"; LP+=("${_xa[@]}"); fi
+    # Single mode drops `--relay X` / `--relay=X` (2026-12-03): it is the B-to-A relay and
+    # jc_loop.py refuses it without --die2, so one JC_LOOP_ARGS can serve both modes.
+    if [[ -n "${JC_LOOP_ARGS:-}" ]]; then
+      read -r -a _xa <<< "$JC_LOOP_ARGS"
+      if [[ $MODE == single ]]; then
+        _ya=(); _k=0
+        while (( _k < ${#_xa[@]} )); do
+          case "${_xa[_k]}" in
+            --relay) echo "ctxtest: single mode drops pair-only jc_loop option --relay ${_xa[_k+1]:-}" >&2; _k=$((_k+2)) ;;
+            --relay=*) echo "ctxtest: single mode drops pair-only jc_loop option ${_xa[_k]}" >&2; _k=$((_k+1)) ;;
+            *) _ya+=("${_xa[_k]}"); _k=$((_k+1)) ;;
+          esac
+        done
+        _xa=("${_ya[@]}")
+      fi
+      LP+=("${_xa[@]}")
+    fi
   else
     RP+=(--prompt "$OUT/prompt_$1.txt" --qtk "$QTK" --stream --max-new "$2" --mv4i "$EMB" --quiet
          --stop -1 --ids-out "$OUT/$3.ids")

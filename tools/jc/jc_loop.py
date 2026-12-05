@@ -73,6 +73,31 @@ jc_bc_lane.sh relink` unless --die reads TX_UP|GTG_LOCK|PLL_LOCK (0xD in bits 3.
 RX lane) and --die2 all four (0xF). Nothing is written or started on a refusal.
 --no-link-preflight skips the check; a single-die run never makes it.
 
+--continue-at P [--expect-runs N[,M]] (2026-12-03, docs/debugging/
+2026-12-03_jc-loop-prompt-cache-needs-rtl.md; needs a bitstream with tok_loop CONTINUE, VERSION
+2): append to the sequence the dies already hold instead of starting one. --prompt is then only
+the DELTA, fed at positions P .. P+len-1; P must be where the dies stand (the previous run's
+prompt length plus its ids, minus one: the last generated id is never fed, so a caller's delta
+leads with it). Before ANY write each die's VERSION must read 2 (else JCLOOP_FAIL ... no
+CONTINUE: nothing was written) and, with --expect-runs, its RUN_COUNT must read N (--die) and M
+(--die2), the counts this tool printed after the run that left the state (JCLOOP_RUNS): another
+client's START in between moves it and the continue is refused. The dies then refuse on their
+own (stop reason CONT_REFUSED) unless their seam stands at P with no error; this tool reports
+that as `JCLOOP_FAIL ... CONT_REFUSED` and ABORTs the other die (a pair is one unit). After a
+clean finish on a VERSION 2 bitstream it prints `JCLOOP_RUNS A=<n> B=<m> tag=0x<8 hex> broker=<id>`
+just before the result line, whether or not it continued.
+RUN_TAG and the broker identity (2026-12-04, pcont review M1 and C1): on a VERSION 2 bitstream
+every START (plain or CONTINUE) is preceded by a write of one fresh random non-zero tag to each
+die's RUN_TAG (0x0B8), which the START latches; `tag=` is printed only if every die reads it back
+after the run (else `tag=none`). `broker=` is the broker's `status` broker_id (pid and a nonce
+fresh per broker process) read before the first write, and printed only if it still reads the
+same after the run (else `broker=none`). --expect-tag T and --expect-broker ID (with
+--continue-at) refuse before any write unless every die's RUN_TAG reads T and the broker's id is
+ID: a RUN_COUNT can alias across a reload, and a broker restart is how a rezero (a USER4 zero of
+the GDN state that moves no position) happens. The dies also refuse on their own while STATUS
+bit 19 HOST_WROTE is set (a host-path seam write since the last START; this tool's own
+--dump-xout is one, so a run with it is never continued).
+
 Run `run_prompt --jc S --jc-die A [--jc-die2 B] ... --open-only` first: it streams the
 programs; this tool never touches them. One broker client at a time.
 Prints `timing <n> GOs` (run_prompt's line, so jc_ctxtest.sh's check applies) and ends with
@@ -106,24 +131,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, ".."))
 
-REG = dict(ID=0x000, CAPS=0x008, CTRL=0x00C, STATUS=0x010, POS=0x014, N_GEN=0x018,
+REG = dict(RUN_TAG=0x0B8, ID=0x000, CAPS=0x008, CTRL=0x00C, STATUS=0x010, POS=0x014, N_GEN=0x018,
            PROMPT_LEN=0x01C, MAX_NEW=0x020, ROW_SRC=0x024, ROLE=0x028, TMO_LINK=0x030, RESEND_CAP=0x034,
            ROW_TOK=0x044, NEXT_TOKEN=0x048, ROW_EXP=0x04C, ROW_ADDR=0x050, ROW_DATA=0x054,
            PROMPT_ADDR=0x058, PROMPT_DATA=0x05C, OUT_COUNT=0x060, OUT_ACK=0x064, OUT_ADDR=0x068,
            OUT_DATA=0x06C, LAST_ARGMAX=0x070, LINK_CREDIT=0x074, LINK_CONSUMED=0x078, CRC_FAILS=0x08C,
            LINK_DOWNS=0x094, RESENDS=0x098, STOP_ID0=0x0C0,
            LINK_CTRL=0x07C, LINK_STATUS=0x080, FRAMES_SENT=0x084, FRAMES_GOOD=0x088, SEQPOS_BAD=0x090,
-           EMB_BASE_LO=0x0A0, EMB_BASE_HI=0x0A4)
+           EMB_BASE_LO=0x0A0, EMB_BASE_HI=0x0A4, VERSION=0x004, START_POS=0x0B0, RUN_COUNT=0x0B4)
 SEAM = 0xE000                             # server/fk33_seam.h:227
 S_WIN_SEL, S_WIN_ADDR, S_WIN_DATA, S_XEXP_OUT = 0x58, 0x5C, 0x60, 0xA4
 # registers whose write is an absolute value: a WindowUnknown write is simply written again
 ABSOLUTE = frozenset(["PROMPT_LEN", "MAX_NEW", "ROW_SRC", "ROLE", "TMO_LINK", "RESEND_CAP",
                       "ROW_EXP", "ROW_ADDR", "PROMPT_ADDR", "OUT_ACK", "OUT_ADDR", "LINK_CREDIT",
-                      "STOP_ID0", "LINK_CTRL", "EMB_BASE_LO", "EMB_BASE_HI"])
-CTRL_BITS = dict(START=1, ABORT=2, RESEND=4, ROW_READY=8, CLEAR=16)
+                      "STOP_ID0", "LINK_CTRL", "EMB_BASE_LO", "EMB_BASE_HI", "START_POS", "RUN_TAG"])
+# START_CONT: START with CONTINUE (bit 5, rtl/tok_loop_regs.vhd under the CONTINUE generic)
+CTRL_BITS = dict(START=1, ABORT=2, RESEND=4, ROW_READY=8, CLEAR=16, START_CONT=1 | 32)
 REASONS = ["none", "MAX_NEW", "STOP_ID", "MAXPOS", "ABORT", "ENGINE_ERR", "ENGINE_TIMEOUT",
            "SEAM_ERR", "LINK_TIMEOUT", "LINK_RETRY_EXHAUSTED", "BAD_CONFIG", "SEQ_RESET_FAIL",
-           "GATHER_ERR"]
+           "GATHER_ERR", "CONT_REFUSED"]
+VERSION_CONT = 2                          # rtl/tok_loop_pkg.vhd TL_VERSION_CONT
 OK_REASONS = {1, 2}                       # MAX_NEW, STOP_ID
 S_IDLE, S_RUN, S_STOPPED = 0, 1, 2
 ID_MAGIC = 0x544C5031
@@ -279,13 +306,18 @@ def state(st):
     return st & 3, (st >> 8) & 0xFF
 
 
-def start(d):
+def start(d, cont=False):
+    """START, or START with CONTINUE. A WindowUnknown is judged by read-back: RUN_COUNT moved on
+    a VERSION 2 bitstream (every START it takes counts, refused ones too), else the state."""
     before = d.rd("STATUS")
+    runs0 = d.rd("RUN_COUNT") if cont else None
 
     def landed():
+        if cont:
+            return d.rd("RUN_COUNT") != runs0
         st = d.rd("STATUS")
         return st & 3 == S_RUN or (st & 3 == S_STOPPED and st != before)
-    d.ctrl("START", landed)
+    d.ctrl("START_CONT" if cont else "START", landed)
 
 
 def abort_and_wait(d, wait_s=5.0):
@@ -360,9 +392,65 @@ def send_row(d, row_of, n):
         d.ctrl("ROW_READY", landed)
 
 
-def setup(d, prompt, max_new, stop, role, src, cap):
+def broker_id(br):
+    """The broker's identity (`status` broker_id: pid and a per-process nonce), or None when the
+    broker does not report one (an older jc_broker.py)."""
+    try:
+        r = br.raw({"op": "status"})
+    except ValueError:
+        return None
+    b = r.get("broker_id") if isinstance(r, dict) and r.get("ok") else None
+    return b if isinstance(b, str) and b and " " not in b else None
+
+
+def new_tag():
+    """A random non-zero RUN_TAG (0 is what a START latches when nobody wrote one)."""
+    while True:
+        t = int.from_bytes(os.urandom(4), "little")
+        if t:
+            return t
+
+
+def continue_preflight(dies, at, expect_runs, expect_tag=None, expect_broker=None, broker_now=None,
+                       vers=None):
+    """--continue-at, before any write: every die must be a CONTINUE bitstream (VERSION 2) and,
+    with --expect-runs / --expect-tag / --expect-broker, read the RUN_COUNT and RUN_TAG the caller
+    recorded, behind the same broker. None, or the JCLOOP_FAIL line."""
+    for k, d in enumerate(dies):
+        v = vers[k] if vers is not None else d.rd("VERSION")
+        if v < VERSION_CONT:
+            return ("JCLOOP_FAIL --continue-at %d: die %s tok_loop VERSION %d has no CONTINUE (needs %d); "
+                    "nothing was written" % (at, d.name, v, VERSION_CONT))
+    if expect_runs is not None:
+        for d, want in zip(dies, expect_runs):
+            got = d.rd("RUN_COUNT")
+            if got != want:
+                return ("JCLOOP_FAIL --continue-at %d: die %s RUN_COUNT %d, expected %d (another START "
+                        "since the held run); CONT_REFUSED by the host, nothing was written"
+                        % (at, d.name, got, want))
+    if expect_tag is not None:
+        for d in dies:
+            got = d.rd("RUN_TAG")
+            if got != expect_tag:
+                return ("JCLOOP_FAIL --continue-at %d: die %s RUN_TAG %#010x, expected %#010x (another "
+                        "START, or a reset, since the held run); CONT_REFUSED by the host, nothing was "
+                        "written" % (at, d.name, got, expect_tag))
+    if expect_broker is not None and broker_now != expect_broker:
+        return ("JCLOOP_FAIL --continue-at %d: broker changed (%s, expected %s: a restart, e.g. a "
+                "rezero, since the held run); CONT_REFUSED by the host, nothing was written"
+                % (at, broker_now, expect_broker))
+    return None
+
+
+def setup(d, prompt, max_new, stop, role, src, cap, start_pos=None, tag=None):
     if d.rd("ID") != ID_MAGIC:
         raise RuntimeError("die %s: no tok_loop at %#x (ID %#x)" % (d.name, d.base, d.rd("ID")))
+    if tag is not None:
+        d.wr("RUN_TAG", tag)              # latched (and consumed) by the START below
+    if start_pos is not None:
+        d.wr("START_POS", start_pos)
+        if d.rd("START_POS") != start_pos:
+            raise RuntimeError("die %s: START_POS reads back %d, wrote %d" % (d.name, d.rd("START_POS"), start_pos))
     d.wr("PROMPT_LEN", len(prompt)); d.wr("MAX_NEW", max_new)
     d.wr("STOP_ID0", stop if stop >= 0 else 0xFFFFFFFF)
     d.wr("ROLE", role); d.wr("ROW_SRC", src); d.wr("RESEND_CAP", cap)
@@ -462,15 +550,35 @@ def decode(a, A, B, prompt, stream=None):
             print("jc_loop: die %s was running (position %d); ABORT and wait" % (d.name, d.rd("POS")))
             abort_and_wait(d)
     src_a = SRC_GATHER if getattr(a, "row_src", "host") == "gather" else SRC_HOST
+    cont_at = getattr(a, "continue_at", None)
+    dies = [A] + ([B] if B else [])
+    vers = [d.rd("VERSION") for d in dies]
+    bid0 = broker_id(A.br)
+    if cont_at is not None:
+        refused = continue_preflight(dies, cont_at, getattr(a, "expect_runs", None),
+                                     getattr(a, "expect_tag", None), getattr(a, "expect_broker", None),
+                                     bid0, vers)
+        if refused:
+            return refused, False
+    tag = new_tag() if all(v >= VERSION_CONT for v in vers) else None
     if src_a == SRC_GATHER:
         setup_gather(A, emb_base_of(a))
     if B:
-        setup(A, prompt, a.max_new, a.stop, 1, src_a, a.resend_max)
-        setup(B, prompt, a.max_new, a.stop, 2, SRC_LINK, a.resend_max)
-        start(B)
+        setup(A, prompt, a.max_new, a.stop, 1, src_a, a.resend_max, cont_at, tag)
+        setup(B, prompt, a.max_new, a.stop, 2, SRC_LINK, a.resend_max, cont_at, tag)
+        start(B, cont_at is not None)
+        if cont_at is not None:
+            # B checks its seam in a few cycles, far inside one broker round trip: a B that
+            # refused is seen here, before A is started and feeds position P (which would
+            # leave the two dies one position apart)
+            sb, rb_ = state(B.rd("STATUS"))
+            if sb == S_STOPPED and rb_ not in OK_REASONS:
+                return ("JCLOOP_FAIL die %s stopped %s at --continue-at %d; die %s not started; "
+                        "reason A=- B=%s ids=0" % (B.name, reason_name(rb_), cont_at, A.name,
+                                                   reason_name(rb_))), False
     else:
-        setup(A, prompt, a.max_new, a.stop, 0, src_a, a.resend_max)
-    start(A)
+        setup(A, prompt, a.max_new, a.stop, 0, src_a, a.resend_max, cont_at, tag)
+    start(A, cont_at is not None)
     out, ids = (B or A), []
     relayed = credit = handled = 0
     fault_done = fault_paused = False
@@ -549,7 +657,22 @@ def decode(a, A, B, prompt, stream=None):
         dump_xout(A.br, A.name, n, a.dump_xout)
     if a.dump_xout2 and B:
         dump_xout(B.br, B.name, n, a.dump_xout2)
+    runs_line(A, B, tag, bid0)
     return pre + "JCLOOP_DONE ids=%d reason=%s" % (len(ids), reason_name(rb if B else ra)), True
+
+
+def runs_line(A, B, tag=None, bid0=None):
+    """After a clean finish on a VERSION 2 bitstream: JCLOOP_RUNS, the RUN_COUNT, RUN_TAG and
+    broker identity a later --continue-at --expect-runs/--expect-tag/--expect-broker must find
+    (llmvhdl_server.py records them with the held ids). tag=none / broker=none when the dies do
+    not read back this run's tag or the broker is not the one the run started on."""
+    dies = [A] + ([B] if B else [])
+    if all(d.rd("VERSION") >= VERSION_CONT for d in dies):
+        counts = " ".join("%s=%d" % (d.name, d.rd("RUN_COUNT")) for d in dies)
+        tag_ok = tag is not None and all(d.rd("RUN_TAG") == tag for d in dies)
+        bid1 = broker_id(A.br)
+        print("JCLOOP_RUNS %s tag=%s broker=%s" % (counts, ("%#010x" % tag) if tag_ok else "none",
+                                                 bid1 if (bid1 is not None and bid1 == bid0) else "none"))
 
 
 # --relay fast's block poll of die B: OUT_COUNT (0x060) through RESENDS (0x098), one rdn. Its
@@ -827,7 +950,29 @@ def main(argv=None):
     # never read it; this option skips it for pairs too (soak or fault experiments).
     ap.add_argument("--no-link-preflight", dest="link_preflight", action="store_false",
                     help="two-die runs: do not refuse on LINK_STATUS before START")
+    # 2026-12-03: CONTINUE (needs tok_loop VERSION 2): --prompt is the delta, fed from position P
+    ap.add_argument("--continue-at", type=int, default=None,
+                    help="append to the held sequence at position P (VERSION 2 bitstreams only)")
+    ap.add_argument("--expect-runs", default=None,
+                    help="with --continue-at: N[,M], each die's RUN_COUNT after the held run (JCLOOP_RUNS)")
+    ap.add_argument("--expect-tag", type=lambda x: int(x, 0), default=None,
+                    help="with --continue-at: the RUN_TAG every die must read (JCLOOP_RUNS tag=)")
+    ap.add_argument("--expect-broker", default=None,
+                    help="with --continue-at: the broker identity the held run ran on (JCLOOP_RUNS broker=)")
     a = ap.parse_args(argv)
+    if a.continue_at is not None and a.continue_at < 1:
+        ap.error("--continue-at must be >= 1 (a run from position 0 is a START)")
+    if (a.expect_tag is not None or a.expect_broker is not None) and a.continue_at is None:
+        ap.error("--expect-tag/--expect-broker belong to --continue-at")
+    if a.expect_runs is not None:
+        if a.continue_at is None:
+            ap.error("--expect-runs belongs to --continue-at")
+        try:
+            a.expect_runs = [int(x) for x in a.expect_runs.split(",")]
+        except ValueError:
+            ap.error("--expect-runs N[,M]")
+        if len(a.expect_runs) != (2 if a.die2 else 1):
+            ap.error("--expect-runs needs one count per die")
     if a.relay == "fast" and not a.die2:
         ap.error("--relay fast needs --die2 (it is the B-to-A relay)")
     if a.resend_policy == "needed" and a.relay != "fast":

@@ -2,7 +2,7 @@
 built on CtlChainSock, a modelled two-die JTAG chain whose dies each run the USER4
 loader model (for the DNA) and FakeCtlDie behind USER3 (for the control protocol). The
 broker drives the REAL coe.CoE client and the REAL coe_load.CoeTransport over it."""
-import collections, hashlib, json, os, socket, struct, sys, threading, time, zlib
+import collections, hashlib, json, os, re, socket, struct, sys, threading, time, zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 from jc import coe, jc_ctl as C, jc_frame as F
@@ -903,6 +903,17 @@ def test_status_reports_dies_and_connections_without_touching_the_board():
     assert st["connections"] == 1
     assert st["dies"]["B"]["identified"] is True and st["dies"]["A"]["identified"] is False
     assert DNA_A.__format__("024x") not in json.dumps(st)  # DNA masked, never printed whole
+
+
+def test_status_names_this_broker_process_and_a_new_one_differs():
+    """pcont review C1 (2026-12-04): a prompt-cache client compares broker_id to tell a broker
+    restart (a rezero, a scan: the dies may have been written over USER4 meanwhile)."""
+    b, board, _ = make()
+    b2, _, _ = make()
+    i1, i2 = ok(b.handle({"op": "status"}))["broker_id"], ok(b2.handle({"op": "status"}))["broker_id"]
+    assert re.match(r"^%d-[0-9a-f]{16}$" % os.getpid(), i1), i1
+    assert i1 != i2 and ok(b.handle({"op": "status"}))["broker_id"] == i1
+    assert board.nconn == 0
 
 
 def test_the_serve_loop_over_a_unix_socket(tmp_path):

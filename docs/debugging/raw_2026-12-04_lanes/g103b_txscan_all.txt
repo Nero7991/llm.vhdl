@@ -1,0 +1,119 @@
+WARNING: Default location for XILINX_HLS not found
+
+****** Vivado v2023.2 (64-bit)
+  **** SW Build 4029153 on Fri Oct 13 20:13:54 MDT 2023
+  **** IP Build 4028589 on Sat Oct 14 00:45:43 MDT 2023
+  **** SharedData Build 4025554 on Tue Oct 10 17:18:54 MDT 2023
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+    ** Copyright 2022-2023 Advanced Micro Devices, Inc. All Rights Reserved.
+
+source txscan_all.tcl
+# set ltx [lindex $argv 0];
+# set want [lrange $argv 1 end]
+# open_hw_manager
+open_hw_manager: Time (s): cpu = 00:00:06 ; elapsed = 00:00:07 . Memory (MB): peak = 1336.387 ; gain = 0.027 ; free physical = 4947 ; free virtual = 61364
+# connect_hw_server -url localhost:3121
+INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121
+INFO: [Labtools 27-2222] Launching hw_server...
+INFO: [Labtools 27-2221] Launch Output:
+
+****** Xilinx hw_server v2023.2
+  **** Build date : Oct 13 2023 at 20:26:23
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+
+
+INFO: [Labtools 27-3415] Connecting to cs_server url TCP:localhost:0
+INFO: [Labtools 27-3417] Launching cs_server...
+INFO: [Labtools 27-2221] Launch Output:
+
+
+******** Xilinx cs_server v2023.2.0
+  ****** Build date   : Oct 10 2023-00:01:56
+    **** Build number : 2023.2.1696910516
+      ** Copyright 2017-2022 Xilinx, Inc. All Rights Reserved.
+      ** Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+
+
+
+# for {set i 0} {$i < 12} {incr i} { if {![catch {open_hw_target -xvc_url localhost:2542}]} break; after 1500; catch {close_hw_target} }
+INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121
+INFO: [Labtools 27-3415] Connecting to cs_server url TCP:localhost:53411
+INFO: [Labtools 27-3414] Connected to existing cs_server.
+INFO: [Labtoolstcl 44-466] Opening hw_target localhost:3121/xilinx_tcf/Xilinx/localhost:2542
+ERROR: [Labtools 27-2269] No devices detected on target localhost:3121/xilinx_tcf/Xilinx/localhost:2542.
+Check cable connectivity and that the target board is powered up then
+use the disconnect_hw_server and connect_hw_server to re-register this hardware target.
+INFO: [Labtoolstcl 44-464] Closing hw_target localhost:3121/xilinx_tcf/Xilinx/localhost:2542
+INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121
+INFO: [Labtools 27-3415] Connecting to cs_server url TCP:localhost:53411
+INFO: [Labtools 27-3414] Connected to existing cs_server.
+INFO: [Labtoolstcl 44-466] Opening hw_target localhost:3121/xilinx_tcf/Xilinx/localhost:2542
+# set devs [get_hw_devices xcvu35p*]
+# foreach d $devs { set_property PROBES.FILE $ltx $d; refresh_hw_device -quiet $d }
+# set links {}
+# foreach w $want {
+#   lassign [split $w :] di nm
+#   set g [get_hw_sio_gts -of_objects [lindex $devs $di] -filter "DISPLAY_NAME =~ *$nm"]
+#   set rx [get_hw_sio_rxs -of_objects $g]
+#   set l [create_hw_sio_link -description $w $rx]
+#   set_property RX_PATTERN {PRBS 31-bit} $l; set_property LOOPBACK None $l
+#   set_property PORT.RXPOLARITY 0 $rx; commit_hw_sio $rx
+#   lappend links $l
+# }
+# commit_hw_sio $links
+# set txs [get_hw_sio_txs -of_objects [get_hw_sio_gts -of_objects $devs]]
+# foreach t $txs { set_property TX_PATTERN {PRBS 31-bit} $t };
+# commit_hw_sio $txs
+# proc meas {links} {
+#   foreach l $links { set_property LOGIC.MGT_ERRCNT_RESET_CTRL 1 $l }; commit_hw_sio $links
+#   foreach l $links { set_property LOGIC.MGT_ERRCNT_RESET_CTRL 0 $l }; commit_hw_sio $links
+#   after 1500; refresh_hw_sio $links
+#   set o {}; foreach l $links { lappend o [format %.2e [get_property RX_BER $l]] }; return $o
+# }
+# puts "TA RX [join $want { }]"
+TA RX 1:MGT_X0Y0 1:MGT_X0Y2 1:MGT_X0Y4 1:MGT_X0Y6 0:MGT_X0Y8 0:MGT_X0Y10 0:MGT_X0Y12 0:MGT_X0Y14
+# puts "TA baseline [meas $links]"
+TA baseline 4.69e-11 4.39e-11 1.04e-06 1.02e-06 1.12e-06 1.17e-06 3.19e-07 3.30e-07
+# foreach t $txs {
+#   set_property TX_PATTERN {PRBS 7-bit} $t; commit_hw_sio $t
+#   puts "TA [regsub {.*localhost:2542/} $t {}] [meas $links]"
+#   set_property TX_PATTERN {PRBS 31-bit} $t; commit_hw_sio $t
+# }
+TA 0_1_0_0/IBERT/Quad_124/MGT_X0Y0/TX 5.04e-01 5.61e-11 8.25e-07 8.86e-07 9.40e-07 1.13e-06 4.55e-07 5.60e-07
+TA 0_1_0_0/IBERT/Quad_124/MGT_X0Y1/TX 5.97e-11 5.48e-11 8.17e-07 8.76e-07 9.21e-07 9.12e-07 4.18e-07 3.79e-07
+TA 0_1_0_0/IBERT/Quad_124/MGT_X0Y2/TX 6.16e-11 5.04e-01 1.21e-06 1.13e-06 1.17e-06 1.41e-06 4.66e-07 4.08e-07
+TA 0_1_0_0/IBERT/Quad_124/MGT_X0Y3/TX 5.21e-11 4.83e-11 7.98e-07 9.21e-07 9.70e-07 1.01e-06 3.33e-07 3.89e-07
+TA 0_1_0_0/IBERT/Quad_125/MGT_X0Y4/TX 5.64e-11 5.52e-11 5.04e-01 1.10e-06 1.36e-06 1.39e-06 4.38e-07 5.60e-07
+TA 0_1_0_0/IBERT/Quad_125/MGT_X0Y5/TX 5.79e-11 5.61e-11 7.03e-07 8.30e-07 9.48e-07 1.04e-06 5.03e-07 4.71e-07
+TA 0_1_0_0/IBERT/Quad_125/MGT_X0Y6/TX 6.04e-11 5.56e-11 1.41e-06 5.04e-01 1.39e-06 1.42e-06 4.13e-07 3.69e-07
+TA 0_1_0_0/IBERT/Quad_125/MGT_X0Y7/TX 5.26e-11 5.37e-11 9.50e-07 1.15e-06 1.13e-06 1.20e-06 3.39e-07 4.26e-07
+TA 0_1_0_0/IBERT/Quad_126/MGT_X0Y8/TX 5.73e-11 5.58e-11 1.05e-06 1.04e-06 1.10e-06 1.10e-06 4.15e-07 3.05e-07
+TA 0_1_0_0/IBERT/Quad_126/MGT_X0Y9/TX 5.69e-11 5.55e-11 1.08e-06 1.29e-06 1.18e-06 1.33e-06 4.36e-07 3.98e-07
+TA 0_1_0_0/IBERT/Quad_126/MGT_X0Y10/TX 5.60e-11 5.43e-11 1.18e-06 1.27e-06 1.44e-06 1.48e-06 5.20e-07 5.26e-07
+TA 0_1_0_0/IBERT/Quad_126/MGT_X0Y11/TX 5.72e-11 5.33e-11 1.19e-06 1.26e-06 1.32e-06 1.28e-06 5.05e-07 6.19e-07
+refresh_hw_sio: Time (s): cpu = 00:00:00.11 ; elapsed = 00:00:12 . Memory (MB): peak = 1516.180 ; gain = 0.000 ; free physical = 4789 ; free virtual = 61167
+TA 0_1_0_0/IBERT/Quad_127/MGT_X0Y12/TX 5.60e-11 5.44e-11 1.05e-06 1.01e-06 9.93e-07 1.32e-06 4.38e-07 4.33e-07
+TA 0_1_0_0/IBERT/Quad_127/MGT_X0Y13/TX 6.04e-11 5.56e-11 1.00e-06 9.51e-07 1.26e-06 1.16e-06 5.39e-07 5.10e-07
+TA 0_1_0_0/IBERT/Quad_127/MGT_X0Y14/TX 5.68e-11 5.54e-11 9.94e-07 1.04e-06 1.16e-06 1.40e-06 5.35e-07 5.98e-07
+TA 0_1_0_0/IBERT/Quad_127/MGT_X0Y15/TX 6.05e-11 5.57e-11 1.06e-06 1.24e-06 1.18e-06 1.31e-06 3.51e-07 2.75e-07
+TA 1_1_0_0/IBERT/Quad_124/MGT_X0Y0/TX 6.04e-11 5.89e-11 1.12e-06 1.14e-06 1.01e-06 1.36e-06 4.07e-07 4.69e-07
+TA 1_1_0_0/IBERT/Quad_124/MGT_X0Y1/TX 5.74e-11 5.30e-11 1.22e-06 1.20e-06 1.26e-06 1.35e-06 4.35e-07 4.31e-07
+TA 1_1_0_0/IBERT/Quad_124/MGT_X0Y2/TX 6.11e-11 5.64e-11 1.08e-06 1.26e-06 1.52e-06 1.45e-06 4.99e-07 4.74e-07
+TA 1_1_0_0/IBERT/Quad_124/MGT_X0Y3/TX 5.70e-11 5.56e-11 9.83e-07 8.09e-07 1.24e-06 1.28e-06 4.71e-07 4.89e-07
+TA 1_1_0_0/IBERT/Quad_125/MGT_X0Y4/TX 5.25e-11 5.14e-11 9.63e-07 1.01e-06 1.22e-06 1.38e-06 3.05e-07 2.48e-07
+TA 1_1_0_0/IBERT/Quad_125/MGT_X0Y5/TX 5.51e-11 5.09e-11 1.31e-06 1.37e-06 1.34e-06 1.54e-06 4.41e-07 4.05e-07
+TA 1_1_0_0/IBERT/Quad_125/MGT_X0Y6/TX 3.75e-11 3.71e-11 1.17e-06 1.12e-06 1.47e-06 1.49e-06 4.09e-07 3.20e-07
+TA 1_1_0_0/IBERT/Quad_125/MGT_X0Y7/TX 6.14e-11 5.62e-11 1.03e-06 1.22e-06 1.27e-06 1.52e-06 5.00e-07 5.02e-07
+TA 1_1_0_0/IBERT/Quad_126/MGT_X0Y8/TX 6.13e-11 5.66e-11 1.15e-06 1.13e-06 5.04e-01 1.41e-06 4.58e-07 5.62e-07
+TA 1_1_0_0/IBERT/Quad_126/MGT_X0Y9/TX 6.13e-11 5.59e-11 1.20e-06 1.27e-06 1.34e-06 1.49e-06 4.69e-07 4.80e-07
+TA 1_1_0_0/IBERT/Quad_126/MGT_X0Y10/TX 5.92e-11 5.50e-11 1.14e-06 1.22e-06 1.33e-06 5.04e-01 5.44e-07 5.90e-07
+TA 1_1_0_0/IBERT/Quad_126/MGT_X0Y11/TX 5.80e-11 5.69e-11 1.03e-06 1.22e-06 1.26e-06 1.38e-06 4.03e-07 3.45e-07
+TA 1_1_0_0/IBERT/Quad_127/MGT_X0Y12/TX 5.78e-11 5.65e-11 1.25e-06 1.19e-06 1.32e-06 1.42e-06 5.04e-01 4.50e-07
+TA 1_1_0_0/IBERT/Quad_127/MGT_X0Y13/TX 6.17e-11 5.64e-11 1.50e-06 1.55e-06 1.53e-06 1.54e-06 5.82e-07 5.65e-07
+TA 1_1_0_0/IBERT/Quad_127/MGT_X0Y14/TX 6.07e-11 5.60e-11 1.24e-06 1.29e-06 1.23e-06 1.21e-06 3.92e-07 5.04e-01
+TA 1_1_0_0/IBERT/Quad_127/MGT_X0Y15/TX 5.67e-11 5.48e-11 1.08e-06 1.18e-06 1.32e-06 1.40e-06 4.64e-07 4.27e-07
+# puts "TA final [meas $links]"
+TA final 5.86e-11 5.39e-11 9.50e-07 1.01e-06 1.09e-06 1.13e-06 4.29e-07 3.98e-07
+# puts TA_DONE
+TA_DONE
+INFO: [Common 17-206] Exiting Vivado at Fri Dec  4 19:08:49 2026...

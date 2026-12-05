@@ -1,0 +1,73 @@
+PWR_OPENED
+PWR_HBM_CELL u_bd/jcc_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf u_bd/jcc_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<0>_INST u_bd/jcc_i/hbm/inst/TWO_STACK.u_hbm_top/TWO_STACK_HBM.hbm_two_stack_intf/HBM_ONE_STACK_INTF<1>_INST HBM_TWO_STACK_INTF HBM_ONE_STACK_INTF HBM_ONE_STACK_INTF
+PWR_STAGE default
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE default
+PWR_NETS 4731477
+CRITICAL WARNING: [Vivado 12-4439] The number of objects collected by the 'objects' option of 'set_switching_activity' is very large: 4731477. This may lead to serious performance issues and out-of-memory conditions in handling the results.
+PWR_STAGE idle
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE idle
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2500000.000
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8.000
+PWR_STAGE stop_aclka
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_aclka
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2.500
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5000000.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8.000
+PWR_STAGE stop_bclk
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_bclk
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2.500
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8000000.500
+PWR_STAGE stop_core
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_core
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2500000.000
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5000000.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8000000.500
+PWR_STAGE stop_all3
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_all3
+PWR_STAGE stop_all3_tj56
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_all3_tj56
+PWR_STAGE stop_all3_tj79
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_all3_tj79
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2.500
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8.000
+PWR_STAGE idle_tj56
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE idle_tj56
+PWR_STAGE idle_tj79
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE idle_tj79
+PWR_HBM_PCT_PROPS 66 PAGEHIT_PERCENT_00 PAGEHIT_PERCENT_01 READ_PERCENT_00 READ_PERCENT_01 READ_PERCENT_02 READ_PERCENT_03
+PWR_HBM_SET_OK 66
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2500000.000
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5000000.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8000000.500
+PWR_STAGE stop_all3_hbm0
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE stop_all3_hbm0
+PWR_PERIOD clk_out1_jcc_clk_wiz_a_0 2.500
+PWR_PERIOD clk_out2_jcc_clk_wiz_a_0 5.000
+PWR_PERIOD clk_out3_jcc_clk_wiz_0_0 8.000
+PWR_STAGE idle_hbm0
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+CRITICAL WARNING: [Timing 38-249] Generated clock gt_qpllrefclk_quad1_out_1 has no logical paths from master clock o0.
+PWR_STAGE_DONE idle_hbm0
+PWR_DONE

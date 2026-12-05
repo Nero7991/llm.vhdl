@@ -30,4 +30,11 @@ void jc_loop_link_dead(jc_loop *L, int stuck, unsigned long slow);
 /* the gather (2026-12-02): CAPS shows HAS_GATHER; ROW_SRC 0 serves pl_embed_mv4i rows from MV4I,
  * but only while EMB_BASE (0x0A0/0x0A4) equals BASE, else GATHER_ERR. Returns 0 or -1. */
 int  jc_loop_gather(jc_loop *L, const char *mv4i, uint64_t base);
+/* CONTINUE (2026-12-03): the model of a bitstream built with tok_loop CONTINUE (VERSION 2,
+ * START_POS, CTRL bit 5, RUN_COUNT, reason 13 CONT_REFUSED). Off: VERSION 1, as before. */
+void jc_loop_continue_cap(jc_loop *L, int on);
+/* pcont review fixes (2026-12-04): a host-path write reached this die's seam (the loop did not
+ * own it): sets STATUS bit 19 HOST_WROTE, which a CONTINUE refuses on until a START. RUN_TAG
+ * (0x0B8) is modelled with it. Both only under jc_loop_continue_cap. */
+void jc_loop_host_wrote(jc_loop *L);
 #endif

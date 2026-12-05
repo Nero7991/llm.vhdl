@@ -5,6 +5,18 @@
 -- N_STEP 1, GO, poll STATUS for DONE|ERR, and from the last prompt position on, ARGMAX.
 -- Role A also reads R_X (window 3) and XEXP_OUT into jc_link_tx, once the host has relayed
 -- LINK_CREDIT >= p (plan D3), and sends it; its generated token comes from NEXT_TOKEN.
+-- CONTINUE (generic, default false: every expression below reduces to the pre-2026-12-03 FSM
+-- with p0 = 0): a START with CTRL CONTINUE starts at p0 = START_POS without SEQ_RESET, and only
+-- if this die's seam already stands there (STATUS no error and not running, SEQ_POS = p0,
+-- TOK_POS = p0 mod 2^16), else it stops R_CONT_REFUSED having written nothing to the seam.
+-- The prompt RAM then holds the delta (PROMPT_LEN of it) for positions p0 .. p0+PROMPT_LEN-1,
+-- and die A's credit wait counts frames of this run, as LINK_CONSUMED does (p - p0). The KV
+-- and GDN state persist in HBM across runs; only SEQ_RESET clears them (fk33_seam.vhd).
+-- Also refused (2026-12-04, pcont review M2): a CONTINUE while HOST_WROTE is set, a sticky bit
+-- set by reset and by every host-path write the seam mux forwarded (`host_wr`: the seam may hold
+-- a sequence the loop did not write, e.g. run_prompt's), cleared only when a non-CONTINUE
+-- START's SEQ_RESET read-backs pass. RUN_TAG (M1): the START this FSM accepts latches the tag
+-- the host wrote (tok_loop_regs consumes it), so a held run is named by more than a count.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -12,7 +24,8 @@ use work.tok_loop_pkg.all;
 
 entity tok_loop_fsm is
   generic(N_EMBD : positive := 4096; PROMPT_MAX : positive := 4096; OUT_DEPTH : positive := 1024;
-          HAS_GATHER : boolean := true; HAS_LINK : boolean := true; SEAM_TMO : positive := 65536);
+          HAS_GATHER : boolean := true; HAS_LINK : boolean := true; SEAM_TMO : positive := 65536;
+          CONTINUE : boolean := false);
   port(
     clk, rst     : in  std_logic;
     cfg          : in  tl_cfg_t;
@@ -58,7 +71,10 @@ entity tok_loop_fsm is
     m_rdata      : in  std_logic_vector(31 downto 0);
     m_rresp      : in  std_logic_vector(1 downto 0);
     m_rvalid     : in  std_logic;
-    m_rready     : out std_logic);
+    m_rready     : out std_logic;
+    -- CONTINUE only: a host-path write reached the seam this cycle (tok_loop: the mux granted a
+    -- host write while it did not give the loop the seam)
+    host_wr      : in  std_logic := '0');
 end entity;
 
 architecture rtl of tok_loop_fsm is
@@ -82,6 +98,15 @@ architecture rtl of tok_loop_fsm is
   signal err_addr, err_status, err_info, last_arg : std_logic_vector(31 downto 0) := (others => '0');
   signal row_tok, pos_cycles : unsigned(31 downto 0) := (others => '0');
   signal op_addr_u : unsigned(11 downto 0) := (others => '0');
+  signal p0 : unsigned(31 downto 0) := (others => '0');   -- the run's first position
+  signal cont_l : std_logic := '0';                        -- this run is a CONTINUE
+  signal runs : unsigned(31 downto 0) := (others => '0');  -- TL_RUN_COUNT
+  function b2s(b : boolean) return std_logic is
+  begin
+    if b then return '1'; else return '0'; end if;
+  end function;
+  signal tag_l : unsigned(31 downto 0) := (others => '0'); -- TL_RUN_TAG as latched
+  signal hw_seen : std_logic := b2s(CONTINUE);             -- HOST_WROTE (set at power-up too)
 begin
   -- GHDL 1.0.0 mcode miscompiles a generic-sized unsigned port fed directly by a
   -- to_unsigned(<signal>, ...) actual (trans.adb:553 INTERNAL_ERROR at -r, bisected
@@ -114,6 +139,10 @@ begin
   st.row_tok <= row_tok;       st.pos_cycles <= pos_cycles;
   st.kvmax <= kvmax;           st.row_src <= src_l;
   st.role <= role_l;
+  st.p0 <= p0;
+  st.run_count <= runs;
+  st.run_tag <= tag_l;
+  st.host_wrote <= hw_seen;
 
   process(clk)
     procedure txn(wr : std_logic; a : natural; d : std_logic_vector(31 downto 0); ret : fs_t) is
@@ -138,17 +167,29 @@ begin
       if eng_run = '1' then ecnt <= ecnt + 1; end if;
       if state2 = 1 then pcyc <= pcyc + 1; end if;
       if cfg.abort = '1' and state2 = 1 then abort_l <= '1'; end if;
+      if CONTINUE and host_wr = '1' then hw_seen <= '1'; end if;
       if rst = '1' then
         fs <= F_IDLE; own_r <= '0'; state2 <= "00"; reason <= (others => '0');
-        eng_run <= '0'; abort_l <= '0'; sent <= '0';
+        eng_run <= '0'; abort_l <= '0'; sent <= '0'; runs <= (others => '0');
+        tag_l <= (others => '0');
+        if CONTINUE then hw_seen <= '1'; end if;
       else
         case fs is
           when F_IDLE | F_STOPPED =>
             if cfg.clear = '1' then reason <= (others => '0'); state2 <= "00"; fs <= F_IDLE; end if;
-            if cfg.start = '1' then fs <= F_CHECK; end if;
+            if cfg.start = '1' then
+              fs <= F_CHECK;
+              if CONTINUE then cont_l <= cfg.cont; runs <= runs + 1; else cont_l <= '0'; end if;
+              if CONTINUE then tag_l <= cfg.run_tag; end if;
+            end if;
           when F_CHECK =>
             plen <= cfg.prompt_len; maxn <= cfg.max_new; role_l <= cfg.role; src_l <= cfg.row_src;
-            p <= (others => '0'); n_gen <= (others => '0'); abort_l <= '0';
+            if cont_l = '1' then
+              p <= cfg.start_pos; p0 <= cfg.start_pos;
+            else
+              p <= (others => '0'); p0 <= (others => '0');
+            end if;
+            n_gen <= (others => '0'); abort_l <= '0';
             err_addr <= Z32; err_status <= Z32; err_info <= Z32;
             reason <= (others => '0'); state2 <= "01"; run_start <= '1';
             if cfg.prompt_len = 0 or cfg.prompt_len > PROMPT_MAX or cfg.max_new = 0
@@ -162,7 +203,9 @@ begin
             end if;
           when F_TAKE =>                                  -- the mux grants only between host txns
             own_r <= '1';
-            if owner = '1' then
+            if owner = '1' and cont_l = '1' then
+              fs <= F_RS1;                                -- CONTINUE: no SEQ_RESET, check only
+            elsif owner = '1' then
               txn('1', SM_CTRL, tl_u32(CTRL_SEQ_RESET), F_RS1);
             elsif abort_l = '1' then stop(R_ABORT);
             end if;
@@ -179,21 +222,30 @@ begin
             end if;
           when F_RS1 => txn('0', SM_STATUS, Z32, F_RS2);
           when F_RS2 =>
-            if rd_r(2) = '1' then err_status <= rd_r; stop(R_SEQ_RESET_FAIL);
+            if cont_l = '1' and hw_seen = '1' then
+              err_status <= rd_r; stop(R_CONT_REFUSED);  -- the host path wrote the seam since
+            elsif cont_l = '1' and (rd_r(2) = '1' or rd_r(1) = '1') then
+              err_status <= rd_r; stop(R_CONT_REFUSED);  -- an error, or a GO still running
+            elsif rd_r(2) = '1' then err_status <= rd_r; stop(R_SEQ_RESET_FAIL);
             else txn('0', SM_TOK_POS, Z32, F_RS3); end if;
           when F_RS3 => tp_r <= rd_r; txn('0', SM_SEQ_POS, Z32, F_RS4);
           when F_RS4 =>
-            if unsigned(tp_r) /= 0 or unsigned(rd_r) /= 0 then         -- TOK_POS, SEQ_POS reads
+            if cont_l = '1' and (unsigned(tp_r) /= resize(p0(15 downto 0), 32) or unsigned(rd_r) /= p0) then
+              err_status <= tp_r; err_info <= rd_r; stop(R_CONT_REFUSED);  -- not where the host says
+            elsif cont_l = '0' and (unsigned(tp_r) /= 0 or unsigned(rd_r) /= 0) then  -- TOK_POS, SEQ_POS
               err_status <= tp_r; err_info <= rd_r; stop(R_SEQ_RESET_FAIL);
-            else txn('0', SM_KV_MAXPOS, Z32, F_RS5); end if;
+            else
+              if cont_l = '0' then hw_seen <= '0'; end if;   -- the loop defined the seam: position 0
+              txn('0', SM_KV_MAXPOS, Z32, F_RS5);
+            end if;
           when F_RS5 => kvmax <= unsigned(rd_r); fs <= F_TOP;
           when F_TOP =>
             pcyc <= (others => '0');
             if abort_l = '1' then stop(R_ABORT);
             elsif tx_exhausted = '1' and role_l = ROLE_A then stop(R_LINK_RETRY_EXHAUSTED);
             elsif p >= kvmax then stop(R_MAXPOS);
-            elsif p < plen then
-              pr_addr <= p(11 downto 0); fs <= F_TOK1;
+            elsif p - p0 < plen then
+              pr_addr <= resize(p - p0, 12); fs <= F_TOK1;
             else
               tok <= g; fs <= F_ROWREQ;
             end if;
@@ -251,7 +303,7 @@ begin
           when F_XW =>                                    -- plan D3: B has popped every frame before p
             if tx_exhausted = '1' then stop(R_LINK_RETRY_EXHAUSTED);
             elsif abort_l = '1' then stop(R_ABORT);
-            elsif cfg.link_credit >= p then txn('1', SM_WIN_SEL, tl_u32(WIN_XOUT), F_XA);
+            elsif cfg.link_credit >= p - p0 then txn('1', SM_WIN_SEL, tl_u32(WIN_XOUT), F_XA);
             end if;
           when F_XA => i <= 0; txn('1', SM_WIN_ADDR, Z32, F_XD);
           when F_XD => txn('0', SM_WIN_DATA, Z32, F_XD2);
@@ -275,7 +327,7 @@ begin
             elsif abort_l = '1' then stop(R_ABORT);
             end if;
           when F_GEN =>
-            if p + 1 < plen then p <= p + 1; fs <= F_TOP;
+            if p + 1 - p0 < plen then p <= p + 1; fs <= F_TOP;
             elsif role_l = ROLE_A then fs <= F_TOKW;
             else txn('0', SM_ARGMAX, Z32, F_ARG); end if;
           when F_TOKW =>

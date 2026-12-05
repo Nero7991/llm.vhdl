@@ -132,3 +132,115 @@ Ruling (pcache track): (a). No server or jc_loop code changed. The hybrid is rec
 REJECTED for now on the ESTIMATE above (not measured on silicon). The RTL change and the
 host design above are the hand-off; the RTL change is a card build, so it is the main
 session's call.
+
+## 2026-12-03 (later): IMPLEMENTED on branch pcont (not on silicon)
+
+The record's "minimal RTL change" and "host design" above were built, behind a generic, with
+these departures (each a ruling below):
+
+- Refusal is its own stop reason, `R_CONT_REFUSED` (13), not R_SEQ_RESET_FAIL, and also covers a
+  seam STATUS with ERR or BUSY (a GO still running after an ENGINE_TIMEOUT). ERR_STATUS/ERR_INFO
+  hold TOK_POS/SEQ_POS (position refusal) or STATUS (error refusal). Nothing is written to the
+  seam on a refusal.
+- LINK_CREDIT is compared with `p - p0` in the RTL (the host relays LINK_CONSUMED unchanged), not
+  `credit + start_pos` on the host.
+- `RUN_COUNT` (0x0B4, RO): STARTs taken since reset. jc_loop prints it after a clean finish
+  (`JCLOOP_RUNS`), the server passes it back as `--expect-runs`, and jc_loop refuses before any
+  write if it moved (another client's START, a reload, a fresh broker's dies).
+- The record's open question "does run_start pulse anything into the engine besides the seam
+  writes": ANSWERED by reading rtl/tok_loop.vhd: run_start reaches the gather (invalidate and a
+  reset), the host row source, the link row source, jc_link_tx (seq restarts at 0) and
+  jc_link_rx (now: exp_pos <= START_POS). Nothing reaches the engine; only the FSM's seam
+  writes do.
+
+ABORT mid-continuation, MEASURED in tb_tok_loop_cont A1 (GHDL, behavioural seam): a CONTINUE at 7
+ABORTed after its first id left BOTH dies' seams at position 10 (positions 0..9 held, the delta
+7..9 included). A CONTINUE at the host's would-be position 13 was refused by both dies; a
+CONTINUE at 10 would have been ACCEPTED: the card refuses only on a position mismatch, it cannot
+know which ids were fed. So the host invalidates on every Stop/abort/error (it does), and the
+card's check is the backstop for what the host cannot see.
+
+Trap hit: both seam models read SEQ_POS back as the last WRITTEN value, the card reads its own
+position. See docs/debugging/2026-12-03_sim-seq-pos-read-was-the-written-value.md.
+
+### Rulings (pcont track)
+
+Fable consult, 2026-12-03, on the design above. Advice, condensed: (1) the refusal is sound if
+SEQ_POS is compared at full width (it is, 32 bits; TOK_POS is 16 and C_MAXPOS 16384); the real
+hole is one-sided refusal in a pair (B refuses, A runs on and blocks on credit, or the reverse):
+the host must treat the pair as a unit; a stale ERR bit would make every continue refuse
+silently, so log which check failed. (2) Compare credit in the RTL against p - p0; LINK_CREDIT
+is cleared by the START write already. (3) Retry a refusal once as a full prefill, logged, then
+surface an error. (4) Key on ids, never on text; add a RUN_COUNT register to close the
+"another client at the same position" hole.
+Ruling: all four taken. (1) jc_loop reads die B's state right after its CONTINUE START and
+does not start die A if B refused (both stay where they were); any other failure ABORTs both
+(abort_all, unchanged); the server logs the refusal text. (2) as advised. (3) one retry; a
+second failure is the request's error. (4) the prefix check is on ids; the text key only
+selects stored ids, and an unknown turn falls back to the official template (then a MISS on
+ids); RUN_COUNT added. MAXPOS needs no new START check: F_TOP's `p >= kvmax` stop (R_MAXPOS)
+is position-absolute and applies to a continuation unchanged.
+
+### Still open
+
+- Silicon: nothing here has run on a card. The plan is in the pcont report.
+- A host-path seam client (run_prompt) that leaves both dies at exactly the held position
+  without a loop START is invisible to both checks.
+
+## 2026-12-04: review fixes (branch pcont, not on silicon)
+
+Review findings (C1, M1-M8) closed on branch pcont, each with a test watched failing first. The
+first "Still open" item above about a host-path client is CLOSED by HOST_WROTE below; the list
+under "Still open (2026-12-04)" supersedes the one above.
+
+- C1, a real rezero was accepted. `jc_bc_lane.sh rezero` zeroes the GDN state over USER4 and
+  moves no position, so the dies stood at the held position over a zeroed state and both checks
+  passed. The previous tests modelled a rezero as a seam SEQ_RESET and passed for that reason.
+  Fixed two ways: (1) rezero ends with `jc_relink.py seqreset` (SEQ_RESET|CLR_ERR on both seams
+  through the broker, read-back 0/0, ^JCLANE_FAIL if not), so a zeroed state stands at position
+  0; (2) both brokers report a per-process `broker_id` in `status`, jc_loop prints it on
+  JCLOOP_RUNS, the server passes it back (`--expect-broker`) and jc_loop refuses before any
+  write when it changed. The tests now model the real rezero (jc_sim_broker `sim_zero`: state
+  chain reset with no seam write and no position moved, plus `sim_restart`: new identity, card
+  kept), and a teeth test shows the card alone continues over the zeroed state with ids that
+  differ from a full prefill.
+- M1, RUN_COUNT aliasing across a reset: RUN_TAG (0x0B8, CONTINUE only). jc_loop writes a fresh
+  random non-zero tag before every START; the START latches it and consumes the written value
+  (a START with no write latches 0); `--expect-tag` refuses on a mismatch.
+  Trap hit: mutant M19 (a loop reset keeps the latched tag) first SURVIVED, because the last
+  START before the bench's reset case latched tag 0, so "reads 0 after reset" could not tell a
+  clear from a keep; the bench now latches a non-zero tag before the reset case.
+- M2, host-path writes: STATUS bit 19 HOST_WROTE (CONTINUE only), set by reset and by every
+  host write jc_seam_mux forwards to the seam, cleared only when a plain START's SEQ_RESET
+  read-backs pass; a CONTINUE refuses (R_CONT_REFUSED) while it is set. Held in tok_loop_fsm,
+  derived in tok_loop from the mux's host AW grant while the loop does not own the seam
+  (jc_seam_mux unchanged).
+- M3: bench case HG (a GO that never completes, ENGINE_TIMEOUT, seam BUSY at 2 with SEQ_POS =
+  TOK_POS = 2, CONTINUE at 2) and mutant M18 (drops only `or rd_r(1) = '1'`), killed; the same
+  mutant survives the bench without HG (the attribution control).
+- M5: loop mode caps n_ctx at PROMPT_MAX (4096); an explicit `--n-ctx` above it is refused.
+- M6: the server fetches the remote log from this request's UI_REQ marker, not a fixed tail.
+- M8: run_card.sh gates on `^JCCARD_TOK_CONT_OK` after the nonce (full flow) and on
+  `^JCCARD_TOK_CONT_RESUMED` (a resumed build, whose build_card.tcl branch never runs the lever
+  block; the review's "including resume" was wrong on that point).
+- M4, M7: notes only (the seam models keep one position counter where the card has two; the
+  TurnStore keeps ids past a stop-string cut). Both are in llmvhdl_server.py's docstring.
+
+VERSION stays 2: no VERSION 2 bitstream has been built, so VERSION 2 is defined to include
+RUN_TAG and HOST_WROTE.
+
+Named surviving mutant (by construction): tok_loop_cont.json M21, HOST_WROTE's power-up value
+'0'. Every bench asserts the loop reset at t=0, which sets the bit, so no bench can see the init
+value.
+
+### Still open (2026-12-04)
+
+- Silicon: nothing here has run on a card.
+- A USER4 load (coe_load) into the GDN state or KV region while the SAME broker stays up is
+  not caught: no position, count, tag, HOST_WROTE or broker identity moves. Not a routine path
+  (the BMC carries one broker or coe_load at a time). The complete fix is a card-side USER4
+  write counter in the tok cell that a CONTINUE refuses on; not built.
+- The broker-identity check is conservative: any broker restart (a `scan`, a stop/start) is a
+  cache MISS even when the card kept its state. Costs one full prefill, never a wrong value.
+- M4: after ENGINE_ERR the card's TOK_POS runs one ahead of SEQ_POS; the models keep them equal,
+  so no bench exercises the TOK_POS-on-error refusal path (silicon is stricter than the model).

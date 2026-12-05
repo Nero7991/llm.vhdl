@@ -1579,6 +1579,8 @@ def _dry_resume(tmp_path, text=None):
     srcmap = {
         "jccard_post.tcl": os.path.join(HERE, "jccard_post.tcl"),
         "jccard_bplace.tcl": os.path.join(HERE, "jccard_bplace.tcl"),
+        "jccard_sysmon.tcl": os.path.join(HERE, "jccard_sysmon.tcl"),   # 2026-12-03, JC_SYSMON
+        "jccard_idlepwr.tcl": os.path.join(HERE, "jccard_idlepwr.tcl"),  # 2026-12-03, JC_IDLE_PWR
         "a450_cdc.tcl": A450_CDC,
         "b225_cdc.tcl": B225_CDC,
     }

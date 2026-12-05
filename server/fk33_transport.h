@@ -139,6 +139,12 @@ fk33_transport *fk33_transport_open_filedir(const char *dir);
  * only wants to move bytes.
  * ------------------------------------------------------------------------ */
 fk33_transport *fk33_transport_open_sim(const void *opts);
+/* Tests only (tests/jc_sim_broker.c `sim_zero`, 2026-12-04): reset the model's state chain
+ * (`hist`) as SEQ_RESET does, but move no position and write no register.  It models what
+ * hw/jc/host/jc_bc_lane.sh rezero's USER4 load does to a card: the GDN state is zeroed in HBM
+ * while the seam's and the engine's positions stand where they were.  `t` must come from
+ * fk33_transport_open_sim. */
+void fk33_sim_zero_state(fk33_transport *t);
 
 /* ------------------------------------------------------------------------
  * THE JUNGLE CAT TRANSPORT.  No PCIe, no chardev: the Jungle Cat's only path

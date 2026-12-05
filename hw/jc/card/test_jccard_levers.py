@@ -639,6 +639,53 @@ def test_n2_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path
     assert not c["gdn_job_seq.BG"][1], c
 
 
+# ---- 2026-12-03: JC_TOK_CONT (tc_checks) ------------------------------------------------------
+_TC_NAMES = ("jc_tok_top.TOK_CONTINUE", "tok_loop_fsm.CONTINUE", "tok_loop_regs.CONTINUE")
+
+
+def _tc_trace(v, fsm=True):
+    """The tok cell's OOC .vds as Vivado prints a module's bind lines under its synthesizing line."""
+    t = ("INFO: [Synth 8-638] synthesizing module 'jc_tok_top' [/x/jc_tok_top.vhd:99]\n"
+         "\tParameter N_EMBD bound to: 5120 - type: integer \n"
+         "\tParameter TOK_CONTINUE bound to: %s - type: bool \n"
+         "INFO: [Synth 8-638] synthesizing module 'tok_loop_regs' [/x/tok_loop_regs.vhd:47]\n"
+         "\tParameter OUT_DEPTH bound to: 1024 - type: integer \n"
+         "\tParameter CONTINUE bound to: %s - type: bool \n"
+         "INFO: [Synth 8-256] done synthesizing module 'tok_loop_regs'\n") % (v, v)
+    if fsm:
+        t += ("INFO: [Synth 8-638] synthesizing module 'tok_loop_fsm' [/x/tok_loop_fsm.vhd:62]\n"
+              "\tParameter SEAM_TMO bound to: 65536 - type: integer \n"
+              "\tParameter CONTINUE bound to: %s - type: bool \n"
+              "INFO: [Synth 8-256] done synthesizing module 'tok_loop_fsm'\n") % v
+    return t
+
+
+def _tc(tmp_path, tc, text):
+    f = tmp_path / "tc.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", TCL, "tc_checks", str(tc), str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_TC_NAMES), out
+    return out
+
+
+def test_tc_checks_pass_on_a_matching_trace(tmp_path):
+    assert all(ok for _, ok, _ in _tc(tmp_path, 1, _tc_trace(1)).values())
+    assert all(ok for _, ok, _ in _tc(tmp_path, 0, _tc_trace(0)).values())
+    assert all(ok for _, ok, _ in _tc(tmp_path, 0, "no tok cell here\n").values())   # off: absent is off
+
+
+def test_tc_checks_refuse_a_mismatch_and_a_missing_module(tmp_path):
+    assert not any(ok for _, ok, _ in _tc(tmp_path, 1, _tc_trace(0)).values())
+    assert not any(ok for _, ok, _ in _tc(tmp_path, 0, _tc_trace(1)).values())
+    r = _tc(tmp_path, 1, _tc_trace(1, fsm=False))           # the lever on, the FSM never elaborated
+    assert r["tok_loop_fsm.CONTINUE"][1] is False and r["tok_loop_regs.CONTINUE"][1] is True
+
+
 # ---- plan 2026-12-03-jc-tp-phase1 Task 15: the TP phase 1 lever's build-log check -------------
 _REAL_TP_OFF = os.path.join(DATA, "vds_jccard_n2a_tp_off.txt")
 _TP_NAMES = ("fk33_llama_top.TP_RES3", "fk33_llama_top.TP_EMU", "seq_vec_res.RES3")

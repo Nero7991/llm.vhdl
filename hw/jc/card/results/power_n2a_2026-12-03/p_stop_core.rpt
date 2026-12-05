@@ -1,0 +1,209 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2023 Advanced Micro Devices, Inc. All Rights Reserved.
+-------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version     : Vivado v.2023.2 (lin64) Build 4029153 Fri Oct 13 20:13:54 MDT 2023
+| Date             : Thu Dec  3 17:11:51 2026
+| Host             : Oren-Dell-Ubuntu running 64-bit Ubuntu 22.04.5 LTS
+| Command          : report_power -file /mnt/storage/fk33_builds/idlepwr_n2a/p_stop_core.rpt
+| Design           : jc_card_top
+| Device           : xcvu35p-fsvh2104-2L-e
+| Design State     : routed
+| Grade            : extended
+| Process          : typical
+| Characterization : Production
+-------------------------------------------------------------------------------------------------------------------------------------------------
+
+Power Report
+
+Table of Contents
+-----------------
+1. Summary
+1.1 On-Chip Components
+1.2 Power Supply Summary
+1.3 Confidence Level
+2. Settings
+2.1 Environment
+2.2 Clock Constraints
+3. Detailed Reports
+3.1 By Hierarchy
+
+1. Summary
+----------
+
++--------------------------+--------------+
+| Total On-Chip Power (W)  | 24.252       |
+|   FPGA Power (W)         | 14.508       |
+|   HBM Power (W)          | 9.744        |
+| Design Power Budget (W)  | Unspecified* |
+| Power Budget Margin (W)  | NA           |
+| Dynamic (W)              | 21.488       |
+| Device Static (W)        | 2.765        |
+| Effective TJA (C/W)      | 0.5          |
+| Max Ambient (C)          | 87.2         |
+| Junction Temperature (C) | 37.8         |
+| Confidence Level         | High         |
+| Setting File             | ---          |
+| Simulation Activity File | ---          |
+| Design Nets Matched      | NA           |
++--------------------------+--------------+
+* Specify Design Power Budget using, set_operating_conditions -design_power_budget <value in Watts>
+
+
+1.1 On-Chip Components
+----------------------
+
++--------------------------+-----------+----------+-----------+-----------------+
+| On-Chip                  | Power (W) | Used     | Available | Utilization (%) |
++--------------------------+-----------+----------+-----------+-----------------+
+| Clocks                   |     1.539 |       23 |       --- |             --- |
+| CLB Logic                |     0.081 |   932587 |       --- |             --- |
+|   LUT as Shift Register  |     0.081 |    18240 |    403200 |            4.52 |
+|   LUT as Logic           |    <0.001 |   295902 |    871680 |           33.95 |
+|   Register               |    <0.001 |   379086 |   1743360 |           21.74 |
+|   Others                 |     0.000 |     2624 |       --- |             --- |
+|   LUT as Distributed RAM |     0.000 |    65924 |    403200 |           16.35 |
+|   CARRY8                 |     0.000 |     9946 |    108960 |            9.13 |
+|   F7/F8 Muxes            |     0.000 |    52714 |    871680 |            6.05 |
+|   BUFG                   |     0.000 |       18 |        64 |           28.13 |
+| Signals                  |     0.000 |   752920 |       --- |             --- |
+| Block RAM                |     0.656 |    697.5 |      1344 |           51.90 |
+| URAM                     |     0.066 |       51 |       640 |            7.97 |
+| HBM                      |    17.780 |        2 |         2 |          100.00 |
+| MMCM                     |     0.288 |        0 |       --- |             --- |
+| DSPs                     |     0.678 |     2175 |      5952 |           36.54 |
+| I/O                      |     0.011 |        7 |       416 |            1.68 |
+| GTY                      |     0.390 |        1 |        64 |            1.56 |
+| Static Power             |     2.765 |          |           |                 |
+|   HBM Static             |     0.273 |          |           |                 |
+|   Device Static          |     2.492 |          |           |                 |
+| Total                    |    24.252 |          |           |                 |
++--------------------------+-----------+----------+-----------+-----------------+
+
+
+1.2 Power Supply Summary
+------------------------
+
++------------+-------------+-----------+-------------+------------+-------------+-------------+------------+
+| Source     | Voltage (V) | Total (A) | Dynamic (A) | Static (A) | Powerup (A) | Budget (A)  | Margin (A) |
++------------+-------------+-----------+-------------+------------+-------------+-------------+------------+
+| Vccint     |       0.850 |     5.518 |       4.196 |      1.322 |       NA    | Unspecified | NA         |
+| Vccint_io  |       0.850 |     7.058 |       6.800 |      0.258 |       NA    | Unspecified | NA         |
+| Vccbram    |       0.850 |     0.072 |       0.038 |      0.034 |       NA    | Unspecified | NA         |
+| Vccaux     |       1.800 |     0.805 |       0.273 |      0.532 |       NA    | Unspecified | NA         |
+| Vccaux_io  |       1.800 |     0.028 |       0.005 |      0.024 |       NA    | Unspecified | NA         |
+| Vcco33     |       3.300 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco25     |       2.500 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco18     |       1.800 |     0.001 |       0.001 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco15     |       1.500 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco135    |       1.350 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco12     |       1.200 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco10     |       1.000 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vccadc     |       1.800 |     0.016 |       0.000 |      0.016 |       NA    | Unspecified | NA         |
+| VCC_IO_HBM |       1.200 |     4.525 |       4.437 |      0.088 |       NA    | Unspecified | NA         |
+| VCC_HBM    |       1.200 |     4.841 |       4.748 |      0.093 |       NA    | Unspecified | NA         |
+| VCCAUX_HBM |       2.500 |     0.115 |       0.093 |      0.022 |       NA    | Unspecified | NA         |
+| MGTYAVcc   |       0.900 |     0.136 |       0.075 |      0.061 |       NA    | Unspecified | NA         |
+| MGTYAVtt   |       1.200 |     0.233 |       0.209 |      0.025 |       NA    | Unspecified | NA         |
+| MGTYVccaux |       1.800 |     0.022 |       0.019 |      0.003 |       NA    | Unspecified | NA         |
++------------+-------------+-----------+-------------+------------+-------------+-------------+------------+
+
+
+1.3 Confidence Level
+--------------------
+
++-----------------------------+------------+------------------------------------------------+--------+
+| User Input Data             | Confidence | Details                                        | Action |
++-----------------------------+------------+------------------------------------------------+--------+
+| Design implementation state | High       | Design is routed                               |        |
+| Clock nodes activity        | High       | User specified more than 95% of clocks         |        |
+| I/O nodes activity          | High       | User specified more than 95% of inputs         |        |
+| Internal nodes activity     | High       | User specified more than 25% of internal nodes |        |
+| Device models               | High       | Device models are Production                   |        |
+|                             |            |                                                |        |
+| Overall confidence level    | High       |                                                |        |
++-----------------------------+------------+------------------------------------------------+--------+
+
+
+2. Settings
+-----------
+
+2.1 Environment
+---------------
+
++-----------------------+--------------------------+
+| Ambient Temp (C)      | 25.0                     |
+| ThetaJA (C/W)         | 0.5                      |
+| Airflow (LFM)         | 250                      |
+| Heat Sink             | medium (Medium Profile)  |
+| ThetaSA (C/W)         | 0.7                      |
+| Board Selection       | medium (10"x10")         |
+| # of Board Layers     | 12to15 (12 to 15 Layers) |
+| Board Temperature (C) | 25.0                     |
++-----------------------+--------------------------+
+
+
+2.2 Clock Constraints
+---------------------
+
++-----------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-----------------+
+| Clock                                                                                               | Domain                                                                                                                                                                                                                                                                               | Constraint (ns) |
++-----------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-----------------+
+| clk_out1_jcc_clk_wiz_0_0                                                                            | u_bd/jcc_i/clk_wiz_0/inst/clk_out1_jcc_clk_wiz_0_0                                                                                                                                                                                                                                   |            10.0 |
+| clk_out1_jcc_clk_wiz_a_0                                                                            | u_bd/jcc_i/clk_wiz_a/inst/clk_out1_jcc_clk_wiz_a_0                                                                                                                                                                                                                                   |             2.5 |
+| clk_out2_jcc_clk_wiz_0_0                                                                            | u_bd/jcc_i/clk_wiz_0/inst/clk_out2                                                                                                                                                                                                                                                   |             5.0 |
+| clk_out2_jcc_clk_wiz_0_0                                                                            | u_bd/jcc_i/clk_wiz_0/inst/clk_out2_jcc_clk_wiz_0_0                                                                                                                                                                                                                                   |             5.0 |
+| clk_out2_jcc_clk_wiz_a_0                                                                            | u_bd/jcc_i/clk_wiz_a/inst/clk_out2_jcc_clk_wiz_a_0                                                                                                                                                                                                                                   |             5.0 |
+| clk_out3_jcc_clk_wiz_0_0                                                                            | u_bd/jcc_i/clk_wiz_0/inst/clk_out3_jcc_clk_wiz_0_0                                                                                                                                                                                                                                   |       8000000.5 |
+| dbg_hub/inst/BSCANID.u_xsdbm_id/SWITCH_N_EXT_BSCAN.bscan_inst/SERIES7_BSCAN.bscan_inst/INTERNAL_TCK | dbg_hub/inst/BSCANID.u_xsdbm_id/SWITCH_N_EXT_BSCAN.bscan_inst/DRCK                                                                                                                                                                                                                   |            50.0 |
+| dna_clk                                                                                             | u_bd/jcc_i/loader/inst/u_jc_core/dnar/CLK                                                                                                                                                                                                                                            |     160000016.0 |
+| fb                                                                                                  | u_bd/jcc_i/gtgclk/inst/fb                                                                                                                                                                                                                                                            |            20.0 |
+| gt_qpllclk_quad1_out_1                                                                              | u_bd/jcc_i/aur/inst/ultrascale_gt_common_1/jcc_aur_0_gt_gtye4_common_wrapper_i/common_inst/gt_qpllclk_quad1_out                                                                                                                                                                      |             0.2 |
+| gt_qpllrefclk_quad1_out_1                                                                           | u_bd/jcc_i/aur/inst/ultrascale_gt_common_1/jcc_aur_0_gt_gtye4_common_wrapper_i/common_inst/gt_qpllrefclk_quad1_out                                                                                                                                                                   |             6.4 |
+| gt_refclk                                                                                           | gt_refclk_clk_p                                                                                                                                                                                                                                                                      |             6.4 |
+| o0                                                                                                  | u_bd/jcc_i/gtgclk/inst/o0                                                                                                                                                                                                                                                            |             6.4 |
+| o1                                                                                                  | u_bd/jcc_i/gtgclk/inst/o1                                                                                                                                                                                                                                                            |             8.0 |
+| rxoutclk_out[0]_1                                                                                   | u_bd/jcc_i/aur/inst/jcc_aur_0_core_i/jcc_aur_0_wrapper_i/jcc_aur_0_multi_gt_i/jcc_aur_0_gt_i/inst/gen_gtwizard_gtye4_top.jcc_aur_0_gt_gtwizard_gtye4_inst/gen_gtwizard_gtye4.gen_channel_container[0].gen_enabled_channel.gtye4_channel_wrapper_inst/channel_inst/rxoutclk_out[0]    |             6.2 |
+| sysclk                                                                                              | sysclk_clk_p                                                                                                                                                                                                                                                                         |             5.0 |
+| tck_user3                                                                                           | u_jc_ctl_rx/tck_raw                                                                                                                                                                                                                                                                  |            37.0 |
+| tck_user4                                                                                           | u_bd/jcc_i/loader/inst/u_jc_frx/tck_raw                                                                                                                                                                                                                                              |            37.0 |
+| txoutclk_out[0]_1                                                                                   | u_bd/jcc_i/aur/inst/jcc_aur_0_core_i/jcc_aur_0_wrapper_i/jcc_aur_0_multi_gt_i/jcc_aur_0_gt_i/inst/gen_gtwizard_gtye4_top.jcc_aur_0_gt_gtwizard_gtye4_inst/gen_gtwizard_gtye4.gen_channel_container[0].gen_enabled_channel.gtye4_channel_wrapper_inst/channel_inst/txoutclk_out[0]    |             6.2 |
+| txoutclkpcs_out[0]_1                                                                                | u_bd/jcc_i/aur/inst/jcc_aur_0_core_i/jcc_aur_0_wrapper_i/jcc_aur_0_multi_gt_i/jcc_aur_0_gt_i/inst/gen_gtwizard_gtye4_top.jcc_aur_0_gt_gtwizard_gtye4_inst/gen_gtwizard_gtye4.gen_channel_container[0].gen_enabled_channel.gtye4_channel_wrapper_inst/channel_inst/txoutclkpcs_out[0] |             6.2 |
++-----------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-----------------+
+
+
+3. Detailed Reports
+-------------------
+
+3.1 By Hierarchy
+----------------
+
++------------------+-----------+
+| Name             | Power (W) |
++------------------+-----------+
+| jc_card_top      |    21.488 |
+|   u_bd           |    21.485 |
+|     jcc_i        |    21.485 |
+|       aur        |     0.423 |
+|       bc_cc0     |     0.003 |
+|       bc_cc1     |     0.003 |
+|       bc_ccw     |     0.004 |
+|       bc_rs0     |     0.008 |
+|       bc_rs1     |     0.007 |
+|       card       |     0.837 |
+|       clk_wiz_0  |     0.089 |
+|       clk_wiz_a  |     0.099 |
+|       ctl        |     0.002 |
+|       d_cdc      |     0.008 |
+|       d_rs       |     0.008 |
+|       eng        |     2.058 |
+|       gtgclk     |     0.102 |
+|       hbm        |    17.785 |
+|       hbm_sc     |     0.017 |
+|       ld_cdc     |     0.008 |
+|       ld_rs      |     0.008 |
+|       loader     |     0.002 |
+|       sc_rs      |     0.008 |
+|       sysclk_buf |     0.004 |
+|       tok        |     0.003 |
++------------------+-----------+
+
+

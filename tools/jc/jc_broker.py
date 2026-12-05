@@ -21,7 +21,7 @@ client gets {"ok":false,"err":"Busy: ..."} and is closed).
     {"die":"A","op":"wrn","off":N,"fix":true,"vals":[...]}   -> {"ok":true}
     {"die":"A","op":"rdn","off":N,"fix":false,"n":K}   -> {"ok":true,"vals":[...]}
     {"die":"A","op":"memrd","addr":A,"n":K}            -> {"ok":true,"hex":"..."}
-    {"op":"status"}                                    -> {"ok":true,"dies":{...},"connections":C,...}
+    {"op":"status"}                                    -> {"ok":true,"broker_id":"<pid>-<16 hex>","dies":{...},"connections":C,...}
     {"op":"telemetry"[,"since":K][,"now":true]}        -> {"ok":true,"next":K2,"samples":[...],...}
     any failure                                        -> {"ok":false,"err":"<class>: <msg>"}
 
@@ -159,6 +159,17 @@ setup command fails that sample (the usual JCBROKER_TELEM_FAIL path) and is not 
 same connection. --no-telemetry-regulators drops the regulator reads from a sample (SYSMON
 and/or setup alone), also for the bisection. The chain discipline is unchanged: the setup
 runs after the scan is closed, and the sample still ends park + resync.
+
+--no-telemetry-fabric (2026-12-03, sysmon track; default: fabric reads ON). Each sample first
+reads every die's fabric SYSMON page (tools/jc/jc_temps.py FABRIC_*, rtl/jc_sysmon_win.vhd: per
+SLR temperature, VCCINT, VCCAUX, VCCBRAM, current / max / min, flags) with ONE RD_INC of
+FABRIC_WORDS at FABRIC_BASE per die, an ordinary USER3 frame like any rd32: no BMC command, no
+JTAG beyond USER3. A die whose page does not answer FABRIC_ID (a bitstream without JC_SYSMON=1)
+is recorded `absent`, not as a failure. The page goes in the sample's "fabric"; the SYSMON
+fields of "dies" take the fabric's current values where the JTAG replay gave none (it is off
+in jc_bc_lane.sh's defaults: the BMC refuses it), with "dies_src" saying which. With the
+regulator reads, the JTAG SYSMON reads and --telemetry-setup all off, a sample is the fabric
+reads alone: the scan is not closed and nothing is parked or resynced (no BMC command was sent).
 
 memrd and the weight image: --manifest DIE=PATH names the image on each die. A memrd
 that touches any of its pieces is Refused unless --allow-image-read; the image record
@@ -379,7 +390,7 @@ class Broker:
                  fences=None, allow_image_read=False, dies_label="the die record",
                  now=time.monotonic, sleep=time.sleep, log=None, seq_rng=None,
                  telemetry_secs=0.0, telemetry_csv=None, wall=time.time, telemetry_sysmon=True,
-                 telemetry_setup=(), telemetry_regulators=True):
+                 telemetry_setup=(), telemetry_regulators=True, telemetry_fabric=True):
         if len(chain) != coe.CHAIN_DEVICES or sorted(chain) != sorted(L.DIE_NAMES):
             raise ValueError("chain must be AB or BA")
         for d in chain:
@@ -387,6 +398,10 @@ class Broker:
                 raise L.LoadAborted("die %s is not in %s: run `coe_load.py identify` for "
                                     "it once at bring-up" % (d, dies_label))
         s.connect_fn, s.chain, s.dies, s.hz = connect, chain, dict(dies), hz
+        # this broker process's identity in `status` (2026-12-04, pcont review C1): a restart
+        # (jc_bc_lane.sh rezero, scan) gives a new one, so a prompt-cache client can tell that
+        # the dies' state may have been rewritten over USER4 while no broker was up
+        s.broker_id = "%d-%s" % (os.getpid(), secrets.token_hex(8))
         s.reconnect_secs, s.fences = reconnect_secs, dict(fences or {})
         s.allow_image_read, s.dies_label = allow_image_read, dies_label
         s.now, s.sleep, s.log = now, sleep, log
@@ -422,6 +437,7 @@ class Broker:
         s.tel_ok = s.tel_missing = 0
         s.tel_sysmon = bool(telemetry_sysmon)
         s.tel_regs = bool(telemetry_regulators)
+        s.tel_fabric = bool(telemetry_fabric)
         for n in telemetry_setup:
             if n not in coe.BMC_SETUP_COMMANDS:
                 raise ValueError("telemetry_setup: %r is not a bridge setup command" % (n,))
@@ -956,7 +972,7 @@ class Broker:
                            window_state="UNKNOWN: %s" % s.unknown[d] if s.unknown[d] else "ok",
                            **{k: st.get(k) for k in ("last_done_seq", "crc_fail", "desync",
                                                      "ovf", "axi_err", "err_seq")})
-        return {"ok": True, "dies": dies, "connections": s.connections,
+        return {"ok": True, "broker_id": s.broker_id, "dies": dies, "connections": s.connections,
                 "connected": s.conn is not None,
                 "secs_on_connection": (s.now() - s.conn.t0) if s.conn else None,
                 "reconnects": s.reconnects, "crc_retries": s.crc_retries,
@@ -968,7 +984,7 @@ class Broker:
                 "telemetry": {"secs": s.tel_secs, "disabled": s.tel_disabled,
                               "ok": s.tel_ok, "missing": s.tel_missing,
                               "setup": s.tel_setup, "regulators": s.tel_regs,
-                              "sysmon": s.tel_sysmon,
+                              "sysmon": s.tel_sysmon, "fabric": s.tel_fabric,
                               "setup_sent": bool(s.conn is not None and s.conn.setup_sent)}}
 
     # ---- telemetry (BMC regulator reads between requests)
@@ -988,7 +1004,8 @@ class Broker:
                "ts": datetime.datetime.fromtimestamp(t).astimezone().isoformat(timespec="milliseconds"),
                "ok": False, "err": None,
                "slots": {sl: {f: None for f in TEMPS.FIELDS} for sl in coe.BMC_SLOT_BUS},
-               "dies": {d: {f: None for f in TEMPS.SYSMON_FIELDS} for d in s.chain}}
+               "dies": {d: {f: None for f in TEMPS.SYSMON_FIELDS} for d in s.chain},
+               "fabric": {}, "dies_src": {d: None for d in s.chain}}
         p0 = time.perf_counter()
         try:
             s._tel_read(rec)
@@ -1030,6 +1047,13 @@ class Broker:
         and bad replies are handled as in a request; the exception still propagates so
         the sample is recorded as failed."""
         s._maybe_rotate()
+        if s.tel_fabric:
+            # ordinary USER3 frames, BEFORE the scan is closed for the BMC: their failures are
+            # handled exactly as a request's (_frame), and propagate to fail the sample
+            s._tel_fabric(rec)
+            if not (s.tel_regs or s.tel_sysmon or s.tel_setup):
+                s._tel_fill(rec)
+                return
         if s.conn is None:
             s._connect()
         c = s.conn
@@ -1052,6 +1076,7 @@ class Broker:
                         rec["dies"][die][f] = TEMPS.decode_sysmon(reg, c.client.sysmon_read(dev, slr, reg))
             c.client.park_after_bmc()
             c.client.resync()
+            s._tel_fill(rec)
         except L.LinkLost as e:
             s._tel_park_later(c)
             s._link_lost(e)
@@ -1078,6 +1103,26 @@ class Broker:
             except Exception:
                 s._drop(clean=False)
             raise
+
+    def _tel_fabric(s, rec):
+        """One RD_INC of the fabric SYSMON page per die (jc_temps.FABRIC_*). A page without
+        FABRIC_ID is `absent` (an older bitstream), recorded and not an error."""
+        for die in s.chain:
+            words = s._frame(die, C.OP_RD_INC, TEMPS.FABRIC_BASE, None, TEMPS.FABRIC_WORDS)
+            f, why = TEMPS.parse_fabric(words)
+            rec["fabric"][die] = f if f is not None else {"absent": why}
+
+    def _tel_fill(s, rec):
+        """The per-die SYSMON fields: the JTAG replay's where it gave them, else the fabric's
+        current values; dies_src says which (None: neither)."""
+        for die in s.chain:
+            g, f = rec["dies"][die], rec["fabric"].get(die) or {}
+            if any(g[k] is not None for k in TEMPS.SYSMON_FIELDS):
+                rec["dies_src"][die] = "jtag"
+            elif "version" in f and any(f.get(k) is not None for k in TEMPS.SYSMON_FIELDS):
+                for k in TEMPS.SYSMON_FIELDS:
+                    g[k] = f.get(k)
+                rec["dies_src"][die] = "fabric"
 
     def _tel_setup(s, c):
         """--telemetry-setup: the bridge's per-connection setup commands (coe.BMC_SETUP_COMMANDS,
@@ -1289,6 +1334,13 @@ class Server:
                     if key.data is None:
                         conn, _ = listener.accept()
                         if s.offer(conn):
+                            # the previous client may have ended earlier in THIS round (pump),
+                            # and its closed fd number can come straight back as `conn`'s:
+                            # unregister it first, or register() raises KeyError and kills
+                            # serve (MEASURED 2026-12-03: jc_temps wrap's back-to-back clients)
+                            if reg is not None:
+                                sel.unregister(reg)
+                                reg = None
                             sel.register(conn, selectors.EVENT_READ, "client")
                             reg = conn
                     else:
@@ -1359,6 +1411,8 @@ def main(argv=None):
     p.add_argument("--telemetry-csv", help="append every telemetry sample to this CSV")
     p.add_argument("--no-telemetry-sysmon", action="store_true",
                    help="regulator reads only: no SYSMON_DRP die scans in a sample")
+    p.add_argument("--no-telemetry-fabric", action="store_true",
+                   help="no fabric SYSMON page reads (rd32 of 0x2F000) in a sample")
     p.add_argument("--no-telemetry-regulators", action="store_true",
                    help="no BMC regulator reads in a sample (SYSMON and/or setup only; bisection)")
     p.add_argument("--telemetry-setup", default="none",
@@ -1386,7 +1440,8 @@ def main(argv=None):
                     allow_image_read=a.allow_image_read, dies_label=a.dies, log=sys.stderr,
                     telemetry_secs=a.telemetry_secs, telemetry_csv=a.telemetry_csv,
                     telemetry_sysmon=not a.no_telemetry_sysmon, telemetry_setup=setup,
-                    telemetry_regulators=not a.no_telemetry_regulators)
+                    telemetry_regulators=not a.no_telemetry_regulators,
+                    telemetry_fabric=not a.no_telemetry_fabric)
         lst = listen(a.sock)
     except (L.LoadAborted, OSError, ValueError, KeyError) as e:
         print("JCBROKER_ABORT %s: %s" % (type(e).__name__, e), flush=True)
@@ -1394,6 +1449,8 @@ def main(argv=None):
     print("JCBROKER_TELEM_SETUP_PLAN %s regulators=%d sysmon=%d secs=%g"
           % (",".join(setup) or "none", not a.no_telemetry_regulators, not a.no_telemetry_sysmon,
              a.telemetry_secs), file=sys.stderr, flush=True)
+    print("JCBROKER_TELEM_FABRIC_PLAN fabric=%d base=%#x words=%d"
+          % (not a.no_telemetry_fabric, TEMPS.FABRIC_BASE, TEMPS.FABRIC_WORDS), file=sys.stderr, flush=True)
     print("JCBROKER_READY %s" % a.sock, flush=True)
     try:
         Server(br).serve(lst)

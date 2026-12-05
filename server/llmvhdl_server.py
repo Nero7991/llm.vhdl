@@ -70,11 +70,59 @@ WHAT IT IS NOT, and the UI is told so through /props and /v1/models:
     temperature, top_p and the rest are accepted and IGNORED.
   - One request at a time.  The cards (or the broker) hold one sequence; a
     second request waits for the first.
-  - No prompt cache.  Every turn re-prefills the whole conversation from
-    position 0 (about 0.17 s per token on the pair, MEASURED 2026-09-24), because
-    the GDN layers keep a recurrent state that cannot be rewound and the
-    template renders a past assistant turn differently from how it was
-    generated, so an append-only prefix match would not hold.
+  - No prompt cache, except in loop mode with --jc-loop-cache (below).  Every
+    turn re-prefills the whole conversation from position 0 (about 0.17 s per
+    token on the pair, MEASURED 2026-09-24), because the GDN layers keep a
+    recurrent state that cannot be rewound and the template renders a past
+    assistant turn differently from how it was generated, so an append-only
+    prefix match would not hold.
+
+PROMPT CACHE (loop mode, 2026-12-03; docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md).
+`--jc-loop-render as-generated` renders every past assistant turn from the exact ids this server
+generated for it (TurnStore, keyed by that request's rendered prompt ids and the reply text the
+UI sends back), followed by `<|im_end|>` and `\n`, instead of the official template's rendering
+(which drops a past turn's `<think>...</think>` block, so the held ids are never a prefix of the
+next turn's). A turn the store does not know (an edited reply, a server restart) falls back to
+the official template for the whole conversation. `--jc-loop-cache` (needs as-generated and a
+tok_loop VERSION 2 bitstream) then keeps the exact id sequence the dies hold (`held` = the
+rendered prompt + the generated ids but the last, set only after a clean finish) and, when a
+request's rendering extends it, runs jc_loop.py --continue-at len(held) --expect-runs (the
+RUN_COUNT the clean run printed) with only the delta, which leads with the unfed last id. The
+log says `cache HIT n=<held> delta=<d>` or `cache MISS <reason>`; timings report cache_n (held
+positions reused) and prompt_n (positions fed). `held` is cleared before every run starts and
+set again only by a clean finish, so a Stop, an error, a refused continue or a crash leaves it
+empty; it is memory-only, so a server restart empties it. With the held ids the server records
+the run's JCLOOP_RUNS line: each die's RUN_COUNT, the RUN_TAG that run's START latched (a random
+tag jc_loop writes before every START) and the broker's identity (pid and a per-process nonce),
+and passes all three back (--expect-runs, --expect-tag, --expect-broker). Changes the server
+cannot see are refused before anything is written, and the request is retried once as a full
+prefill (`cache MISS card refused ...`):
+  - another client's START: RUN_COUNT and RUN_TAG move (jc_loop refuses);
+  - a reload or loop reset: RUN_COUNT and RUN_TAG read 0, HOST_WROTE is set (a RUN_COUNT alone
+    could alias if another client then made exactly as many STARTs; the tag does not);
+  - a broker restart, which is how jc_bc_lane.sh rezero and scan happen: the broker identity
+    changes (jc_loop refuses). A rezero zeroes the GDN state over USER4 and moves NO position,
+    so nothing on the card can see it; it now also ends with a SEQ_RESET (jc_relink.py
+    seqreset), after which the dies refuse by position too. The identity check is
+    conservative: a restart that kept the card is a MISS as well;
+  - a host-path seam client (run_prompt, a jc_loop --dump-xout): the dies' sticky HOST_WROTE
+    (STATUS bit 19) refuses every CONTINUE until a START;
+  - positions that do not match START_POS, or a seam with ERR or a GO still running: the dies
+    refuse (CONT_REFUSED).
+Still NOT caught: a USER4 load (coe_load) into the GDN state or KV region while the SAME
+broker stays up (the spec keeps the broker and coe_load off the BMC at the same time, so this
+needs a broker that was not stopped: not a routine path). A card-side USER4 write counter is
+the complete fix and is not built.
+The cache-off arm of any comparison must use the same as-generated rendering, or the two arms
+do not feed the same sequence.
+Loop mode caps the context at the loop's PROMPT_MAX (4096 ids, rtl/tok_loop.vhd): a cache MISS
+(an edited turn, a refusal, a server restart) re-feeds the whole conversation as one prompt,
+which the loop refuses above PROMPT_MAX, so a conversation the cache let grow past it would
+fail on its first MISS. --n-ctx above it is refused in loop mode.
+The as-generated store (TurnStore) keeps every id a run streamed: with a stop string the reply
+the UI shows is cut, but the next turn renders the ids past the cut too (both cache arms alike,
+so it is not a values defect, only a difference from the official template), and a faulted run
+that streamed ids is stored as far as it went.
   - Text only: images, audio and tools are refused.
 
 Stop in the UI sends SIGTERM to run_prompt, which ends the decode after the
@@ -112,6 +160,7 @@ RUN_PROMPT = os.path.join(REPO, "server", "run_prompt")
 CHAT = {"pair": os.path.join(REPO, "hw", "fk33", "host", "fk33_chat2.sh"),
         "single": os.path.join(REPO, "hw", "fk33", "host", "fk33_chat.sh")}
 JC_N_CTX_DEFAULT = 16384   # the Jungle Cat's C_MAXPOS (manifests' hbm.card_c_maxpos)
+JC_LOOP_PROMPT_MAX = 4096  # rtl/tok_loop.vhd PROMPT_MAX: the longest prompt one loop START takes
 
 ROLE = {"system": 0, "user": 1, "assistant": 2, "tool": 3}
 
@@ -156,7 +205,7 @@ class Tok:
         tpl = L.qwen35_tok_chat_template(self.t, ctypes.byref(n))
         self.template = tpl.decode("utf-8", "replace") if tpl else ""
 
-    def chat_ids(self, msgs, enable_thinking):
+    def chat_ids(self, msgs, enable_thinking, add_generation_prompt=True):
         """msgs: [(role_int, content_str, reasoning_str_or_None)] -> list of ids."""
         keep = []
         arr = (ChatMsg * len(msgs))()
@@ -176,7 +225,8 @@ class Tok:
         cap = 4096
         while True:
             ids = (ctypes.c_int * cap)()
-            rc = self.L.qwen35_chat_tokenize(self.t, arr, len(msgs), 1, 1 if enable_thinking else 0,
+            rc = self.L.qwen35_chat_tokenize(self.t, arr, len(msgs), 1 if add_generation_prompt else 0,
+                                             1 if enable_thinking else 0,
                                              ids, cap, ctypes.byref(needed))
             if rc == -10:            # QWEN35_CHAT_E_SHORT: *needed holds the size
                 cap = needed.value + 16
@@ -192,6 +242,60 @@ class Tok:
             buf = ctypes.create_string_buffer(-n)
             n = self.L.qwen35_tok_piece(self.t, tid, buf, -n, 0)
         return buf.raw[:max(n, 0)]
+
+
+# --------------------------------------------------------------------------
+# As-generated rendering (loop mode, --jc-loop-render as-generated)
+# --------------------------------------------------------------------------
+class TurnStore:
+    """The exact ids generated for each reply, keyed by the ids of the prompt it answered and
+    the reply text as the UI sent it to us (exact, then whitespace-stripped). Memory only."""
+
+    def __init__(self):
+        self.d = {}
+
+    @staticmethod
+    def _k(prompt_ids, text):
+        return (len(prompt_ids), hash(tuple(prompt_ids)), tuple(prompt_ids[-8:]), text)
+
+    def put(self, prompt_ids, text, gen_ids):
+        for t in (text, text.strip()):
+            self.d[self._k(prompt_ids, t)] = list(gen_ids)
+
+    def get(self, prompt_ids, text):
+        for t in (text, text.strip()):
+            g = self.d.get(self._k(prompt_ids, t))
+            if g is not None:
+                return g
+        return None
+
+
+def render_as_generated(tok, msgs, thinking, store):
+    """(ids, None) with every past assistant turn rendered as generated: the official template
+    for each run of non-assistant messages (with its generation prompt), then that turn's
+    generated ids (without a trailing eos), `<|im_end|>` and `\n`. (official ids, why) when a
+    turn is unknown or the shape is not user/assistant alternation, which the official template
+    renders instead (the cache then misses on ids). A first turn is the official rendering."""
+    nl = tok.chat_ids([(ROLE["user"], "x", None)], thinking, add_generation_prompt=False)[-1]
+    ids, i, n = [], 0, len(msgs)
+    while i < n:
+        j = i
+        while j < n and msgs[j][0] != ROLE["assistant"]:
+            j += 1
+        if j == n:
+            if i == j:
+                break
+            ids += tok.chat_ids(msgs[i:j] if i else msgs, thinking)
+            return ids, None
+        if i == j:
+            return tok.chat_ids(msgs, thinking), "two assistant turns in a row at message %d" % j
+        ids += tok.chat_ids(msgs[i:j], thinking)
+        gen = store.get(ids, msgs[j][1])
+        if gen is None:
+            return tok.chat_ids(msgs, thinking), "unknown assistant turn at message %d" % j
+        ids += [g for g in gen if g != tok.eos] + [tok.eos, nl]
+        i = j + 1
+    return tok.chat_ids(msgs, thinking), "the conversation ends with an assistant turn"
 
 
 # --------------------------------------------------------------------------
@@ -294,30 +398,44 @@ def jc_loop_open_once(a):
                          % (r.returncode, r.stdout[-2000:], r.stderr[-2000:]))
 
 
-def jc_loop_script(a, ids, max_new, stop_id):
+def jc_loop_script(a, ids, max_new, stop_id, cont_at=None, held=None, req=None):
     """The bash script run over ssh on the BC-250: writes the prompt ids, records jc_loop's
     pid for Stop, then execs jc_loop.py with its own stdout/stderr redirected to a remote log
-    (fd 3, saved before the redirect, carries the streamed ids back over the ssh channel)."""
+    (fd 3, saved before the redirect, carries the streamed ids back over the ssh channel).
+    cont_at/held (the prompt cache): `ids` is then the delta, fed from position cont_at; `held`
+    is the held run's JCLOOP_RUNS record (runs, tag, broker), passed back as expectations.
+    req: a `UI_REQ <req>` line is written to the log first, so the log tail of THIS request
+    can be told from an earlier one's."""
     dirq = shlex.quote(a.jc_loop_dir)
     body = "".join("%d\n" % i for i in ids)
+    rows = ("--synthetic" if getattr(a, "jc_loop_synthetic", False)
+            else "--mv4i %s" % shlex.quote(a.jc_loop_emb))
+    cont = ""
+    if cont_at is not None:
+        cont = " --continue-at %d" % cont_at
+        if held:
+            cont += " --expect-runs %s" % ",".join("%d" % r for r in held["runs"])
+            cont += " --expect-tag %s" % shlex.quote(held["tag"])
+            cont += " --expect-broker %s" % shlex.quote(held["broker"])
     lines = [
         "DIR=%s" % dirq,
         "cat > \"$DIR/ui_req.ids\" <<'EOF'",
         body + "EOF",
         "echo $$ > \"$DIR/ui_loop.pid\"",
         "exec 3>&1 >>\"$DIR/ui_loop.log\" 2>&1",
+    ] + (["echo \"UI_REQ %s\"" % req] if req else []) + [
         "cd \"$DIR\"",
         "exec %s tools/jc/jc_loop.py --sock %s --die %s --die2 %s --prompt \"$DIR/ui_req.ids\" "
-        "--max-new %d --stop %d --mv4i %s --ids-out \"$DIR/ui_last.ids\" --resend-max 1000 "
+        "--max-new %d --stop %d %s --ids-out \"$DIR/ui_last.ids\" --resend-max 1000 "
         "--ids-stream /dev/fd/3%s"
         % (shlex.quote(a.jc_loop_python), shlex.quote(a.jc_loop_sock), shlex.quote(a.jc_die0),
-           shlex.quote(a.jc_die1), max_new, stop_id, shlex.quote(a.jc_loop_emb),
+           shlex.quote(a.jc_die1), max_new, stop_id, rows,
            ((" --row-src gather --emb-base %#x" % a.jc_emb_base)
             if getattr(a, "jc_loop_row_src", "host") == "gather" else "")
            + (" --relay fast" if getattr(a, "jc_loop_relay", "legacy") == "fast" else "")
            + (" --phase-log \"$DIR/ui_phase.jsonl\"" if getattr(a, "jc_loop_phase_log", False) else "")
            + (" --resend-policy needed" if getattr(a, "jc_loop_resend_policy", "always") == "needed" else "")
-           + (" --temps --temps-run ui" if getattr(a, "jc_loop_temps", False) else "")),
+           + (" --temps --temps-run ui" if getattr(a, "jc_loop_temps", False) else "") + cont),
     ]
     return "\n".join(lines) + "\n"
 
@@ -330,6 +448,13 @@ class Engine:
         self.n = 0
         self.busy_since = None
         os.makedirs(a.run_dir, exist_ok=True)
+        # the prompt cache (loop mode): the exact ids the dies hold, the held run's JCLOOP_RUNS
+        # record (RUN_COUNT per die, RUN_TAG, broker identity), and why there is nothing held
+        # (memory only: a restart empties it)
+        self.store = TurnStore()
+        self.held = None
+        self.held_runs = None
+        self.miss_why = "nothing held (server start)"
 
     def generate(self, ids, max_new, on_id, should_stop):
         """Run one sequence on the card(s).  on_id(tid) per generated id.
@@ -350,7 +475,7 @@ class Engine:
         with open(pf, "w") as f:
             f.write("".join("%d\n" % i for i in ids))
         if self.a.mode == "jc" and self.a.jc_loop_host:
-            return self._run_jc_loop(d, ids, max_new, on_id, should_stop)
+            return self._run_jc_loop_cached(d, ids, max_new, on_id, should_stop)
         r, w = os.pipe()
         if self.a.mode == "jc":
             env = dict(os.environ)
@@ -417,15 +542,104 @@ class Engine:
 
     # -- jc loop mode: jc_loop.py on the BC-250, driven over ssh ----------
     STOP_WAIT_S = 15.0
+    REFUSAL = re.compile(r"CONT_REFUSED|has no CONTINUE|RUN_COUNT \d+, expected|RUN_TAG 0x[0-9a-f]+, expected|"
+                         r"broker changed")
 
-    def _run_jc_loop(self, d, ids, max_new, on_id, should_stop):
+    def log(self, msg):
+        sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+
+    def _cache_decide(self, ids):
+        """(cont_at, why): cont_at = len(held) on an exact-prefix extension, else None and why."""
+        if not self.a.jc_loop_cache:
+            return None, None
+        if self.held is None:
+            return None, self.miss_why
+        h = self.held
+        k = next((k for k in range(min(len(ids), len(h))) if ids[k] != h[k]), None)
+        if k is not None:
+            return None, "diverges at position %d of %d held" % (k, len(h))
+        if len(ids) <= len(h):
+            return None, "not an extension (%d ids rendered, %d held)" % (len(ids), len(h))
+        return len(h), None
+
+    def _runs_of(self, tail, req):
+        """This request's JCLOOP_RUNS record: {"runs": [die0, die1], "tag": "0x...", "broker": id},
+        or None when it is missing or names no tag or no broker (nothing to check a continue by)."""
+        got = {}
+        for l in this_request(tail, req).splitlines():
+            if l.startswith("JCLOOP_RUNS "):
+                got = dict(f.split("=", 1) for f in l.split()[1:] if "=" in f)
+        try:
+            rec = {"runs": [int(got[self.a.jc_die0]), int(got[self.a.jc_die1])],
+                   "tag": got["tag"], "broker": got["broker"]}
+        except (KeyError, ValueError):
+            return None
+        if not re.match(r"^0x[0-9a-f]{8}$", rec["tag"]) or rec["broker"] == "none":
+            return None
+        return rec
+
+    def _run_jc_loop_cached(self, d, ids, max_new, on_id, should_stop):
+        """Loop mode with the prompt cache (--jc-loop-cache), or without it a plain full run.
+        `held` is cleared before the run starts and set again only by a clean finish."""
+        cont_at, why = self._cache_decide(ids)
+        runs = self.held_runs
+        self.held, self.held_runs = None, None
+        self.miss_why = "the previous run did not finish cleanly"
+        if self.a.jc_loop_cache:
+            if cont_at is not None:
+                self.log("cache HIT n=%d delta=%d run %s" % (cont_at, len(ids) - cont_at, d))
+            else:
+                self.log("cache MISS %s; full prefill of %d ids, run %s" % (why, len(ids), d))
+        if cont_at is not None:          # prompt.ids (written by _run) holds the full rendering
+            with open(os.path.join(d, "delta.ids"), "w") as f:
+                f.write("".join("%d\n" % i for i in ids[cont_at:]))
+        cache_n = 0
+        try:
+            if cont_at is not None:
+                try:
+                    facts = self._run_jc_loop(d, ids[cont_at:], max_new, on_id, should_stop,
+                                              cont_at, runs)
+                    cache_n = cont_at
+                except CardError as e:
+                    f0 = e.args[1]
+                    # only THIS request's lines: the log tail also holds earlier requests'
+                    m = self.REFUSAL.search(f0.get("log_this", ""))
+                    if f0.get("ids") or not m:
+                        raise
+                    self.log("cache MISS card refused continue at %d (%s); full prefill of %d ids, run %s"
+                             % (cont_at, m.group(0), len(ids), d))
+                    d2 = os.path.join(d, "full")
+                    os.makedirs(d2)
+                    facts = self._run_jc_loop(d2, ids, max_new, on_id, should_stop)
+                    facts["refused"] = True
+            else:
+                facts = self._run_jc_loop(d, ids, max_new, on_id, should_stop)
+        except CardError:
+            self.miss_why = "the previous run failed"
+            raise
+        facts["cache_n"] = cache_n
+        facts["fed_n"] = len(ids) - cache_n
+        got = facts["ids"]
+        if facts["termed"]:
+            self.miss_why = "the previous run was stopped (Stop or a stop string)"
+        elif facts["rc"] == 0 and got:
+            self.held = list(ids) + got[:-1]
+            self.held_runs = self._runs_of(facts.get("log_tail", ""), os.path.basename(facts["dir"]))
+            if self.a.jc_loop_cache and self.held_runs is None:
+                self.held = None
+                self.miss_why = ("the previous run printed no usable JCLOOP_RUNS (not a VERSION 2 "
+                                 "bitstream, no RUN_TAG read back, or no broker identity)")
+        return facts
+
+    def _run_jc_loop(self, d, ids, max_new, on_id, should_stop, cont_at=None, held=None):
         """Launch `ssh HOST bash -s` running jc_loop_script()'s script; ids arrive on the
         ssh process's own stdout (fd 3 in the remote script), one per line, read the same
         way the non-loop path reads its pipe. Stop runs a second, short-lived ssh call that
         kills jc_loop's pid remotely, then waits for the main ssh to exit (falling back to a
         local terminate() after STOP_WAIT_S)."""
         t0 = time.time()
-        script = jc_loop_script(self.a, ids, max_new, self.tok.eos)
+        script = jc_loop_script(self.a, ids, max_new, self.tok.eos, cont_at, held,
+                                os.path.basename(d))
         ssh_argv = shlex.split(self.a.jc_loop_ssh_cmd) + [self.a.jc_loop_host, "bash", "-s"]
         with open(os.path.join(d, "stdout.txt"), "wb") as so, \
              open(os.path.join(d, "stderr.txt"), "wb") as se:
@@ -487,9 +701,14 @@ class Engine:
         err_and_tail = (err + "\n" + log_tail) if log_tail else err
         facts = {"rc": rc, "dir": d, "ids": got, "t0": t0, "t_first": t_first,
                  "t_last": t_last, "t_end": time.time(), "termed": termed,
-                 "stdout_tail": out[-2000:], "stderr_tail": err_and_tail[-2000:]}
+                 "stdout_tail": out[-2000:], "stderr_tail": err_and_tail[-2000:],
+                 "cont_at": cont_at}
+        with open(os.path.join(d, "out.ids"), "w") as f:     # what this run streamed, in order
+            f.write("".join("%d\n" % i for i in got))
         with open(os.path.join(d, "facts.json"), "w") as f:
             json.dump({k: v for k, v in facts.items() if k != "ids"} | {"n_ids": len(got)}, f, indent=1)
+        facts["log_tail"] = log_tail
+        facts["log_this"] = this_request(log_tail, os.path.basename(d))
         if rc != 0 and not termed:
             raise CardError(summarise_failure(err_and_tail, out, rc, d, self.a.mode), facts)
         return facts
@@ -514,11 +733,22 @@ class Engine:
         except (OSError, subprocess.TimeoutExpired):
             pass   # best effort: the STOP_WAIT_S local terminate() still covers it
 
+    LOG_FROM_MARK_BYTES = 60000
+
     def _fetch_remote_log_tail(self, d):
         """One more ssh call, after the run, so a failure is diagnosable even though the
-        remote jc_loop.py's own stdout/stderr never crossed the ssh channel (fd 3 did)."""
+        remote jc_loop.py's own stdout/stderr never crossed the ssh channel (fd 3 did).
+        Fetched from THIS request's `UI_REQ <req>` marker (the marker line, then the last
+        LOG_FROM_MARK_BYTES of what follows it), so a run that printed many lines (RESENDs on a
+        bad lane) still returns its JCLOOP_RUNS line and its refusal text (pcont review M6);
+        without the marker, the last 4000 bytes as before."""
         dirq = shlex.quote(self.a.jc_loop_dir)
-        script = "tail -c 4000 %s/ui_loop.log 2>/dev/null || true\n" % dirq
+        mark = "UI_REQ %s" % os.path.basename(d)
+        script = ('L=%s/ui_loop.log\n'
+                  'n=$(grep -nxF %s "$L" 2>/dev/null | tail -1 | cut -d: -f1)\n'
+                  'if [ -n "$n" ]; then echo %s; tail -n +$((n + 1)) "$L" | tail -c %d; '
+                  'else tail -c 4000 "$L" 2>/dev/null || true; fi\n'
+                  % (dirq, shlex.quote(mark), shlex.quote(mark), self.LOG_FROM_MARK_BYTES))
         ssh_argv = shlex.split(self.a.jc_loop_ssh_cmd) + [self.a.jc_loop_host, "bash", "-s"]
         try:
             r = subprocess.run(ssh_argv, input=script.encode(), capture_output=True, timeout=15)
@@ -528,6 +758,14 @@ class Engine:
         with open(os.path.join(d, "ui_loop_log_tail.txt"), "w") as f:
             f.write(tail)
         return tail
+
+
+def this_request(tail, req):
+    """The part of the remote ui_loop.log tail after this request's `UI_REQ <req>` line ("" if
+    the marker is not in the tail): the tail also holds earlier requests' lines."""
+    lines = tail.splitlines()
+    mark = [k for k, l in enumerate(lines) if l.strip() == "UI_REQ %s" % req]
+    return "\n".join(lines[mark[-1] + 1:]) if mark else ""
 
 
 def summarise_failure(err, out, rc, d, mode):
@@ -730,7 +968,12 @@ class Handler(BaseHTTPRequestHandler):
         kw = req.get("chat_template_kwargs") or {}
         thinking = bool(kw.get("enable_thinking", a.thinking))
         try:
-            ids = tok.chat_ids(msgs, thinking)
+            if getattr(a, "jc_loop_render", "template") == "as-generated":
+                ids, render_why = render_as_generated(tok, msgs, thinking, eng.store)
+                if render_why:
+                    self.log_message("render: official template (%s)", render_why)
+            else:
+                ids = tok.chat_ids(msgs, thinking)
         except ValueError as e:
             return self._err(400, "chat template refused the conversation: %s" % e)
         n_prompt = len(ids)
@@ -807,11 +1050,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._err(503, fail, "server_error")
         emit(shaper.feed(dec.decode(b"", final=True), final=True))
+        if facts.get("ids"):          # as-generated rendering: this reply's exact ids
+            eng.store.put(ids, "".join(st["content"]), facts["ids"])
         if fail:
             emit([("c", "\n\n[llm.vhdl: generation stopped by a card fault. %s]" % fail)])
         finish = "stop" if (st["eos"] or shaper.stopped or fail) else "length"
         tf, tl = facts.get("t_first"), facts.get("t_last")
-        timings = {"prompt_n": n_prompt, "cache_n": 0,
+        timings = {"prompt_n": facts.get("fed_n", n_prompt), "cache_n": facts.get("cache_n", 0),
                    "prompt_ms": ((tf or facts["t_end"]) - facts["t0"]) * 1000.0,
                    "predicted_n": st["n_gen"] + (1 if st["eos"] else 0),
                    "predicted_ms": ((tl - tf) * 1000.0) if tf and tl else 0.0}
@@ -819,8 +1064,9 @@ class Handler(BaseHTTPRequestHandler):
             timings["predicted_per_second"] = (timings["predicted_n"] - 1) * 1000.0 / timings["predicted_ms"]
         usage = {"prompt_tokens": n_prompt, "completion_tokens": timings["predicted_n"],
                  "total_tokens": n_prompt + timings["predicted_n"]}
-        self.log_message("chat: prompt %d ids, %d generated, finish %s%s, prefill+setup %.1f s, "
-                         "%.2f tok/s, run %s", n_prompt, timings["predicted_n"], finish,
+        self.log_message("chat: prompt %d ids (cache_n %d, fed %d), %d generated, finish %s%s, "
+                         "prefill+setup %.1f s, %.2f tok/s, run %s", n_prompt, timings["cache_n"],
+                         timings["prompt_n"], timings["predicted_n"], finish,
                          " (client went away, stopped by SIGTERM)" if st["gone"] else "",
                          timings["prompt_ms"] / 1000.0, timings.get("predicted_per_second", 0.0),
                          facts["dir"])
@@ -896,13 +1142,34 @@ def main():
                          "always). `needed` skips the RESEND on a die-B link-down when B already holds "
                          "every frame die A can have sent, and adds a stall watchdog "
                          "(docs/debugging/2026-12-02_jc-lane-linkdown-analysis.md)")
+    ap.add_argument("--jc-loop-render", choices=("template", "as-generated"), default="template",
+                    help="loop mode: how past assistant turns are rendered (default template, the "
+                         "official one). `as-generated` renders each from the exact ids this server "
+                         "generated for it (the prompt cache needs it; see PROMPT CACHE above)")
+    ap.add_argument("--jc-loop-cache", action="store_true",
+                    help="loop mode: the prompt cache (needs --jc-loop-render as-generated and a tok_loop "
+                         "VERSION 2 bitstream): a request whose rendering extends what the dies hold "
+                         "feeds only the delta (jc_loop.py --continue-at)")
+    ap.add_argument("--jc-loop-synthetic", action="store_true",
+                    help=argparse.SUPPRESS)  # tests: jc_loop.py --synthetic instead of --mv4i
     ap.add_argument("--jc-loop-ssh-cmd", default="ssh -o BatchMode=yes",
                     help=argparse.SUPPRESS)  # tests point this at a local fake ssh
     a = ap.parse_args()
+    if a.jc_loop_cache and (not a.jc_loop_host or a.jc_loop_render != "as-generated"):
+        raise SystemExit("llmvhdl_server: --jc-loop-cache needs --jc-loop-host and --jc-loop-render "
+                         "as-generated (the official template's past turns are never a prefix)")
+    if a.jc_loop_render != "template" and not a.jc_loop_host:
+        raise SystemExit("llmvhdl_server: --jc-loop-render needs --jc-loop-host")
     if a.jc_loop_resend_policy == "needed" and a.jc_loop_relay != "fast":
         raise SystemExit("llmvhdl_server: --jc-loop-resend-policy needed needs --jc-loop-relay fast")
     if a.n_ctx is None:
         a.n_ctx = JC_N_CTX_DEFAULT if a.mode == "jc" else 65536
+        if a.jc_loop_host:
+            a.n_ctx = JC_LOOP_PROMPT_MAX
+    elif a.jc_loop_host and a.n_ctx > JC_LOOP_PROMPT_MAX:
+        raise SystemExit("llmvhdl_server: --n-ctx %d is above the loop's PROMPT_MAX (%d ids, rtl/tok_loop.vhd): "
+                         "in loop mode a conversation must fit one START, because a cache MISS or a "
+                         "cache-off turn re-feeds all of it as one prompt" % (a.n_ctx, JC_LOOP_PROMPT_MAX))
     if not os.path.isfile(a.lib):
         raise SystemExit("llmvhdl_server: %s is missing; run `make -C server libqwen35chat.so`" % a.lib)
     if not os.path.isfile(os.path.join(a.ui_dir, "index.html")):

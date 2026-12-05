@@ -1631,12 +1631,323 @@ def test_n2_lever_card_is_jc_compares_with_the_stamp_row_present_only_when_on(tm
         assert G.card_is_jc(str(f), env)[0] is want, (env, want)
 
 
+# ---- 2026-12-03: JC_SYSMON, the fabric SYSMON readout -----------------------------------------
+# sha256[:16] of the N2 card (every lever on, JC_BG_LEVERS=1), MEASURED 2026-12-03 from the
+# generator BEFORE this change (git archive 568de9bb into a scratch tree, the same _outputs()); with
+# every pin above they pin each card configuration this repo builds, with JC_SYSMON off.
+_N2ON = dict(_N1ON, JC_BG_LEVERS="1")
+_SYSMON_OFF_SHA = {("n2on", "tcl"): "5e2e291e1c0d56a3", ("n2on", "xdc"): "0a384216064f0e61",
+                   ("n2on", "top"): "2cff8cfe73de4854"}
+
+
+def _all_pinned_envs():
+    return (list(_OFF_ENVS.items()) + list(_SWG_OFF_ENVS.items()) + [("swgon", _SWGON)]
+            + [("normon", _NORMON), ("n1on", _N1ON), ("n2on", _N2ON)])
+
+
+def _pin(name, kind):
+    for tab in (_OFF_SHA, _SWG_OFF_SHA, _NORM_OFF_SHA, _N1_OFF_SHA, _N2_OFF_SHA, _SYSMON_OFF_SHA):
+        if (name, kind) in tab:
+            return tab[(name, kind)]
+    raise KeyError((name, kind))
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_sysmon_off_cards_are_byte_identical_to_before(value):
+    for name, env in _all_pinned_envs():
+        e = dict(env) if value is None else dict(env, JC_SYSMON=value)
+        for kind, t in _outputs(e).items():
+            assert _sha16(t) == _pin(name, kind), (name, kind, value)
+
+
+def test_sysmon_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs",
+                        lambda env=None: real(env) + [("env", "JC_SYSMON", None)])
+    for kind, t in _outputs(_N2ON).items():
+        assert _sha16(t) != _SYSMON_OFF_SHA[("n2on", kind)], kind
+
+
+@pytest.mark.parametrize("name", ["default", "split", "n2on"])
+def test_sysmon_on_adds_exactly_the_bd_config_and_the_two_locs(name):
+    base = dict(_all_pinned_envs())[name]
+    on, off = _outputs(dict(base, JC_SYSMON="1")), _outputs(base)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        code = [l for l in added if l.strip() and not re.match(r"^(#|--)", l)]
+        assert all(re.match(r"^(#|--)", l) for l in removed), (kind, removed)
+        assert any(re.search(r"env\s+JC_SYSMON\s*=\s*1$", l) for l in added), (kind, added)
+        if kind == "tcl":
+            assert code == [
+                "set_property -dict [list CONFIG.HAS_SYSMON {true} CONFIG.SM_CLK_MHZ {200}] [get_bd_cells tok]",
+                "foreach {k v} {HAS_SYSMON true SM_CLK_MHZ 200} { jcc_want tok $k $v }"], code
+        elif kind == "xdc":
+            assert code == [
+                "set_property LOC SYSMONE4_X0Y0 [get_cells -hier -filter {NAME =~ *tok/*u_sm0 && "
+                "REF_NAME == SYSMONE4}]   ;# SLR0, master",
+                "set_property LOC SYSMONE4_X0Y1 [get_cells -hier -filter {NAME =~ *tok/*u_sm1 && "
+                "REF_NAME == SYSMONE4}]   ;# SLR1, SSIT slave 0"], code
+        else:
+            assert code == [], code
+
+
+def test_sysmon_clock_reaches_the_bd():
+    t = G.render_tcl(P, 250, {"JC_SYSMON": "1"})
+    assert "CONFIG.SM_CLK_MHZ {250}" in t and "SM_CLK_MHZ 250} { jcc_want tok" in t
+    assert "HAS_SYSMON" not in G.render_tcl(P, 250, {})
+
+
+def test_sysmon_knob_values_and_stamp():
+    assert G.sysmon_on({}) is False and G.sysmon_on({"JC_SYSMON": "0"}) is False
+    assert G.sysmon_on({"JC_SYSMON": "1"}) is True
+    assert ("env", "JC_SYSMON", "1") in G.stamp_inputs({"JC_SYSMON": "1"})
+    assert all(n != "JC_SYSMON" for _, n, _ in G.stamp_inputs({}))
+    # no FK33_* consequence: the card top's generics are not touched
+    assert G.jc_card_env({"JC_SYSMON": "1"}) == G.jc_card_env({})
+    with pytest.raises(SystemExit) as e:
+        G.sysmon_on({"JC_SYSMON": "2"})
+    assert "JC_SYSMON='2'; it is 0 or 1" in str(e.value)
+
+
+def test_sysmon_sites_and_census_pattern_agree_with_build_card():
+    # the census proc (hw/jc/card/jccard_sysmon.tcl) and the XDC must name the same cells and sites
+    t = open(os.path.join(os.path.dirname(os.path.abspath(G.__file__)), "jccard_sysmon.tcl")).read()
+    for inst, site, _ in G.SYSMON_SITES:
+        assert G.sysmon_cell_pat(inst) in t, inst
+        assert site in t, site
+    # and the RTL instance labels are the ones the patterns end in
+    prim = open(os.path.join(G.REPO, "hw", "jc", "sysmon", "rtl", "jc_sysmon_prim.vhd")).read()
+    for inst, _, _ in G.SYSMON_SITES:
+        assert re.search(r"^\s*%s\s*:\s*SYSMONE4\b" % inst, prim, re.M), inst
+
+
+# ---- 2026-12-03: JC_TOK_CONT, the token loop's CONTINUE mode (the prompt cache) -------------
+# The N2 card's pin is _SYSMON_OFF_SHA's (the same generator before both knobs, 568de9bb; the
+# pcont track MEASURED the same three hashes independently). With every pin above they pin each
+# card this repo builds with JC_TOK_CONT off, and with JC_SYSMON off too.
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_tok_cont_off_cards_are_byte_identical_to_before(value):
+    for name, env in _all_pinned_envs():
+        e = dict(env) if value is None else dict(env, JC_TOK_CONT=value)
+        for kind, t in _outputs(e).items():
+            assert _sha16(t) == _pin(name, kind), (name, kind, value)
+
+
+def test_tok_cont_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs", lambda env=None: real(env) + [("env", "JC_TOK_CONT", None)])
+    for kind, t in _outputs(_N2ON).items():
+        assert _sha16(t) != _pin("n2on", kind), kind
+
+
+_TC_CODE = ["set_property CONFIG.TOK_CONTINUE {true} [get_bd_cells tok]", "jcc_want tok TOK_CONTINUE true"]
+
+
+@pytest.mark.parametrize("name", ["default", "n2on"])
+def test_tok_cont_on_adds_the_stamp_row_and_the_tok_cell_config_only(name):
+    base = dict(_all_pinned_envs())[name]
+    on, off = _outputs(dict(base, JC_TOK_CONT="1")), _outputs(base)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in removed), (kind, removed)
+        code = [l for l in added if l.strip() and not re.match(r"^\s*(#|--)", l)]
+        assert any(re.search(r"env\s+JC_TOK_CONT\s*=\s*1$", l) for l in added), (kind, added)
+        if kind == "tcl":
+            assert code == _TC_CODE, code
+            k = b.index(_TC_CODE[1])
+            assert b[k - 1] == _TC_CODE[0] and b[k - 4].startswith("foreach {k v} {N_EMBD"), b[k - 4:k + 1]
+        else:
+            assert code == [], (kind, code)
+
+
+def test_tok_cont_and_sysmon_together_add_both_and_nothing_else():
+    base = _N2ON
+    both = _outputs(dict(base, JC_TOK_CONT="1", JC_SYSMON="1"))["tcl"].split("\n")
+    sm = _outputs(dict(base, JC_SYSMON="1"))["tcl"].split("\n")
+    code = [l for l in both if l not in sm and l.strip() and not re.match(r"^\s*#", l)]
+    assert code == _TC_CODE, code
+    assert "CONFIG.HAS_SYSMON {true}" in "\n".join(both)
+
+
+def test_tok_cont_flag_values():
+    assert G.tok_cont({}) is False and G.tok_cont({"JC_TOK_CONT": "0"}) is False
+    assert G.tok_cont({"JC_TOK_CONT": "1"}) is True
+    assert ("env", "JC_TOK_CONT", "1") in G.stamp_inputs({"JC_TOK_CONT": "1"})
+    assert all(n != "JC_TOK_CONT" for _, n, _ in G.stamp_inputs({}))
+    with pytest.raises(SystemExit) as e:
+        G.tok_cont({"JC_TOK_CONT": "2"})
+    assert "JC_TOK_CONT='2'; it is 0 or 1" in str(e.value)
+    # it reaches nothing of gen_fk33_card.py's: the card wrapper's environment is unchanged
+    assert G.jc_card_env(dict(_N2ON, JC_TOK_CONT="1")) == G.jc_card_env(_N2ON)
+
+
+# ---- 2026-12-03: JC_IDLE_PWR / JC_GT_PD / JC_HBM_SR, the idle-power levers -----------------
+# (spec docs/superpowers/specs/2026-12-03-jc-idle-power-design.md section 3). Off, every pinned
+# card is byte-identical (the pins above); on, the changes are the ones named here.
+_IP_KNOBS = ("JC_IDLE_PWR", "JC_GT_PD", "JC_HBM_SR")
+_IPON = dict(_N2ON, JC_SYSMON="1", JC_IDLE_PWR="1")
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_idle_pwr_off_cards_are_byte_identical_to_before(value):
+    for name, env in _all_pinned_envs():
+        e = dict(env) if value is None else dict(env, **{k: value for k in _IP_KNOBS})
+        for kind, t in _outputs(e).items():
+            assert _sha16(t) == _pin(name, kind), (name, kind, value)
+
+
+@pytest.mark.parametrize("knob", _IP_KNOBS)
+def test_idle_pwr_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch, knob):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs", lambda env=None: real(env) + [("env", knob, None)])
+    for kind, t in _outputs(_N2ON).items():
+        assert _sha16(t) != _pin("n2on", kind), (knob, kind)
+
+
+def test_idle_pwr_knob_values_refusals_and_stamp():
+    assert G.idle_pwr({}) is False and G.gt_pd({}) is False and G.hbm_sr({}) is False
+    assert G.idle_pwr(_IPON) is True and G.hbm_sr({"JC_HBM_SR": "1"}) is True
+    assert G.gt_pd(dict(_IPON, JC_GT_PD="1")) is True
+    for bad, fn, msg in ((dict(_N2ON, JC_IDLE_PWR="1"), G.idle_pwr, "JC_IDLE_PWR=1 needs JC_SYSMON=1"),
+                         ({"JC_SYSMON": "1", "JC_IDLE_PWR": "1"}, G.idle_pwr, "JC_IDLE_PWR=1 needs JC_B_LEVERS=1"),
+                         (dict(_N2ON, JC_SYSMON="1", JC_GT_PD="1"), G.gt_pd, "JC_GT_PD=1 needs JC_IDLE_PWR=1"),
+                         (dict(_IPON, JC_IDLE_PWR="2"), G.idle_pwr, "it is 0 or 1"),
+                         ({"JC_HBM_SR": "yes"}, G.hbm_sr, "it is 0 or 1")):
+        with pytest.raises(SystemExit) as e:
+            fn(bad)
+        assert msg in str(e.value), (bad, e.value)
+    on = dict(_IPON, JC_GT_PD="1", JC_HBM_SR="1")
+    rows = G.stamp_inputs(on)
+    for k in _IP_KNOBS:
+        assert ("env", k, "1") in rows, k
+        assert all(n != k for _, n, _ in G.stamp_inputs(_N2ON)), k
+    # no FK33_* consequence: the card wrapper's environment is unchanged
+    assert G.jc_card_env(on) == G.jc_card_env(_N2ON)
+
+
+def _code(t):
+    return [l for l in t.split("\n") if l.strip() and not re.match(r"^\s*(#|--)", l)]
+
+
+def test_hbm_sr_alone_adds_the_timer_on_all_16_controllers_and_nothing_else():
+    for base in (dict(_all_pinned_envs())["default"], _N2ON):
+        on, off = _outputs(dict(base, JC_HBM_SR="1")), _outputs(base)
+        for kind in on:
+            a, b = _code(off[kind]), _code(on[kind])
+            added = [l for l in b if l not in a]
+            assert [l for l in a if l not in b] == [], kind
+            if kind != "tcl":
+                assert added == [], (kind, added)
+                continue
+            assert len(added) == 4, added
+            sp = added[0]
+            for m in range(16):
+                assert ("CONFIG.USER_MC%d_IDLE_ENTR_SELF_REFRESH_MODE {0x00100000} "
+                        "CONFIG.USER_MC%d_TEMP_CTRL_SELF_REF_INTVL {true}" % (m, m)) in sp, m
+            assert sp.endswith("[get_bd_cells hbm]")
+            assert "  jcc_want hbm USER_MC${m}_IDLE_ENTR_SELF_REFRESH_MODE 0x00100000" in added
+
+
+def test_idle_pwr_on_moves_exactly_the_six_gated_pins_and_adds_the_controller():
+    on = G.render_tcl(P, G.CLK_CORE_DEFAULT, _IPON)
+    off = G.render_tcl(P, G.CLK_CORE_DEFAULT, dict(_N2ON, JC_SYSMON="1"))
+    con, coff = _code(on), _code(off)
+    removed = [l for l in coff if l not in con]
+    # the six always-on clock lines, the constant into the reset root, ctl->axil2eng, tok->seam
+    want_removed = {"connect_bd_net [get_bd_pins %s] [get_bd_pins %s]" % (a, s)
+                    for a, _, s in G.gated_pins()}
+    assert want_removed <= set(removed), sorted(want_removed - set(removed))
+    # + the reset constant, ctl->axil2eng, tok->seam, the five address lines, the segment-count
+    # table and the module_ref count (2 lines): 17 in all
+    assert len(removed) == len(want_removed) + 11, removed
+    for l in ("connect_bd_net [get_bd_pins one/dout] [get_bd_pins aclk_reset/ext_reset_in]",
+              "connect_bd_intf_net [get_bd_intf_pins ctl/m_axil] [get_bd_intf_pins axil2eng/S00_AXI]",
+              "connect_bd_intf_net [get_bd_intf_pins tok/m_seam] [get_bd_intf_pins fk33_seam_0/s_axi]"):
+        assert l in removed, l
+    # the host map: pwr takes ctl's whole 256K window and re-serves the four segments unmoved
+    asp = "-target_address_space [get_bd_addr_spaces %s] [get_bd_addr_segs {%s}]"
+    for off_, rng, sp, seg in (("0x00000000", "256K", "ctl/m_axil", "pwr/s_axil/reg0"),
+                               ("0x00012000", "4K", "pwr/m_axil", "eng/s_axi/reg0"),
+                               ("0x00013000", "4K", "pwr/m_axil", "eng/s_axix/reg0"),
+                               ("0x0000E000", "4K", "pwr/m_axil", "tok/s_host/reg0"),
+                               ("0x00020000", "64K", "pwr/m_axil", "tok/s_ctl/reg0"),
+                               ("0x00000000", "4K", "tok/m_seam", "pwr/s_seam/reg0"),
+                               ("0x00000000", "4K", "pwr/m_seam", "fk33_seam_0/s_axi/reg0")):
+        assert ("assign_bd_address -offset %s -range %s " % (off_, rng) + asp % (sp, seg)) in con, (sp, seg)
+    assert "if {$_nmr != 9} {" in con and "if {$_nmr != 8} {" in coff
+    for a, g, s in G.gated_pins():
+        assert "connect_bd_net [get_bd_pins %s] [get_bd_pins %s]" % (g, s) in con, (g, s)
+    # the three enables, each to its own twin
+    for ce, pin in (("ce_core", G.GCORE), ("ce_a", G.GACLK_A), ("ce_b", G.GBCLK)):
+        assert "connect_bd_net [get_bd_pins pwr/%s] [get_bd_pins %s_ce]" % (ce, pin) in con
+    # the twins: three, Buffer_with_CE, each checked against its source CLKOUT
+    # (cell, outputs used before, always-on CLKOUT, gated CLKOUT): jccard_idlepwr.tcl's pairs
+    assert re.findall(r"^jcc_twin (\S+) \$_mr (\d) (\d) (\d)$", on, re.M) == \
+        [("clk_wiz_0", "3", "2", "3"), ("clk_wiz_a", "2", "0", "2"), ("clk_wiz_a", "3", "1", "3")]
+    assert len(re.findall(r"CLKOUT\d_DRIVES \{Buffer_with_CE\}", on)) == 3
+    # every monitor joins a net, the controller sits in both AXI-Lite paths, 1 ms window at clk_core
+    import gen_jc_pwr_top
+    for intf, _, _, pin, _ in gen_jc_pwr_top.MONITORS:
+        assert "connect_bd_intf_net [get_bd_intf_pins pwr/%s] [get_bd_intf_pins %s]" % (intf, pin) in con
+    assert "connect_bd_intf_net [get_bd_intf_pins pwr/m_axil] [get_bd_intf_pins axil2eng/S00_AXI]" in con
+    assert re.search(r"^set_property -dict \[list CONFIG\.WIN \{%d\} CONFIG\.VOK_WIN \{%d\} "
+                     r"CONFIG\.HAS_GT \{false\}\] \[get_bd_cells pwr\]$"
+                     % (G.CLK_CORE_DEFAULT * 1000, G.CLK_CORE_DEFAULT * 1000), on, re.M)
+    assert "connect_bd_net [get_bd_pins pwr/ext_rstn] [get_bd_pins aclk_reset/ext_reset_in]" in con
+    # no power_down rewire without JC_GT_PD; with it, the tie goes and pwr drives the pin
+    assert "tie_power_down" not in "\n".join(l for l in con if l.startswith("delete_bd_objs"))
+    gt = G.render_tcl(P, G.CLK_CORE_DEFAULT, dict(_IPON, JC_GT_PD="1"))
+    assert "CONFIG.HAS_GT {true}" in gt
+    assert re.search(r"^delete_bd_objs .*\[get_bd_cells tie_power_down\]$", gt, re.M)
+    assert re.search(r"^connect_bd_net \[get_bd_pins pwr/gt_pd\] \[get_bd_pins \S+/power_down\]$", gt, re.M)
+
+
+def test_idle_pwr_xdc_and_top_unchanged_but_for_the_stamp():
+    on, off = _outputs(_IPON), _outputs(dict(_N2ON, JC_SYSMON="1"))
+    for kind in ("xdc", "top"):
+        a, b = on[kind].split("\n"), off[kind].split("\n")
+        assert all(re.match(r"^(#|--)", l) for l in a if l not in b), kind
+        assert all(re.match(r"^(#|--)", l) for l in b if l not in a), kind
+
+
+def test_idle_pwr_with_tok_cont_adds_both_and_nothing_else():
+    both = _code(G.render_tcl(P, G.CLK_CORE_DEFAULT, dict(_IPON, JC_TOK_CONT="1")))
+    ip = _code(G.render_tcl(P, G.CLK_CORE_DEFAULT, _IPON))
+    assert [l for l in both if l not in ip] == _TC_CODE
+    assert [l for l in ip if l not in both] == []
+
+
+def test_pwr_top_is_current():
+    import subprocess
+    r = subprocess.run([sys.executable, os.path.join(REPO, "tools", "gen_jc_pwr_top.py"), "--check"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_pwr_monitor_id_widths_match_the_watched_masters():
+    # BD validation refuses an ID_WIDTH mismatch (BD 41-237 ERROR, MEASURED 2026-12-03): each
+    # monitor's ID width must be its master's, read from the RTL that declares the master
+    import gen_jc_pwr_top as T
+    eng = _read(os.path.join(REPO, "hw", "fk33", "rtl", "fk33_engine.vhd"))
+    for intf, _, kind, pin, _ in T.MONITORS:
+        idw = T.KINDS[kind][8]
+        cell, port = pin.split("/")
+        if cell == "eng":
+            m = re.search(r"^\s*%s_arid\s*:\s*out\s+std_logic_vector\((\d+) downto 0\)" % port, eng, re.M)
+            assert m and int(m.group(1)) + 1 == idw, (intf, pin, idw)
+        else:
+            assert idw == 0, (intf, pin)
+
+
 # ---- plan 2026-12-03-jc-tp-phase1 Task 13: JC_TP_LEVERS ----------------------------------------
 # sha256[:16] of every output of the N2 card (_N1ON + JC_BG_LEVERS=1) with the TP knob off, from
 # the generator BEFORE this change (tp1's base 568de9bb, MEASURED 2026-12-03 in a detached
 # worktree of that commit, through that commit's own test helpers); with the pins above they pin
 # every TP-lever-off card.
-_N2ON = dict(_N1ON, JC_BG_LEVERS="1")
 _TP_OFF_SHA = {("n2on", "tcl"): "5e2e291e1c0d56a3", ("n2on", "xdc"): "0a384216064f0e61",
                ("n2on", "top"): "2cff8cfe73de4854"}
 

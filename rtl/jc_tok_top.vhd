@@ -10,7 +10,17 @@ use ieee.numeric_std.all;
 
 entity jc_tok_top is
   generic(N_EMBD : positive := 5120; NLANES : positive := 1; HAS_GATHER : boolean := true;
-          TXPOL_MASK : natural := 0);
+          TXPOL_MASK : natural := 0;
+          -- tok_loop's CONTINUE mode (2026-12-03, VERSION 2): the card's CONFIG.TOK_CONTINUE,
+          -- set by gen_jc_card.py only under JC_TOK_CONT=1; false is every card before it
+          TOK_CONTINUE : boolean := false;
+          -- HAS_SYSMON (2026-12-03, JC_SYSMON=1 in gen_jc_card.py): the fabric SYSMON readout,
+          -- rtl/jc_sysmon_win.vhd in front of s_ctl (page 0xF000) and jc_sysmon_prim's two
+          -- SYSMONE4s on aclk. false: s_ctl goes straight to the loop, as before.
+          -- SM_CLK_MHZ is aclk's frequency (JC_CLK_CORE_MHZ): it sets the ADC clock divider.
+          -- SM_POR_WAIT: aclk cycles before the first DRP read (benches shorten it).
+          HAS_SYSMON : boolean := false; SM_CLK_MHZ : positive := 200;
+          SM_POR_WAIT : positive := 1048576);
   port(
     aclk               : in  std_logic;
     arst               : in  std_logic;
@@ -93,7 +103,12 @@ entity jc_tok_top is
     init_clk           : in  std_logic;
     aur_reset_pb       : out std_logic;
     aur_pma_init       : out std_logic;
-    aur_tx_polarity    : out std_logic_vector(NLANES-1 downto 0));
+    aur_tx_polarity    : out std_logic_vector(NLANES-1 downto 0);
+    -- the latest VCCINT code of each SLR and its one-cycle strobe (rtl/jc_sysmon_win.vhd
+    -- vcc_code / vcc_new; 2026-12-03, the idle-power controller's interlock, JC_IDLE_PWR).
+    -- Outputs only; zero without HAS_SYSMON.
+    sm_vcc_code        : out std_logic_vector(31 downto 0);
+    sm_vcc_new         : out std_logic_vector(1 downto 0));
 end entity;
 
 architecture rtl of jc_tok_top is
@@ -138,16 +153,63 @@ architecture rtl of jc_tok_top is
   -- the synchroniser first stages; hw/jc/link/jc_link_timing.tcl names each one
   attribute ASYNC_REG : string;
   attribute ASYNC_REG of s_tx, s_rx, s_pll, s_gtg, s_ovf, u_rst_s, i_rpb, i_pma, i_lck, u_pol : signal is "TRUE";
+  -- s_ctl as the loop sees it: the port itself, or jc_sysmon_win's pass-through
+  signal c_awaddr, c_araddr : std_logic_vector(15 downto 0);
+  signal c_wdata, c_rdata : std_logic_vector(31 downto 0);
+  signal c_wstrb : std_logic_vector(3 downto 0);
+  signal c_bresp, c_rresp : std_logic_vector(1 downto 0);
+  signal c_awvalid, c_awready, c_wvalid, c_wready, c_bvalid, c_bready : std_logic;
+  signal c_arvalid, c_arready, c_rvalid, c_rready : std_logic;
 begin
+  g_nosm : if not HAS_SYSMON generate
+    sm_vcc_code <= (others => '0');  sm_vcc_new <= (others => '0');
+    c_awaddr <= s_ctl_awaddr;  c_awvalid <= s_ctl_awvalid;  s_ctl_awready <= c_awready;
+    c_wdata <= s_ctl_wdata;    c_wstrb <= s_ctl_wstrb;      c_wvalid <= s_ctl_wvalid;
+    s_ctl_wready <= c_wready;  s_ctl_bresp <= c_bresp;      s_ctl_bvalid <= c_bvalid;
+    c_bready <= s_ctl_bready;  c_araddr <= s_ctl_araddr;    c_arvalid <= s_ctl_arvalid;
+    s_ctl_arready <= c_arready; s_ctl_rdata <= c_rdata;     s_ctl_rresp <= c_rresp;
+    s_ctl_rvalid <= c_rvalid;  c_rready <= s_ctl_rready;
+  end generate;
+
+  g_sm : if HAS_SYSMON generate
+    constant ADC_DIV : positive := (SM_CLK_MHZ + 3) / 4;   -- ADCCLK <= 4 MHz
+    signal daddr : std_logic_vector(15 downto 0);
+    signal den, drdy, ot, alm0, jtag : std_logic_vector(1 downto 0);
+    signal dout : std_logic_vector(31 downto 0);
+  begin
+    win : entity work.jc_sysmon_win
+      generic map(NSLR => 2, CLK_MHZ => SM_CLK_MHZ, ADC_DIV => ADC_DIV, POR_WAIT => SM_POR_WAIT)
+      port map(clk => aclk, rst => arst,
+               s_awaddr => s_ctl_awaddr, s_awvalid => s_ctl_awvalid, s_awready => s_ctl_awready,
+               s_wdata => s_ctl_wdata, s_wstrb => s_ctl_wstrb, s_wvalid => s_ctl_wvalid,
+               s_wready => s_ctl_wready, s_bresp => s_ctl_bresp, s_bvalid => s_ctl_bvalid,
+               s_bready => s_ctl_bready, s_araddr => s_ctl_araddr, s_arvalid => s_ctl_arvalid,
+               s_arready => s_ctl_arready, s_rdata => s_ctl_rdata, s_rresp => s_ctl_rresp,
+               s_rvalid => s_ctl_rvalid, s_rready => s_ctl_rready,
+               m_awaddr => c_awaddr, m_awvalid => c_awvalid, m_awready => c_awready,
+               m_wdata => c_wdata, m_wstrb => c_wstrb, m_wvalid => c_wvalid, m_wready => c_wready,
+               m_bresp => c_bresp, m_bvalid => c_bvalid, m_bready => c_bready,
+               m_araddr => c_araddr, m_arvalid => c_arvalid, m_arready => c_arready,
+               m_rdata => c_rdata, m_rresp => c_rresp, m_rvalid => c_rvalid, m_rready => c_rready,
+               drp_daddr => daddr, drp_den => den, drp_drdy => drdy, drp_do => dout,
+               sm_ot => ot, sm_alm0 => alm0, sm_jtag => jtag,
+               vcc_code => sm_vcc_code, vcc_new => sm_vcc_new);
+    prim : entity work.jc_sysmon_prim
+      generic map(NSLR => 2, ADC_DIV => ADC_DIV)
+      port map(dclk => aclk, drp_daddr => daddr, drp_den => den, drp_drdy => drdy,
+               drp_do => dout, sm_ot => ot, sm_alm0 => alm0, sm_jtag => jtag);
+  end generate;
+
   core : entity work.tok_loop
-    generic map(N_EMBD => N_EMBD, HAS_GATHER => HAS_GATHER, HAS_LINK => true, NLANES => NLANES)
+    generic map(N_EMBD => N_EMBD, HAS_GATHER => HAS_GATHER, HAS_LINK => true, NLANES => NLANES,
+                CONTINUE => TOK_CONTINUE)
     port map(clk => aclk, rst => arst,
-             s_ctl_awaddr => s_ctl_awaddr, s_ctl_awvalid => s_ctl_awvalid, s_ctl_awready => s_ctl_awready,
-             s_ctl_wdata => s_ctl_wdata, s_ctl_wstrb => s_ctl_wstrb, s_ctl_wvalid => s_ctl_wvalid,
-             s_ctl_wready => s_ctl_wready, s_ctl_bresp => s_ctl_bresp, s_ctl_bvalid => s_ctl_bvalid,
-             s_ctl_bready => s_ctl_bready, s_ctl_araddr => s_ctl_araddr, s_ctl_arvalid => s_ctl_arvalid,
-             s_ctl_arready => s_ctl_arready, s_ctl_rdata => s_ctl_rdata, s_ctl_rresp => s_ctl_rresp,
-             s_ctl_rvalid => s_ctl_rvalid, s_ctl_rready => s_ctl_rready,
+             s_ctl_awaddr => c_awaddr, s_ctl_awvalid => c_awvalid, s_ctl_awready => c_awready,
+             s_ctl_wdata => c_wdata, s_ctl_wstrb => c_wstrb, s_ctl_wvalid => c_wvalid,
+             s_ctl_wready => c_wready, s_ctl_bresp => c_bresp, s_ctl_bvalid => c_bvalid,
+             s_ctl_bready => c_bready, s_ctl_araddr => c_araddr, s_ctl_arvalid => c_arvalid,
+             s_ctl_arready => c_arready, s_ctl_rdata => c_rdata, s_ctl_rresp => c_rresp,
+             s_ctl_rvalid => c_rvalid, s_ctl_rready => c_rready,
              s_host_awaddr => s_host_awaddr, s_host_awvalid => s_host_awvalid, s_host_awready => s_host_awready,
              s_host_wdata => s_host_wdata, s_host_wstrb => s_host_wstrb, s_host_wvalid => s_host_wvalid,
              s_host_wready => s_host_wready, s_host_bresp => s_host_bresp, s_host_bvalid => s_host_bvalid,
