@@ -1,8 +1,9 @@
 -- sim/tb_tp_lanes.vhd -- unit row for the TP link's lane-set rules (rtl/tp_link_pkg.vhd
 -- tp_lanes_ok / tp_upbit; 2026-12-04, tp1-ledger.md ruling).  The defaults (what is fitted and
 -- measured on silicon: die 0 TX 0,2,4,6 / RX 8,10,12,14, die 1 mirrored) must pass at 1..7
--- lanes; every illegal set must be refused: a reserved channel (7, 15), a channel in the other
--- direction's half, a duplicate, 0 or 8 lanes, a die that does not exist.  tp_upbit must place
+-- lanes; any channel 0-14 may carry either direction (every channel is wired both ways,
+-- schematic 2026-12-04); every illegal set must be refused: channel 15 (the PCIe host port), a
+-- duplicate, 0 or 8 lanes, a die that does not exist.  tp_upbit must place
 -- lanes 0-5 at w5 bits 16-21 and lane 6 at bit 23, never on bit 22 (done valid).
 library ieee;
 use ieee.std_logic_1164.all;
@@ -42,14 +43,22 @@ begin
     chk(not tp_lanes_ok(0, TP_D0_TX_CH, 0, true), "0 lanes refused");
     chk(not tp_lanes_ok(8, TP_D0_TX_CH, 0, true), "8 lanes refused");
     chk(not tp_lanes_ok(4, TP_D0_TX_CH, 2, true), "die 2 refused");
-    a := TP_D0_TX_CH; a(3) := 7;
-    chk(not tp_lanes_ok(4, a, 0, true), "reserved channel 7 refused (TX)");
+    a := TP_D0_TX_CH; a(3) := 15;
+    chk(not tp_lanes_ok(4, a, 0, true), "reserved channel 15 refused (die 0 TX)");
     a := TP_D0_RX_CH; a(1) := 15;
-    chk(not tp_lanes_ok(4, a, 0, false), "reserved channel 15 refused (RX)");
-    a := TP_D1_RX_CH; a(0) := 7;
-    chk(not tp_lanes_ok(4, a, 1, false), "reserved channel 7 refused (die 1 RX)");
-    chk(not tp_lanes_ok(4, TP_D0_RX_CH, 0, true), "die 0 TX on its RX half refused");
-    chk(not tp_lanes_ok(4, TP_D0_TX_CH, 1, true), "die 1 TX on its RX half refused");
+    chk(not tp_lanes_ok(4, a, 0, false), "reserved channel 15 refused (die 0 RX)");
+    a := TP_D1_RX_CH; a(0) := 15;
+    chk(not tp_lanes_ok(4, a, 1, false), "reserved channel 15 refused (die 1 RX)");
+    a := TP_D0_TX_CH; a(3) := 7;
+    chk(tp_lanes_ok(4, a, 0, true), "channel 7 is an ordinary lane (no reservation)");
+    chk(tp_lanes_ok(4, TP_D0_RX_CH, 0, true), "die 0 may transmit on 8-14 (every channel is bidirectional)");
+    chk(tp_lanes_ok(4, TP_D0_TX_CH, 1, true), "die 1 may transmit on 0-6");
+    a := (14, 13, 12, 11, 10, 9, 8);
+    chk(tp_lanes_ok(7, a, 0, true), "seven lanes up to channel 14");
+    for i in 0 to 3 loop
+      chk(TP_D0_TX_CH(i) /= 15 and TP_D0_RX_CH(i) /= 15 and TP_D1_TX_CH(i) /= 15
+          and TP_D1_RX_CH(i) /= 15, "no default lane is 15");
+    end loop;
     a := TP_D0_TX_CH; a(2) := a(0);
     chk(not tp_lanes_ok(4, a, 0, true), "duplicate channel refused");
     a := TP_D0_TX_CH; a(5) := a(0);

@@ -55,9 +55,10 @@ entity tp_link is
     LANE_MAP    : std_logic_vector(27 downto 0) := x"6543210";  -- peer RX lane of TX lane i
     CYC_PER_US  : positive := 125;
     -- THE LANE SET (2026-12-04; tp_link_pkg): N_TX / N_RX are 1..7, DIE is this instance's die,
-    -- TX_CH / RX_CH the GT channel of each logical lane (the card wrapper places one Aurora
-    -- channel per entry; this unit only refuses an illegal set at elaboration).  Defaults: die 0,
-    -- channels 0,2,4,6 out and 8,10,12,14 in.
+    -- TX_CH / RX_CH the GT channel of each logical lane, any of 0-14 in either direction (every
+    -- channel is wired both ways; 15 is the PCIe host port).  The card wrapper places one Aurora
+    -- channel per entry; this unit only refuses an illegal set at elaboration.  Defaults: die 0,
+    -- today's fitted set, channels 0,2,4,6 out and 8,10,12,14 in.
     DIE         : natural := 0;
     TX_CH       : tp_chan_arr := TP_D0_TX_CH;
     RX_CH       : tp_chan_arr := TP_D0_RX_CH);

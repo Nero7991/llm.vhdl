@@ -25,12 +25,13 @@ package tp_link_pkg is
   -- XID ordering key of the spec's (position 16 b, block 7 b, slot 2 b)
   function tp_key(pos : natural; blk : natural; slot : natural) return unsigned;
 
-  -- THE LANE SET (2026-12-04, tp1-ledger.md ruling; Oren via the coordinator).  A link has 1..7
-  -- simplex lanes each way.  TX_CH / RX_CH name the GT channel of each logical lane.  MEASURED on
-  -- silicon 2026-12-04 (docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md, main tree):
-  -- TX channel n on one die lands on RX channel n on the other; die 0's channels 0-7 are TX-only
-  -- toward die 1 and 8-15 RX-only from it; die 1 mirrors that.  Channels 7 and 15 are RESERVED
-  -- for a future host port.  Defaults: what is fitted and measured today, 4 each way.
+  -- THE LANE SET (2026-12-04, tp1-ledger.md rulings; Oren via the coordinator, CORRECTED the
+  -- same day from the schematic).  A link has 1..7 simplex lanes each way.  TX_CH / RX_CH name
+  -- the GT channel of each logical lane.  EVERY channel n (0-15) is wired in BOTH directions:
+  -- die A TX n -> die B RX n and die B TX n -> die A RX n, each pair with its own caps, fitted
+  -- separately.  Fitted and measured today (docs/debugging/2026-12-04_jc-lane-map-after-cap-
+  -- rework.md, main tree): A->B on 0,2,4,6 and B->A on 8,10,12,14, the defaults.  Channel 15 is
+  -- RESERVED on both dies for a PCIe host port and is refused in any TP set.
   constant TP_MAX_LANES : positive := 7;
   type tp_chan_arr is array (0 to TP_MAX_LANES-1) of natural;
   constant TP_D0_TX_CH : tp_chan_arr := (0, 2, 4, 6, 1, 3, 5);
@@ -40,9 +41,9 @@ package tp_link_pkg is
   constant TP_N_LANES_DEFAULT : positive := 4;
   -- the w5 bit that carries RX lane i's channel_up (lanes 0-5: 16+i; lane 6: 23)
   function tp_upbit(i : natural) return natural;
-  -- true when the first n entries of ch are a legal lane set for die `die` in direction `tx`:
-  -- 1 <= n <= 7, every channel in the die's half for that direction (die 0 TX / die 1 RX: 0-6,
-  -- die 0 RX / die 1 TX: 8-14), none reserved (7, 15), all distinct
+  -- true when the first n entries of ch are a legal lane set (one direction of one die):
+  -- 1 <= n <= 7, every channel in 0-14 (15 reserved), all distinct.  Any channel may carry
+  -- either direction; `die` must be 0 or 1 and `tx` is kept for the call sites' clarity.
   function tp_lanes_ok(n : natural; ch : tp_chan_arr; die : natural; tx : boolean) return boolean;
 end package;
 
@@ -61,13 +62,10 @@ package body tp_link_pkg is
   end function;
 
   function tp_lanes_ok(n : natural; ch : tp_chan_arr; die : natural; tx : boolean) return boolean is
-    variable lo : natural;
   begin
     if n < 1 or n > TP_MAX_LANES or die > 1 then return false; end if;
-    -- die 0 transmits on 0-6 and receives on 8-14; die 1 the other way round
-    if (die = 0) = tx then lo := 0; else lo := 8; end if;
     for i in 0 to n-1 loop
-      if ch(i) < lo or ch(i) > lo + 6 then return false; end if;   -- also refuses 7 and 15
+      if ch(i) > 14 then return false; end if;                       -- 15: the PCIe host port
       for j in 0 to i-1 loop
         if ch(j) = ch(i) then return false; end if;
       end loop;

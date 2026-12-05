@@ -172,3 +172,14 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   TX lanes 0..NL-NCH-1 and D5 goes down 10 cycles in; at NL <= NCH every case is unchanged.
   Teeth: reading lane 6's report from bit 22 instead of 23 FAILS tb_tp_link_7l at D4 ("failover
   on B's report"). sim/mutate_tp_link.sh (phase 2a's suite) was NOT re-run.
+- CORRECTION (2026-12-04, later the same day; Oren via the coordinator, from the schematic, the
+  lane study's CORRECTION 3): every GT channel 0-15 is wired in BOTH directions (A TX n -> B RX n
+  and B TX n -> A RX n, separate cap pairs, each fitted on its own). WITHDRAWN: the per-die TX /
+  RX halves (0-6 / 8-14) and the reservation of channel 7 in the lane ruling above. Ruling: the
+  lane set is general: N_TX / N_RX 1..7, any channel 0-14 in either direction, distinct within a
+  direction (a channel may be in both a die's TX and RX lists); channel 15 RESERVED on both dies
+  for a PCIe host port, refused by tp_lanes_ok and never a default. Defaults unchanged (today's
+  fitted set: A->B 0,2,4,6; B->A 8,10,12,14). MEASURED (GHDL, scratch/tp1/lanes/w2):
+  tb_tp_lanes PASS 64 checks; mutants upbit, r15 (15 accepted), dup each KILLED. tp_link.vhd
+  changed in comments only; the tp_link rows were not re-run after this correction (their lane
+  sets are the defaults, which tb_tp_lanes proves legal under the new rule).

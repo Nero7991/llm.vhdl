@@ -144,27 +144,30 @@ ESTIMATE. The phase 1 card build measures the RX buffer's actual mapping on the 
 one memory phase 1 adds); Vivado elaboration rows d_tp / d_tp_nores3 in the phase 1 report are
 the first look.
 
-### 3.4 The lane set (added 2026-12-04, ruling in tp1-ledger.md)
+### 3.4 The lane set (added 2026-12-04, corrected the same day; rulings in tp1-ledger.md)
 
-Physical lanes, MEASURED on silicon 2026-12-04 (main tree,
-`docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md`): eight die-to-die lanes at
-10.3125 Gb/s, TX channel n on one die to RX channel n on the other. Die A's channels 0-7 are
-TX-only toward B and 8-15 RX-only from B; die B mirrors that.
+Wiring (from the schematic, 2026-12-04, the lane study's CORRECTION 3): every GT channel n in
+0-15 is wired in BOTH directions, die A TX n to die B RX n and die B TX n to die A RX n, each
+direction a separate cap pair fitted on its own. Fitted and MEASURED on silicon today
+(`docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md`, main tree): A->B on 0, 2, 4, 6 and
+B->A on 8, 10, 12, 14, all at 10.3125 Gb/s.
 
 | | die 0 (A) | die 1 (B) |
 |---|---|---|
-| TX GT channels (default) | 0, 2, 4, 6 | 8, 10, 12, 14 |
-| RX GT channels (default) | 8, 10, 12, 14 | 0, 2, 4, 6 |
-| allowed TX range | 0-6 | 8-14 |
-| allowed RX range | 8-14 | 0-6 |
+| TX GT channels (default = fitted today) | 0, 2, 4, 6 | 8, 10, 12, 14 |
+| RX GT channels (default = fitted today) | 8, 10, 12, 14 | 0, 2, 4, 6 |
+| allowed, either direction | 0-14 | 0-14 |
 
-- Channels 7 and 15 are RESERVED for a future host port and are refused in any TP set.
+- Channel 15 is RESERVED on both dies for a PCIe host port and is refused in any TP set. (A
+  first version of this section also reserved channel 7 and split the channels into a TX half and
+  an RX half; both withdrawn by the schematic.)
 - `tp_link` takes `N_TX`, `N_RX` in 1..7, and the GT channel of each logical lane as the
   generics `TX_CH` / `RX_CH` (`tp_link_pkg.tp_chan_arr`; die defaults `TP_D0_TX_CH`,
-  `TP_D0_RX_CH`, `TP_D1_TX_CH`, `TP_D1_RX_CH`), checked at elaboration by
-  `tp_lanes_ok` (count, range per die and direction, distinct, reserved channels). The logical
-  peer map stays `LANE_MAP` (now 7 x 4 bits); with the defaults it is the identity, because TX
-  channel n lands on RX channel n and both dies list their channels in the same order.
+  `TP_D0_RX_CH`, `TP_D1_TX_CH`, `TP_D1_RX_CH`), checked at elaboration by `tp_lanes_ok` (count,
+  channel 0-14, distinct within the direction). A channel may appear in both TX_CH and RX_CH of
+  the same die: its two directions are independent pairs. The logical peer map stays `LANE_MAP`
+  (now 7 x 4 bits); with the defaults it is the identity, because TX channel n lands on RX
+  channel n and both dies list their channels in the same order.
 - The seventh lane's RX channel_up bit travels in header w5 bit 23 (bits 16-21 hold lanes 0-5);
   bit 23 was unused, so a 1..6-lane link is wire-identical to before.
 - The first build stays at 4 each way: spec section 5 puts the extra lanes' value in failover
