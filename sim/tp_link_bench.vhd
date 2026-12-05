@@ -14,7 +14,13 @@
 -- CHECK_MASK (attribution controls, sim/mutate_tp_link.sh): bit 0 payload/exponent oracle,
 -- bit 1 the RTO-expiry (resend thrash) bound of the down cases, bit 2 the heartbeat checks (C4's
 -- "no RTO expiry" and C1's heartbeat counter), bit 3 the ordering check of the allocated-duplicate re-ACK case, bit 4
--- the down case's "no RTO expiry at all" (missing chunks resent at re-up, not after T_RTO).
+-- the down case's "no RTO expiry at all" (missing chunks resent at re-up, not after T_RTO),
+-- bit 5 the ARGX checks (the pair's value against the PRBS of its key and the stale-ARGX case),
+-- bit 6 the skipped-step case's "ordinal error latched" check.
+-- TP phase 3 (Task 3, 2026-12-05): the DUTs run with N_EXCH = 2*NBLK (the ordinal check is on in
+-- every case and every case refuses a latched ord_err), every word read back is also checked in
+-- its half of rd_beat, and in ARGX mode (sq_ax) the slot-2 step of each position goes as an ARGX
+-- pair (value, index, exponent from the PRBS of (epoch, key, die)) instead of a 1-chunk message.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -34,7 +40,7 @@ entity tp_link_bench is
     TRTO   : natural := 500;
     SOAK   : natural := 0;           -- extra messages in the soak case
     LONGDN : natural := 0;           -- 1: add the two 50 ms downs (12.5M cycles, ~10 min)
-    CHECK_MASK : natural := 31);
+    CHECK_MASK : natural := 127);
 end entity;
 
 architecture sim of tp_link_bench is
@@ -80,6 +86,18 @@ architecture sim of tp_link_bench is
   signal fatal, peer_abort, proto_err : sl2;
   signal fill_addr, rd_addr : u16_2 := (others => (others => '0'));
   signal fill_data, msg_exp, msg_rcrc, rx_exp, rx_rcrc, rd_data : w32_2 := (others => (others => '0'));
+  type w64_2 is array (0 to 1) of std_logic_vector(32*W-1 downto 0);
+  type w16_2 is array (0 to 1) of std_logic_vector(15 downto 0);
+  signal rd_beat : w64_2;
+  signal argx_send, argx_acked, argx_rx_valid, ord_err : sl2 := (others => '0');
+  signal argx_key, argx_rx_key, k_oer, k_axt, k_axr : u32_2 := (others => (others => '0'));
+  signal argx_val, argx_idx, argx_rx_val, argx_rx_idx : w32_2 := (others => (others => '0'));
+  signal argx_exp, argx_rx_exp : w16_2 := (others => (others => '0'));
+  type w8_c is array (0 to 2*NL-1) of std_logic_vector(7 downto 0);
+  signal cap_typ : w8_c := (others => x"D1");
+  signal sq_ax : sl2 := (others => '0');
+  signal sq_skip : nat2 := (others => natural'high);
+  signal sq_nax, sq_axmis : nat2 := (others => 0);
   signal msg_key, rx_key, fatal_key : u32_2 := (others => (others => '0'));
   signal msg_nchunk : u4_2 := (others => (others => '0'));
   signal fatal_txbm, fatal_rxbm : w8_2;
@@ -111,7 +129,8 @@ begin
 
   gen_die : for d in 0 to 1 generate
     dut : entity work.tp_link
-      generic map(W => W, N_TX => NL, N_RX => NL, NCHUNK => NCH, CHUNK_BEATS => CB, NBUF => 2)
+      generic map(W => W, N_TX => NL, N_RX => NL, NCHUNK => NCH, CHUNK_BEATS => CB, NBUF => 2,
+                  N_EXCH => 2 * NBLK)
       port map(
         clk => clk, rst => rst, run_start => run_start, epoch => epoch,
         t_hb => t_hb(d), t_rto => t_rto(d), t_fatal => t_fat(d),
@@ -120,7 +139,12 @@ begin
         msg_nchunk => msg_nchunk(d), msg_exp => msg_exp(d), msg_rcrc => msg_rcrc(d),
         tx_idle => tx_idle(d), rx_key => rx_key(d), rx_done => rx_done(d), rx_exp => rx_exp(d),
         rx_rcrc => rx_rcrc(d), rd_addr => rd_addr(d), rd_data => rd_data(d),
-        rx_release => rx_release(d),
+        rx_release => rx_release(d), rd_beat => rd_beat(d),
+        argx_send => argx_send(d), argx_key => argx_key(d), argx_val => argx_val(d),
+        argx_idx => argx_idx(d), argx_exp => argx_exp(d), argx_acked => argx_acked(d),
+        argx_rx_valid => argx_rx_valid(d), argx_rx_key => argx_rx_key(d),
+        argx_rx_val => argx_rx_val(d), argx_rx_idx => argx_rx_idx(d), argx_rx_exp => argx_rx_exp(d),
+        ord_err => ord_err(d), c_ord_err => k_oer(d), c_argx_tx => k_axt(d), c_argx_rx => k_axr(d),
         tx_tdata => tx_tdata(d), tx_tlast => tx_tlast(d), tx_tvalid => tx_tvalid(d),
         tx_tready => tx_tready(d), tx_up => tx_up(d),
         rx_tdata => rx_tdata(d), rx_tlast => rx_tlast(d), rx_tvalid => rx_tvalid(d), rx_up => rx_up(d),
@@ -148,7 +172,7 @@ begin
           p_burst => p_burst(d*NL+l), p_drop => p_drop(d*NL+l), p_ackdrop => p_ackdrop(d*NL+l),
           burst_max => burst_max(d*NL+l), ack_win => ack_win(d*NL+l), data_win => data_win(d*NL+l),
           rx_down => rxdn(d*NL+l), full_down => fulldn(d*NL+l),
-          cap_req => cap_req(d*NL+l), rep_req => rep_req(d*NL+l),
+          cap_req => cap_req(d*NL+l), rep_req => rep_req(d*NL+l), cap_typ => cap_typ(d*NL+l),
           n_frames => n_frames(d*NL+l), n_burst => n_burst(d*NL+l), n_drop => n_drop(d*NL+l),
           n_ackdrop => n_ackdrop(d*NL+l), n_cut => n_cut(d*NL+l), n_rep => n_rep(d*NL+l),
           n_dn => n_dn(d*NL+l));
@@ -160,7 +184,7 @@ begin
       variable st : std_logic_vector(30 downto 0);
       variable wd : std_logic_vector(31 downto 0);
       variable key : unsigned(31 downto 0);
-      variable nc, nw, deliv, mism, mm : natural;
+      variable nc, nw, deliv, mism, mm, nax, axm, bmm : natural;
       procedure tk is
       begin
         wait until rising_edge(clk);
@@ -170,12 +194,33 @@ begin
       sq_done(d) <= '1';
       loop
         wait on go(d);
-        killed := false; deliv := 0; mism := 0;
+        killed := false; deliv := 0; mism := 0; nax := 0; axm := 0; bmm := 0;
         sq_done(d) <= '0';
         for i in 1 to sq_dly(d) loop tk; exit when killed; end loop;
         for m in 0 to sq_n(d) - 1 loop
           exit when killed;
           key := tpb_key(m, NBLK); nc := tpb_nchunk(m, NBLK, NCH); nw := nc * CB * W;
+          if m = sq_skip(d) then next; end if;                -- the skipped-step case
+          if sq_ax(d) = '1' and (m mod (2 * NBLK + 1)) = 2 * NBLK then
+            -- the argmax step as an ARGX pair: send ours, wait for the peer's of the same key
+            while argx_acked(d) /= '1' and not killed loop tk; end loop;
+            exit when killed;
+            argx_key(d) <= key; argx_val(d) <= tpb_exp(sq_ep, key, d + 30);
+            argx_idx(d) <= tpb_rcrc(sq_ep, key, d + 30);
+            argx_exp(d) <= tpb_exp(sq_ep, key, d + 40)(15 downto 0);
+            argx_send(d) <= '1'; rdy_cyc(d)(m mod MAXM) <= cyc;
+            tk;
+            argx_send(d) <= '0'; nax := nax + 1;
+            while not (argx_rx_valid(d) = '1' and argx_rx_key(d) = key) and not killed loop tk; end loop;
+            exit when killed;
+            rxd_cyc(d)(m mod MAXM) <= cyc;
+            mm := 0;
+            if argx_rx_val(d) /= tpb_exp(sq_ep, key, 1 - d + 30) then mm := mm + 1; end if;
+            if argx_rx_idx(d) /= tpb_rcrc(sq_ep, key, 1 - d + 30) then mm := mm + 1; end if;
+            if argx_rx_exp(d) /= tpb_exp(sq_ep, key, 1 - d + 40)(15 downto 0) then mm := mm + 1; end if;
+            deliv := deliv + 1; axm := axm + mm;        -- the pair's values: the bit-5 oracle
+            next;
+          end if;
           while tx_free(d) /= '1' and not killed loop tk; end loop;
           exit when killed;
           st := tpb_seed(sq_ep, key, d);
@@ -204,6 +249,8 @@ begin
             if a >= 2 then
               tpb_next(st, wd);
               if rd_data(d) /= wd then mm := mm + 1; end if;
+              -- the same word in its half of the beat port (phase 3's 64-bit read)
+              if rd_beat(d)(32*((a-2) mod W)+31 downto 32*((a-2) mod W)) /= wd then bmm := bmm + 1; end if;
             end if;
           end loop;
           if mm = 0 then deliv := deliv + 1; else mism := mism + mm; end if;
@@ -214,7 +261,7 @@ begin
         end loop;
         while tx_idle(d) /= '1' and not killed loop tk; end loop;
         idle_cyc(d) <= cyc;
-        sq_deliv(d) <= deliv; sq_mism(d) <= mism;
+        sq_deliv(d) <= deliv; sq_mism(d) <= mism + bmm; sq_nax(d) <= nax; sq_axmis(d) <= axm;
         sq_done(d) <= '1';
       end loop;
     end process;
@@ -326,12 +373,19 @@ begin
       if (CHECK_MASK mod 2) = 1 then
         chk(sq_mism(0) = 0 and sq_mism(1) = 0, cname & " payload, exponent and residual CRC match the PRBS regenerated from the XID");
       end if;
+      if (CHECK_MASK / 32) mod 2 = 1 then
+        chk(sq_axmis(0) = 0 and sq_axmis(1) = 0, cname & " ARGX value, index and exponent match the PRBS of the peer's key");
+        chk(to_integer(k_axr(0)) = sq_nax(1) and to_integer(k_axr(1)) = sq_nax(0),
+            cname & " each die accepted exactly the ARGX pairs the peer sent");
+      end if;
+      chk(ord_err(0) = '0' and ord_err(1) = '0', cname & " no exchange ordinal error latched");
       chk(proto_err(0) = '0' and proto_err(1) = '0', cname & " no protocol error latched");
       chk(k_tcu(0) = 0 and k_tcu(1) = 0, cname & " no third key while a complete buffer was unreleased");
       chk(fatal(0) = '0' and fatal(1) = '0' and peer_abort(0) = '0' and peer_abort(1) = '0',
           cname & " no fatal, no abort");
-      chk(to_integer(k_mtx(0)) = n and to_integer(k_mtx(1)) = n and to_integer(k_mrx(0)) = n
-          and to_integer(k_mrx(1)) = n, cname & " message counters: n sent-and-acked, n received-and-released");
+      chk(to_integer(k_mtx(0)) = n - sq_nax(0) and to_integer(k_mtx(1)) = n - sq_nax(1)
+          and to_integer(k_mrx(0)) = n - sq_nax(1) and to_integer(k_mrx(1)) = n - sq_nax(0),
+          cname & " message counters: n sent-and-acked, n received-and-released (ARGX steps apart)");
       if fault_need then
         chk(fl + i_ack > 0, cname & " SENTINEL: the fault injector fired");
         tot_faults := tot_faults + fl + i_ack;
@@ -545,6 +599,56 @@ begin
       basic_case("C11 duplicate storm", 10, 600000, true);
       chk(sum(k_rxd(0)) + sum(k_rxd(1)) > 0, "C11 SENTINEL: duplicates were dropped");
       faults_off;
+
+      ------------------------------------------------------------ C12 ARGX under drops and bursts (phase 3)
+      timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
+      start_run(14);
+      sq_ax <= (others => '1');
+      p_drop <= (others => 0.2); p_burst <= (others => 0.1); burst_max <= (others => 12);
+      basic_case("C12 ARGX pairs under drops and bursts", 25, 600000, true);
+      chk(sq_nax(0) = 5 and sq_nax(1) = 5, "C12 SENTINEL: five ARGX pairs sent each way");
+      report NAME & " C12: ARGX frames sent " & integer'image(to_integer(k_axt(0))) & "/"
+        & integer'image(to_integer(k_axt(1))) & ", accepted " & integer'image(to_integer(k_axr(0)))
+        & "/" & integer'image(to_integer(k_axr(1))) severity note;
+      chk(to_integer(k_axt(0)) + to_integer(k_axt(1)) > 10, "C12 SENTINEL: at least one ARGX frame was resent");
+      faults_off;
+
+      ------------------------------------------------------------ C13 a stale-epoch ARGX is refused
+      -- run 1 captures A's first ARGX frame; run 2 (a new epoch, the same keys) replays it into B
+      -- before A's real ARGX of that key: B must refuse it as stale and take A's of this epoch.
+      start_run(15);
+      cap_typ(0) <= TP_T_ARGX; cap_req(0) <= '1'; tick(1); cap_req(0) <= '0';
+      basic_case("C13 run 1 (capture an ARGX)", 5, 200000, false);
+      start_run(16);
+      rep_req(0) <= '1'; tick(1); rep_req(0) <= '0';
+      for k in 1 to 2000 loop
+        wait until rising_edge(clk);
+        exit when n_rep(0) > 0;
+      end loop;
+      tick(LAT1 + 50);
+      basic_case("C13 new epoch after a stale ARGX", 5, 200000, true);
+      if (CHECK_MASK / 32) mod 2 = 1 then
+        chk(i_rep = 1 and sum(k_rxs(1)) >= 1, "C13 the stale-epoch ARGX was injected and refused as stale");
+      end if;
+      cap_typ <= (others => x"D1"); sq_ax <= (others => '0');
+      faults_off;
+
+      ------------------------------------------------------------ C14 a skipped exchange step is caught
+      -- both sequencers skip message 2 (block 1 mixer): the keys still match pairwise, so the run
+      -- completes, but each sender's exchange count sees ordinal 3 where 2 was due.
+      start_run(17);
+      sq_skip <= (2, 2);
+      go_both(5, 0, 0, 0, 0);
+      wait_done(200000, tmo); if tmo then stop_seqs; end if;
+      tick(4 * LAT1 + 200);
+      report NAME & " C14: delivered " & integer'image(sq_deliv(0)) & "/" & integer'image(sq_deliv(1))
+        & " ord_err " & std_logic'image(ord_err(0)) & std_logic'image(ord_err(1))
+        & " count " & integer'image(to_integer(k_oer(0))) & "/" & integer'image(to_integer(k_oer(1))) severity note;
+      chk(not tmo and sq_deliv(0) = 4 and sq_deliv(1) = 4, "C14 SENTINEL: the four sent messages were delivered both ways");
+      if (CHECK_MASK / 64) mod 2 = 1 then
+        chk(ord_err(0) = '1' and ord_err(1) = '1', "C14 the skipped step latched ord_err on both senders");
+      end if;
+      sq_skip <= (others => natural'high);
 
       ------------------------------------------------------------ C10 50 ms downs
       if LONGDN = 1 then

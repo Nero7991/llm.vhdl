@@ -9,7 +9,7 @@
 --   rx_down: the RX side alone falls (the measured failure): rx_up low, beats in flight and every
 --     beat the sender keeps sending are lost, the sender sees nothing (tx_up stays high);
 --   full_down: both sides fall: tx_up low (the sender's Aurora accepts nothing), rx_up low;
---   capture / replay: cap_req arms capture of the next DATA frame; rep_req injects the captured
+--   capture / replay: cap_req arms capture of the next frame of type cap_typ (default DATA); rep_req injects the captured
 --     frame verbatim between two sender frames (sender held off with tready low meanwhile), the
 --     stale-chunk injection of the epoch case.
 -- Frame types are read from the first beat (word 0 bits 31:24, rtl/tp_link_pkg.vhd).
@@ -37,6 +37,7 @@ entity tp_link_chan_model is
     ack_win, data_win : in std_logic := '0';
     rx_down, full_down : in std_logic := '0';
     cap_req, rep_req : in std_logic := '0';
+    cap_typ   : in std_logic_vector(7 downto 0) := x"D1";   -- the frame type cap_req captures
     n_frames, n_burst, n_drop, n_ackdrop, n_cut, n_rep, n_dn : out natural := 0);
 end entity;
 
@@ -92,7 +93,7 @@ begin
           uniform(sd1, sd2, u); bbeat := natural(floor(u * real(MAXB)));
           uniform(sd1, sd2, u); bbit := natural(floor(u * real(32*W)));
           uniform(sd1, sd2, u); blen := 1 + natural(floor(u * real(burst_max)));
-          if cap_arm and typ = x"D1" then capping := true; cap_arm := false; cap_n := 0; end if;
+          if cap_arm and typ = cap_typ then capping := true; cap_arm := false; cap_n := 0; end if;
         end if;
         if capping then cap(cap_n) := b; cap_n := cap_n + 1; end if;
         if fburst and bi = bbeat and not fdrop then

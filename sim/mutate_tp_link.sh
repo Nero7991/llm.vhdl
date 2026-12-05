@@ -37,6 +37,11 @@ mut_spec() {
     M8)  echo '{"M8": "                elsif false"}' ;;
     M9)  echo '{"M9": "      rd_data <= rd_q(32*((rdb_w+1) mod W)+31 downto 32*((rdb_w+1) mod W));"}' ;;
     M10) echo '{"M10": "              elsif false then"}' ;;
+    # TP phase 3 Task 3 (2026-12-05)
+    M11) echo '{"M11": "                null;"}' ;;
+    M12) echo '{"M12": "      rd_beat <= rd_q(31 downto 0) & rd_q(63 downto 32);"}' ;;
+    M13) echo '{"M13": "        if false then"}' ;;
+    M14) echo '{"M6": "                elsif rhdr(l)(0)(23 downto 16) /= ep and rhdr(l)(0)(31 downto 24) /= TP_T_ARGX then"}' ;;
   esac
 }
 
@@ -114,5 +119,13 @@ row A2     M5   tb_tp_link      "-gCHECK_MASK=13"  SURVIVED  "ATTR M5 with the t
 row A3     M2b  tb_tp_link      "-gCHECK_MASK=23"  SURVIVED  "ATTR M2b with C5b's ordering check off"
 row A4     M10  tb_tp_link      "-gCHECK_MASK=15"  SURVIVED  "ATTR M10 with C6's no-RTO check off"
 row A5     M6   tb_tp_link      "-gCHECK_MASK=30"  KILLED    "ATTR M6 with the payload oracle off (the stale counter still sees it)"
+# TP phase 3 Task 3 (2026-12-05): rd_beat, the ARGX pair, the exchange ordinal check
+row M11    M11  tb_tp_link      ""                 KILLED    "ARGX never acknowledged (hangs to T_FATAL: a gate kill)"
+row M12    M12  tb_tp_link      ""                 KILLED    "rd_beat returns the beat with its two words swapped"
+row M13    M13  tb_tp_link      ""                 KILLED    "exchange ordinal check disabled (C14 skips a step)"
+row M14    M14  tb_tp_link      ""                 KILLED    "epoch check skipped for ARGX (C13 replays a stale ARGX)"
+row A6     M12  tb_tp_link      "-gCHECK_MASK=126" SURVIVED  "ATTR M12 with the payload oracle off"
+row A7     M13  tb_tp_link      "-gCHECK_MASK=63"  SURVIVED  "ATTR M13 with C14's ordinal check off"
+row A8     M14  tb_tp_link      "-gCHECK_MASK=95"  SURVIVED  "ATTR M14 with the ARGX checks off"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]

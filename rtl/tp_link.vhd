@@ -34,6 +34,21 @@
 -- fatal (key, bitmaps, lane states), stops DATA, and sends ABORT on every up lane, repeated
 -- every T_HB. A received ABORT of the run's epoch latches peer_abort and stops DATA.
 --
+-- TP phase 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 3, 2026-12-05):
+--   rd_beat    the whole RX beat at rd_addr / W, the same two cycles after rd_addr as rd_data
+--              (the card wrapper's copy engine reads beats; rd_data is unchanged).
+--   ARGX       the argmax exchange (spec 3.3, tp_link slot 2): a register pair outside the two
+--              message buffers.  argx_send latches (key, value, index, exponent) and sends ONE
+--              header-only ARGX chunk (w0[15:0] exponent, w1 key, w6 value, w7 index); it is
+--              resent at T_RTO, moved off a down lane and frozen exactly like a DATA chunk, counts
+--              as outstanding for T_FATAL, and is acknowledged by an ACK chunk carrying w5[6] and
+--              the received key in w6.  The receiver latches the newest key (a key at or below the
+--              latched one is a duplicate: re-ACKed, not taken) and presents it on argx_rx_*.
+--   N_EXCH     data exchanges per token (2 x blocks); 0 (default) = the check is off.  Each
+--              message key and ARGX key carries ordinal 2*blk + slot (key bits 8:2, 1:0); the
+--              sender checks it against its own exchange count (0, 1, ... N_EXCH, then 0 again)
+--              and latches ord_err on a mismatch (a skipped or repeated step); a received ARGX
+--              whose ordinal is not N_EXCH also latches it.
 -- Single clock domain: the per-lane Aurora user_clk crossings belong to the card wrapper
 -- (open item, tplink-report.md). Mutation anchors are the "-- MUT:" line tags
 -- (sim/mutate_tp_link.sh); each tagged line is the whole of one feature.
@@ -54,6 +69,7 @@ entity tp_link is
     KEY_W       : positive := 25;         -- XID key width: position 16, block 7, slot 2
     LANE_MAP    : std_logic_vector(27 downto 0) := x"6543210";  -- peer RX lane of TX lane i
     CYC_PER_US  : positive := 125;
+    N_EXCH      : natural := 0;           -- phase 3: data exchanges per token; 0 = no ordinal check
     -- THE LANE SET (2026-12-04; tp_link_pkg): N_TX / N_RX are 1..7, DIE is this instance's die,
     -- TX_CH / RX_CH the GT channel of each logical lane, any of 0-14 in either direction (every
     -- channel is wired both ways; 15 is the PCIe host port).  The card wrapper places one Aurora
@@ -86,6 +102,20 @@ entity tp_link is
     rd_addr     : in  unsigned(15 downto 0);
     rd_data     : out std_logic_vector(31 downto 0);
     rx_release  : in  std_logic;
+    rd_beat     : out std_logic_vector(32*W-1 downto 0);
+    -- the argmax exchange (phase 3)
+    argx_send   : in  std_logic := '0';
+    argx_key    : in  unsigned(31 downto 0) := (others => '0');
+    argx_val    : in  std_logic_vector(31 downto 0) := (others => '0');
+    argx_idx    : in  std_logic_vector(31 downto 0) := (others => '0');
+    argx_exp    : in  std_logic_vector(15 downto 0) := (others => '0');
+    argx_acked  : out std_logic;
+    argx_rx_valid : out std_logic;
+    argx_rx_key : out unsigned(31 downto 0);
+    argx_rx_val, argx_rx_idx : out std_logic_vector(31 downto 0);
+    argx_rx_exp : out std_logic_vector(15 downto 0);
+    ord_err     : out std_logic;
+    c_ord_err, c_argx_tx, c_argx_rx : out unsigned(31 downto 0);
     -- lanes
     tx_tdata    : out std_logic_vector(N_TX*32*W-1 downto 0);
     tx_tlast    : out std_logic_vector(N_TX-1 downto 0);
@@ -158,6 +188,12 @@ architecture rtl of tp_link is
   function peer_lane(i : natural) return natural is
   begin
     return to_integer(unsigned(LANE_MAP(4*i+3 downto 4*i)));
+  end function;
+
+  -- the exchange ordinal a key carries: 2*blk + slot (tp_key: block bits 8:2, slot bits 1:0)
+  function ordk(k : unsigned(31 downto 0)) return natural is
+  begin
+    return 2 * to_integer(k(8 downto 2)) + to_integer(k(1 downto 0));
   end function;
 
   -- 8-bin log histogram; edges in microseconds
@@ -253,6 +289,33 @@ begin
     variable ebm : w32;
     variable ord : nat_arr(0 to 1);
     variable bm_cmp : w32;
+    -- the argmax pair: TX (ax_*) and RX (ar_*); the exchange ordinal check
+    variable ax_busy, ax_pend, ax_infl : boolean := false;
+    variable ax_tmr  : u32 := (others => '0');
+    variable ax_lane : natural := 0;
+    variable ax_avoid : natural := N_TX;
+    variable ax_key  : u32 := (others => '0');
+    variable ax_val, ax_idx : w32 := (others => '0');
+    variable ax_exp  : std_logic_vector(15 downto 0) := (others => '0');
+    variable ln_ax, s1a : bool_arr(0 to N_TX-1) := (others => false);
+    variable ar_v    : boolean := false;
+    variable ar_key  : u32 := (others => '0');
+    variable ar_val, ar_idx : w32 := (others => '0');
+    variable ar_exp  : std_logic_vector(15 downto 0) := (others => '0');
+    variable tx_ex   : natural := 0;
+    variable oerr    : boolean := false;
+    variable k_oer, k_axt, k_axr : u32 := (others => '0');
+
+    -- the sender's exchange count against the ordinal a key carries
+    procedure ord_step(k : u32) is
+    begin
+      if N_EXCH > 0 then
+        if ordk(k) /= tx_ex then                                                  -- MUT:M13
+          oerr := true; k_oer := k_oer + 1;
+        end if;
+        if ordk(k) >= N_EXCH then tx_ex := 0; else tx_ex := ordk(k) + 1; end if;
+      end if;
+    end procedure;
 
     -- the ACK field and frame header, from the current state
     procedure make_hdr(h : out hdr_t; t : std_logic_vector(7 downto 0); c, n : natural;
@@ -328,6 +391,10 @@ begin
         for l in 0 to N_RX-1 loop rx_restart(l); end loop;
         used := (others => (others => '0'));
         rb_alloc := (others => false); done_v := false; done_key := (others => '0');
+        ax_busy := false; ax_pend := false; ax_infl := false; ax_tmr := (others => '0');
+        ax_avoid := N_TX; ln_ax := (others => false); s1a := (others => false);
+        ar_v := false; ar_key := (others => '0'); tx_ex := 0; oerr := false;
+        k_oer := (others => '0'); k_axt := (others => '0'); k_axr := (others => '0');
         wd := (others => '0'); ex_on := false; ex_t := (others => '0');
         k_txf := (others => (others => '0')); k_txd := (others => (others => '0'));
         k_txr := (others => (others => '0')); k_txa := (others => (others => '0'));
@@ -406,6 +473,24 @@ begin
                   end loop;
                   apply_ack(rhdr(l));
                   if typ = TP_T_ABORT then pab := true; end if;
+                  if typ = TP_T_ACK and rhdr(l)(5)(6) = '1' and ax_busy
+                     and (unsigned(rhdr(l)(6)) and KMASK) = ax_key then
+                    ax_busy := false; ax_pend := false; progress := true;     -- ARGX acknowledged
+                  end if;
+                  if typ = TP_T_ARGX then
+                    kk := unsigned(rhdr(l)(1)) and KMASK;
+                    if ar_v and kk <= ar_key then
+                      k_rxd(l) := k_rxd(l) + 1;                -- a duplicate (or older): re-ACK
+                    else
+                      if N_EXCH > 0 and ordk(kk) /= N_EXCH then
+                        oerr := true; k_oer := k_oer + 1;
+                      end if;
+                      ar_v := true; ar_key := kk; ar_val := rhdr(l)(6); ar_idx := rhdr(l)(7);
+                      ar_exp := rhdr(l)(0)(15 downto 0);
+                      k_axr := k_axr + 1; progress := true;
+                    end if;
+                    ack_req := true;
+                  end if;
                   if typ = TP_T_DATA then
                     kk := unsigned(rhdr(l)(1)) and KMASK;
                     cc := to_integer(unsigned(rhdr(l)(0)(15 downto 8)));
@@ -512,6 +597,17 @@ begin
             end loop;
             fbuf := (fbuf + 1) mod NBUF;
             if not ex_on then ex_on := true; ex_t := (others => '0'); end if;
+            ord_step(msg_key and KMASK);
+          end if;
+        end if;
+        if argx_send = '1' and act then
+          if ax_busy then
+            k_pro := k_pro + 1; perr := true;
+          else
+            ax_busy := true; ax_pend := true; ax_infl := false; ax_avoid := N_TX;
+            ax_tmr := (others => '0'); ax_key := argx_key and KMASK;
+            ax_val := argx_val; ax_idx := argx_idx; ax_exp := argx_exp;
+            ord_step(argx_key and KMASK);
           end if;
         end if;
         if ex_on and ex_t /= x"FFFFFFFF" then ex_t := ex_t + 1; end if;
@@ -546,6 +642,20 @@ begin
             end if;
           end loop;
         end loop;
+        -- the ARGX chunk: the same timer, failover and re-up rules as a DATA chunk
+        if ax_busy and not ax_pend and not ax_infl then
+          l2 := ax_lane;
+          if lane_dn(l2) = '1' and any_up then
+            ax_pend := true; ax_avoid := l2; k_fo := k_fo + 1;
+          elsif lane_dn(l2) = '0' and dn_d(l2) = '1' then
+            ax_pend := true;
+          elsif frz(l2) = '0' then
+            ax_tmr := ax_tmr + 1;
+            if ax_tmr >= t_rto then
+              ax_pend := true; ax_avoid := l2; ax_tmr := (others => '0'); k_rto := k_rto + 1;
+            end if;
+          end if;
+        end if;
         dn_d := lane_dn;
 
         ------------------------------------------------------------------ TX lanes
@@ -559,6 +669,11 @@ begin
               ck_infl(ix) := false;
               if not ck_ack(ix) then ck_pend(ix) := true; end if;
             end if;
+            if ln_ax(l) then
+              ax_infl := false;
+              if ax_busy then ax_pend := true; end if;
+            end if;
+            ln_ax(l) := false; s1a(l) := false;
             ln_cur(l) := false; ln_busy(l) := false; s1v(l) := false;
             f_cnt(l) := 0; f_rd(l) := 0; f_wr(l) := 0; ln_crc(l) := LK_CRC_INIT;
             hb_tmr(l) := (others => '0');
@@ -580,7 +695,10 @@ begin
                 ln_crc(l) := lk_crc_beat(ln_crc(l), bt, W);
               else
                 ln_crc(l) := LK_CRC_INIT; k_txf(l) := k_txf(l) + 1;
-                if ln_cur(l) then
+                if s1a(l) then                                -- the ARGX frame ended
+                  ax_infl := false; ax_tmr := (others => '0'); ax_lane := l;
+                  k_axt := k_axt + 1; ln_ax(l) := false; s1a(l) := false;
+                elsif ln_cur(l) then
                   ix := ln_b(l) * NCHUNK + ln_c(l);
                   ck_infl(ix) := false; ck_tmr(ix) := (others => '0'); ck_lane(ix) := l;
                   if ck_sent(ix) then k_txr(l) := k_txr(l) + 1; else k_txd(l) := k_txd(l) + 1; end if;
@@ -604,7 +722,7 @@ begin
                     txram(l * W + j)((ln_b(l) * NCHUNK + ln_c(l)) * PB + ix - HB);
                 end loop;
               else
-                s1k(l) := 2;
+                s1k(l) := 2; s1a(l) := ln_ax(l);
               end if;
               ln_i(l) := ix + 1;
               if ln_i(l) = ln_nb(l) then ln_busy(l) := false; end if;
@@ -617,11 +735,20 @@ begin
                 ab_due(l) := false; hb_tmr(l) := (others => '0');
               elsif (ack_req and (lane_dn(l) = '0' or not any_up)) or hb_due(l) then
                 make_hdr(ln_hdr(l), TP_T_ACK, 0, 0, (others => '0'), (others => '0'), (others => '0'));
+                if ar_v then ln_hdr(l)(5)(6) := '1'; ln_hdr(l)(6) := std_logic_vector(ar_key); end if; -- MUT:M11
                 ln_busy(l) := true; ln_kind(l) := 1; ln_i(l) := 0; ln_nb(l) := HB + 1;
                 if hb_due(l) and not ack_req then k_hb := k_hb + 1; end if;
                 if lane_dn(l) = '0' or not any_up then ack_req := false; end if;
                 hb_due(l) := false; hb_tmr(l) := (others => '0');
                 k_txa(l) := k_txa(l) + 1;
+              elsif not fat and not pab and lane_dn(l) = '0' and ax_busy and ax_pend
+                    and not ax_infl and not ln_ax(l) and not (ax_avoid = l and n_up > 1) then
+                -- the ARGX chunk goes before DATA: header only, the pair in w0[15:0], w1, w6, w7
+                make_hdr(ln_hdr(l), TP_T_ARGX, to_integer(unsigned(ax_exp(15 downto 8))),
+                         to_integer(unsigned(ax_exp(7 downto 0))), ax_key, ax_val, ax_idx);
+                ln_busy(l) := true; ln_ax(l) := true; ln_kind(l) := 3; ln_i(l) := 0;
+                ln_nb(l) := HB + 1;
+                ax_pend := false; ax_infl := true; ax_avoid := N_TX; hb_tmr(l) := (others => '0');
               elsif not fat and not pab and lane_dn(l) = '0' and not ln_cur(l) then
                 -- oldest message first, lowest chunk first
                 ord(0) := 0; ord(1) := 0;
@@ -668,6 +795,7 @@ begin
         for b in 0 to NBUF-1 loop
           if tb_busy(b) then all_ok := true; end if;
         end loop;
+        if ax_busy then all_ok := true; end if;
         for e in 0 to NRXBUF-1 loop
           bm_cmp := (others => '0');
           for c in 0 to NCHUNK-1 loop
@@ -719,12 +847,18 @@ begin
         if fl(l * FD + f_rd(l)) = 1 then o_tlast(l) <= '1'; else o_tlast(l) <= '0'; end if;
       end loop;
       rd_data <= rd_q(32*rdb_w+31 downto 32*rdb_w);                               -- MUT:M9
+      rd_beat <= rd_q;                                                            -- MUT:M12
       if act and not fat and not pab and not tb_busy(fbuf) then tx_free <= '1'; else tx_free <= '0'; end if;
       all_ok := true;
       for b in 0 to NBUF-1 loop
         if tb_busy(b) then all_ok := false; end if;
       end loop;
-      if all_ok then tx_idle <= '1'; else tx_idle <= '0'; end if;
+      if all_ok and not ax_busy then tx_idle <= '1'; else tx_idle <= '0'; end if;
+      if ax_busy then argx_acked <= '0'; else argx_acked <= '1'; end if;
+      if ar_v then argx_rx_valid <= '1'; else argx_rx_valid <= '0'; end if;
+      argx_rx_key <= ar_key; argx_rx_val <= ar_val; argx_rx_idx <= ar_idx; argx_rx_exp <= ar_exp;
+      if oerr then ord_err <= '1'; else ord_err <= '0'; end if;
+      c_ord_err <= k_oer; c_argx_tx <= k_axt; c_argx_rx <= k_axr;
       rx_done <= '0'; rx_exp <= (others => '0'); rx_rcrc <= (others => '0');
       for e in 0 to NRXBUF-1 loop
         bm_cmp := (others => '0');

@@ -8,7 +8,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 
 entity tb_tp_link_7l is
-  generic(SOAK : natural := 0; CHECK_MASK : natural := 31);
+  generic(SOAK : natural := 0; CHECK_MASK : natural := 127);
 end entity;
 
 architecture sim of tb_tp_link_7l is

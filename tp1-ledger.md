@@ -573,3 +573,41 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
 - NOT DONE for Task 2: coe_load side images (side.json / side_gdn.json / side_emb.json) for a
   --append load; the main session makes them at S0. Value oracle (1) samples 11 of 64 blocks (the
   rest are the same inodes as phase 1's, whose own samples differ). Nothing here ran on a die.
+
+## 2026-12-05 (sixth agent): phase 3 Task 3, tp_link (rd_beat, the ARGX pair, the ordinal check)
+
+- rtl/tp_link.vhd (every new generic and input defaults to today's behaviour): (a) `rd_beat`, the
+  whole RX beat at rd_addr / W with rd_data's two-cycle latency; (b) the argmax pair: argx_send /
+  key / val / idx / exp16 in, argx_acked; ONE header-only ARGX chunk (TP_T_ARGX x"A5": w0[15:0]
+  exponent, w1 key, w6 value, w7 global index), resent at T_RTO, failed over, frozen and re-sent at
+  re-up exactly like a DATA chunk, outstanding for T_FATAL and for tx_idle; acknowledged by an ACK
+  chunk with w5[6] and the key in w6 (w6 is zero on ACKs otherwise; DATA chunks do not carry it);
+  the receiver latches the newest key (a key <= the latched one is a duplicate, re-ACKed) and shows
+  argx_rx_*; (c) generic N_EXCH (0 = off): the sender checks every message and ARGX key's ordinal
+  2*blk + slot (key bits 8:2, 1:0) against its own count 0..N_EXCH and latches ord_err (counter
+  c_ord_err); a received ARGX whose ordinal is not N_EXCH also latches it; counters c_argx_tx /
+  c_argx_rx. (d) CYC_PER_US already a generic; the generator driving it is Task 7's.
+- Ruling: rd_data stays 32-bit and rd_beat is ADDED (the plan said widen rd_data). Why: no change
+  to the existing read path or its M9 teeth; the copy engine reads rd_beat. Cost if wrong: none.
+- Ruling: the ordinal check is on the SEND side (plus ARGX receive = N_EXCH), not on RX release.
+  Why: the peer's ARGX can legally arrive before this die releases its last DATA message, so an RX
+  order check across DATA and ARGX would raise false errors; a skipped step on the peer hangs the
+  local rx_key wait and reaches T_FATAL anyway. Cost if wrong: a receive-side skip shows as FATAL,
+  not ord_err.
+- Bench (sim/tp_link_bench.vhd): DUTs at N_EXCH = 2*NBLK (every case refuses a latched ord_err);
+  every word read back is also checked in its half of rd_beat; ARGX mode (slot-2 steps as pairs with
+  value/index/exponent from the PRBS of (epoch, key, die), checked against the peer's); new cases
+  C12 ARGX under 20% drops and 10% bursts (5 pairs each way, 11 ARGX frames sent for 10 accepted),
+  C13 a captured ARGX replayed into the next epoch (refused as stale, the real pair taken), C14 both
+  sequencers skip step 2 (ord_err latched on both, count 1/1). CHECK_MASK default 127 (bit 5 ARGX
+  checks, bit 6 C14's check). Channel model: cap_typ (default DATA).
+- MEASURED (GHDL --jobs 1): sim/regress.sh --only tb_tp_link (scratch/tp1/tl3/gate_tplink): OVERALL
+  PASS 4 (tb_tp_link 176 checks, 14 cases, was 106; _2l 61; _7l 61; _full 50).
+  sim/mutate_tp_link.sh from a snapshot of the working tree (scratch/tp1/tl3/mtl/
+  mutate_20261205_060148_1841152): rows=29 mismatches=0. The 22 existing rows unchanged in outcome;
+  new: M11 ARGX never acknowledged KILLED (C12 times out: a gate kill); M12 rd_beat words swapped
+  KILLED (payload oracle, C1 onward); M13 ordinal check disabled KILLED (C14); M14 epoch check
+  skipped for ARGX KILLED (C13 value and stale counter). Attribution: A6 M12 with the payload oracle
+  off, A7 M13 with C14's check off, A8 M14 with the ARGX checks off: all SURVIVED, as declared.
+- NOT DONE: the 128-to-64 gearbox, copy engine and lane FIFOs are Task 4's (the wrapper); timing of
+  the ARGX path at 200 MHz is Task 8's (Vivado).
