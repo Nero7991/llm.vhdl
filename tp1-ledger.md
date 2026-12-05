@@ -336,3 +336,72 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   rx_valid's set after A's done by N cycles, under which P5 lets VEC_RES3 add a stale slot (the
   C value check sees it) and P6 frees the slot before done.  It is live in phase 3 (tp_link
   fills RX asynchronously); left open for that phase.
+
+## 2026-12-05 (fourth agent): the P5/P6 bench, the HAS_PRB arm, the phase 3 plan
+
+- THE P5/P6 BENCH. New simulation-only llama_top generics (gtp block; defaults elaborate
+  nothing, every use under a constant condition): `TP_SIM_RX_LAG` (natural) lands every RX
+  buffer write, and sets the slot VALID with its exponent, that many cycles after the RX job made
+  it (one ring pointer for both, so the order of last write and VALID is kept; the RX
+  observation ports stay undelayed, so the C check still sees what half 1 produced);
+  `TP_SIM_REFILL` (boolean) arms at each VEC_RES3 accept a writer that waits for the slot to be
+  NOT VALID (the credit phase 3's link must wait for) and then inverts every group of the slot,
+  yielding to a landing write. Both model phase 3's asynchronous landing. Row
+  `sim/tb_llama_top_rxrace.vhd` = tb_llama_top_tp with LAG 1500 and REFILL on (named so that
+  neither `--only tb_llama_top_tp` nor any other row's substring matches it);
+  `sim/run_tp1_rows.sh --race` runs it through the same capture, C value check and flipped
+  control, and adds two stimulus checks from the DUT's notes (at least one VEC_RES3 start held;
+  no refill started while VEC_RES3 ran). `sim/mutate_tp1.sh --part2-race` runs P0/P5/P6 on it.
+  tb_llama_top passes the two generics through; rtl/fk33_llama_top.vhd and
+  sim/tb_fk33_cardtop_ident.vhd regenerated (gen_cardtop --check --bench OK).
+- Ruling: a delay + credit-honouring refill inside llama_top, not a synthetic program.  Why: no
+  TP program can race the RX write (the next same-slot RX job depends on VEC_RES3's output), and
+  P6 is observable only through a write into the slot between accept and done; in phase 3 that
+  write is tp_link landing message k+2 on the credit, which is exactly what the refill models.
+  Cost if wrong: sim-only logic in the card top's source (folded away at the defaults; the
+  pending elaboration rows d_tp612 / d_tp would show otherwise).
+- MEASURED (GHDL --jobs 1, scratch/tp1/race/r1, clean tree): TP1_ROW tb_llama_top_rxrace PASS 1
+  FAIL 0; RES3_CHECK_PASS 16 cases, 0 wrong; flipped-capture control FAILS; TP1_RACE accepts 32
+  held_gt0 32 refills 32 refills_while_running 0 (every VEC_RES3 start held 1,492 cycles; every
+  refill started 43 cycles after the accept, after done); R_X(0) 4398, hash 75313, the same as
+  tb_llama_top_tp's (the lag changes timing only); TP1_ROWS_PASS.
+- HAS_PRB (jc_pwr_ctl, idle-power track): accounted by an EXEMPT entry in sim/check_elab_rows.py
+  (declaration only; jc_pwr_ctl RTL untouched): default true, the only value any top binds, its
+  one use a state transition, no loop or array bound. TP_SIM_REFILL exempt the same way (bench
+  only). MEASURED: check_elab_rows ELABROWS PASS (75 names, 49 never-synthesised arms all
+  accounted, 14 exempt).
+- PHASE 3 PLAN written: docs/superpowers/plans/2026-12-05-jc-tp-phase3.md.
+- Fable consult (2026-12-05, model fable) on the riskiest phase 3 decision: where the clock
+  crossing between the Aurora lanes and the engine sits and how the peer's partial reaches
+  VEC_RES3's operand 3. Options put: (A) tp_link one domain in clk_core, per-lane async FIFOs,
+  committed chunks COPIED from tp_link's pool into rxm; (B) VEC_RES3 reads the pool directly; (C)
+  the addendum's link-clock tp_link with dual-clock buffers. Advice: (A) with amendments (widen
+  rd_data to the 64-bit beat; refuse clk_core <= ~165 MHz at elaboration since RX has no tready,
+  set CYC_PER_US from the generator; keep rx_release at VEC_RES3's done); corrections: the copy
+  is NOT hidden at 4 lanes (~4.6 us exposed per exchange, ~1.2% of the token), the TX buffer is
+  N_TX copies not N_TX x W and must stay replicated, the 128-bit tap needs a 128-to-64 gearbox
+  with 16-bit enables, GT channel 0 is double-booked with tok_loop; (B) touches both verified
+  units at +0.036 ns WNS; (C)'s single link clock probably does not exist (four quads, per-lane
+  RX user clocks; unverified on a generated core). Main risk: tp_link at 200 MHz in SLR0; catch
+  with an OOC route at 4x4 before the card build.
+- Ruling (phase 3 D1): adopt (A) with all the amendments and the gearbox; budget the 1.2%; (B)
+  only if silicon shows the copy. Why: keeps seq_vec_res's one-cycle read with its C teeth and
+  tp_link's commit-by-table (what makes a duplicate chunk after failover harmless). Cost if
+  wrong: ~0.25 tok/s, recoverable later.
+- MUTATION TABLE, part 2 on the race row (MEASURED, GHDL --jobs 1, `sim/mutate_tp1.sh
+  --part2-race`, each mutant in its own snapshot tree; scratch/tp1/mutate_tp1/p2/race_20261205_015624
+  and race_20261205_023426). The attribution control for P5/P6 is the plain row
+  (`--part2`, 2026-12-04/05): the same mutants SURVIVED there, so the stimulus is what kills.
+
+  | mutant | row | GATE | VALUE (C check) | verdict | how it died |
+  |---|---|---|---|---|---|
+  | P0_clean (control) | rxrace | PASS | PASS | control passes | held 32/32, 0 refills while running |
+  | P5_no_rx_barrier | rxrace | FAIL | FAIL | KILLED_GATE | llama_top's accept assertion ("VEC_RES3 was accepted on an RX slot that is not valid"), first VEC_RES3, 18 s |
+  | P5b_no_barrier_no_assert (P5 + that assertion disabled) | rxrace | FAIL | FAIL (2 of 2 adds wrong, too few) | KILLED_GATE | the RX-into-VALID refusal (err_tp): the late VALID lands after the early VEC_RES3's done-clear, so the next same-slot RX job is refused; the 2 adds that ran were wrong by the C check |
+  | P6_free_at_accept | rxrace | PASS | FAIL (16 of 16 adds wrong) | KILLED_VALUE | the refill landed 0 cycles after each accept while VEC_RES3 ran (32 of 32) |
+  | P5_no_rx_barrier | tp (plain) | PASS | PASS | SURVIVED (attribution control, 2026-12-04) | |
+  | P6_free_at_accept | tp (plain) | PASS | PASS | SURVIVED (attribution control, 2026-12-04) | |
+
+  Both surviving mutants of Task 18 are now killed. P5 is killed by an in-RTL check, not by the
+  C oracle; with that check removed (P5b) a second in-RTL check kills it and the C oracle also
+  marks every add that ran. Closes open item 6 of tp1-report.md.

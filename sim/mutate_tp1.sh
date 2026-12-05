@@ -44,6 +44,7 @@ P2_rx_exp_zero|              rx_exp(s)   <= signed(u_y_exp((U_A+1)*EXP_W-1 downt
 P3_rx_read_slot0|          tp_rx_rdata <= rxm(slot_i(tp_v_slot) * TPNG + to_integer(r_addr));|          tp_rx_rdata <= rxm(to_integer(r_addr));
 P4_never_three|              tp_v3 <= '1';|              tp_v3 <= '0';
 P5_no_rx_barrier|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';|    tp_gate  <= '1';
+P5b_no_barrier_no_assert|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';@@            assert rx_valid(slot_i(tp_v_slot)) = '1'|    tp_gate  <= '1';@@            assert true
 P6_free_at_accept|          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1';|          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1'; rx_valid(slot_i(tp_v_slot)) <= '0';
 P7_rx_steer_off|    elsif TP_RES3 and (tp_el_rx = '1' or uw_reg(act_port) >= NREGION) then|    elsif false then
 P8_tx_tap_drops_elements|            elsif uw_en(U_A) = '1' then\n              tx_we_r <= '1';|            elsif false then\n              tx_we_r <= '1';
@@ -56,10 +57,13 @@ import sys
 f, a, r = sys.argv[1:4]
 a = a.encode().decode('unicode_escape'); r = r.encode().decode('unicode_escape')
 t = open(f).read()
-n = t.count(a)
-if n != 1:
-    sys.stderr.write("ANCHOR matched %d times: %r\n" % (n, a)); sys.exit(4)
-open(f, 'w').write(t.replace(a, r))
+# several substitutions in one mutant: anchors and replacements joined by @@, applied in order
+for a1, r1 in zip(a.split('@@'), r.split('@@')):
+    n = t.count(a1)
+    if n != 1:
+        sys.stderr.write("ANCHOR matched %d times: %r\n" % (n, a1)); sys.exit(4)
+    t = t.replace(a1, r1)
+open(f, 'w').write(t)
 PY
   }
   p2_run() {   # name [anchor repl]
@@ -92,7 +96,7 @@ PY
     [ -n "$name" ] || continue
     [ -z "$ONLY2" ] || [ "$ONLY2" = "$name" ] || continue
     if [ "$P2RACE" = 1 ] && [ -z "$ONLY2" ]; then
-      case "$name" in P5_*|P6_*) ;; *) continue ;; esac
+      case "$name" in P5_*|P5b_*|P6_*) ;; *) continue ;; esac
     fi
     r=$(p2_run "$name" "$anchor" "$repl") || { echo "$r"; bad=$((bad+1)); continue; }
     g=${r% *}; v=${r#* }
