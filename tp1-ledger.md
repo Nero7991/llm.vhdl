@@ -483,3 +483,93 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   for weights + embedding is low by ~0.9 GB. The half files can be HARD-LINKED from the tp1 die
   images (same bytes, already value-checked by tp1_pack_check) instead of re-sliced.
 - NOT DONE: Task 2 (die images and gather placement), Tasks 3, 4, 6-11.
+
+## 2026-12-05 (sixth agent): phase 3 Task 2, die images and the embedding placement
+
+- Images (MEASURED, pack_model_fk33.py --tp3-die d, script scratch/tp1/tp3img/pack_tp3.sh, 27 s and
+  4.45 GB peak each): /mnt/storage/llama-models/qwen38-27b-tp3-die0 and -die1, plus -die0-emb and
+  -die1-emb (tools/emb_gather_place.py --all-rows, 17 s). Half d of all 64 blocks = 496 files per
+  die, HARD LINKS of the phase 1 own-PC die images' files (tp1_arena_check asserts samefile for all
+  496); output.weight = PP rows of the die's windows (die 0 rows 0..120,959, 7 windows; die 1 rows
+  120,960..248,319, 8 windows) re-packed by tp_pack.slice_rows with one segment per window
+  (logical_row = global row, row_start = window start - tp3_row_base), so the generator's existing
+  logical-to-packed map addresses it with no generator change. GDN constants tp_pack.tp3_const_image
+  (ordinal g = half d of PP record g, 48 records of 41,472 B, norm rows 1,320,960 B at +1,990,656;
+  3,311,616 B). Manifest: hbm.tp_die = d, hbm.model QWEN38_27B_TP2, a `tp3` block (sources and
+  their manifest hashes, lm split/rows/windows, PP constant source), tp_halves.json (format "TP
+  phase 3 die files", per-record pp_dir / tp1_dir; the lm record carries source_file + hash).
+- MEASURED sizes: weights (half files + lm slice + headers + nonmatvec) die 0 7,297,957,888 B, die 1
+  7,316,537,344 B; own-PC with spill (--stripe-ownpc-spill; 7.30 GB does not fit 27 x 256 MiB =
+  7.25 GB own-PC): die 0 103 spill pieces, 36,937,728 B in 59 tensors, lateral 28,729,344 B/token;
+  die 1 135 pieces, 55,517,184 B in 75 tensors, lateral 43,180,032 B/token (packer's DERIVED;
+  tp1_ownpc_check counts 28,707,840 / 41,825,280 by descriptor). Embedding pages: 8 in PC 0, 9 in
+  PC 16, 1 in PC 30, 9 in PC 31 on both dies. Capacity (tp1_ownpc_check L3, loaded objects + card
+  arenas at card_c_maxpos 16,384): die 0 8,347,693,056 B (97.18% of 8,589,934,592), die 1
+  8,366,272,512 B (97.40%), against the ledger's ~8.35 GB ESTIMATE: it held. KV headroom:
+  max_context_tokens 28,211 on both (kv_ceiling 0x1EF9E8000, 17,408 B/token), i.e. 11,827
+  positions above C_MAXPOS 16,384 (DERIVED). The spec's 7.13 GB weights+embedding figure is
+  superseded: 7.30 + 0.715 = 8.01 GB (MEASURED parts).
+- Programs over the images (gen_layer_program --token --shape 27b_tp2 --tp-die d --x-exp 0,
+  scratch/tp1/tp3img/prog): die 0 985 steps, 599 A jobs; die 1 986, 600; arena at 0x1FF9B9000
+  (599 / 600 x 512 B); 0 refused. Regenerated from the -emb manifests: token.dtbl, token.rel,
+  token.arena byte-identical (cmp).
+- Ruling (sources): the half files are hard-linked from the phase 1 own-PC images, not re-sliced
+  from the PP images as the plan's Task 2 text says. Why: same bytes by construction (those files ARE
+  tp_pack.slice_tensor's slices of the PP silicon images, hash-checked against their manifests at
+  pack time), no 7 GB copy per die, and the value oracle below re-runs against the PP files anyway.
+  Cost if wrong: none for values (checked); a phase 1 image deleted later breaks nothing (hard links).
+- Ruling (embedding placement): placed by the existing post-pass (emb_gather_place.py), not at pack
+  time as the plan proposed. Why: the plan's reason was phase 1's EMBPLACE_FAIL on the DEFAULT lane
+  stripe; on the own-PC-spill layout PCs 0 and 16 keep ~0.46 GB of holes and the post-pass placed
+  all 27 pages with P1-P6 passing and KV 28,211 >= 16,384 on both dies. Cost if wrong: none found;
+  a layout that leaves no holes would refuse with EMBPLACE_FAIL, visibly.
+- Ruling (lm head): each die stores ONLY its windows' rows (die 1's 127,360 rows = 366.9 MB); a full
+  715 MB lm head per die does not fit (DERIVED: 6.94 + 0.715 + 0.715 + 0.285 KV > 8.59 GB).
+- ORACLES (logs scratch/tp1/tp3img/checks):
+  (1) VALUE, ref/tp27b/tp1_pack_check.py --tp-dir (phase 3 mode: per-record PP source; plus the lm
+  slice, every row by window through ref/matvec_int4.c's reader against the PP file's GLOBAL rows):
+  blocks 0,1,3,7,31,32,33,35,39,62,63, 82 half tensors + the lm slice per die, 0 wrong
+  (TP1_PACK_PASS 83 on both). Teeth: the lm mutant image FAILS (all 7 windows, 51,840 of 51,840
+  outputs each).
+  (2) CONSTANTS, tp1_const_check.py --tp3-die d --tp <file>: PASS 48 records + norm rows, both dies;
+  mutant const_other_half (tp3_const_image with the other half) KILLED (48 findings) on both.
+  (3) PROGRAM OVER THE IMAGES, tp3_interp.py --tp3-image DIE0 DIE1 (new: each die reads ONLY its own
+  image's half files and lm slice; a die image holding the other half is refused): blocks 0..63 all
+  EXACT for die 0, die 1 and phase 1, 128 exchanges, argmax [8678, 198, 2523, 264, 1007, 248046]
+  equal to the whole-row first max (seq_dcdc, 6 positions, 40 s, 1.46 GB peak).
+  (4) ADDRESSING, tp1_arena_check.py --tp-die d (new mode: build_plan tp_die, every job's HBM bytes
+  compared with the SOURCE, the phase 1 file for halves (samefile required) and the PP output.weight
+  at the global window for the lm head): die 0 TP1_ARENA_PASS 599 jobs, 16,173 sub-regions,
+  7,232,495,616 B; die 1 600, 16,200, 7,251,019,776 B; 0 wrong. Phase 1's five mutants (swap_slots,
+  base_plus_beat, qkv_k_window, other_half, job_index) KILLED on both dies.
+  lm_window_from_other_die (pack_model_fk33 --tp3-mutate, die 0 sliced from row 120,960 under its
+  own segments; packs, generates and loads cleanly): KILLED, 7 of 7 lm jobs wrong. Attribution
+  control: the same mutant with --self-compare (phase 1's rule, the image's own file) PASSES: the
+  source comparison is what kills it.
+  (5) EMBEDDING, new ref/tp27b/tp3_emb_check.py (the loader's own emb entries, its own header parse
+  and the RTL's G_DIV/G_ADDR rule): 66 tokens (64 seeded + 0 + 248,319) per die; E1 nibbles and
+  scales bit-equal to phase 1 die A's -emb image through ITS header; E2 the decoded row correlates
+  best with its own GGUF row (gguf dequantize, never the packed file) among t-1, t, t+1, min 0.9959
+  (band 0.95). PASS on both. Mutant emb_off_by_row (a copy of die 0's -emb dir with every header
+  offset + one packed row, 5,120 B = 48 tokens): KILLED, 131 findings over 66 tokens (E1 and E2 both
+  fire). Also emb_gather_place's P5 compared all 248,320 rows raw with the table file on both dies.
+  (6) LAYOUT, tp1_ownpc_check --mode spill: PASS both (L1 0, L2 0; 16,070 / 15,903 lane reads own,
+  103 / 297 declared spill); its mutants on die 1: spill_other_stack, spill_two_lanes, emb_hdr_off,
+  emb_pages_swap, portmap_swap KILLED.
+  (7) READERS: hbm_map PASS (both checks, "DIE-LOCAL: 16 attention layers"), fk33_load_weights plan
+  PASS, coe_load.plan_frames (offline, no socket) ok, server fk33_manifest_read rc 0 (max_ctx
+  28,211, B consts 0x1FF690000+3,311,616) on both -emb manifests. tools/check_mv4i_set.py is NOT an
+  oracle for striped TP images: 625 failures on each die and 645 on the phase 1 die A image
+  (control; out_shift by spec 7.4 at the half K, flat-layout overlap rules); its lm segment rule now
+  starts at tp3_row_base (0 segment findings).
+- Code: pack_model_fk33 --tp3-die / --tp3-from / --tp3-mutate; hbm_map tp_die (shape from the
+  declared record without doubling, host blocks from host_n_* not the sliced lm, attn_ordinal_count
+  one per block own half only); tp_pack slice_rows, tp3_const_image, gdn_const_for on tp3 images;
+  gen_layer_program check_against_manifest(tp_die); check_mv4i_set tp3_row_base; tp3_interp
+  --tp3-image; tp1_arena_check --tp-die / --self-compare; tp1_pack_check / tp1_const_check tp3
+  modes; ref/tp27b/tp3_emb_check.py. Tests: tools/test_tp_image.py +11 (9 fail on HEAD's tools,
+  MEASURED from a git-archive snapshot); tools 955 pass; hw/jc/host 93; hw/jc/card 561 pass (an
+  earlier run while a Vivado ran: 4 test_exactly_once failures, environmental, then 561/561 after).
+- NOT DONE for Task 2: coe_load side images (side.json / side_gdn.json / side_emb.json) for a
+  --append load; the main session makes them at S0. Value oracle (1) samples 11 of 64 blocks (the
+  rest are the same inodes as phase 1's, whose own samples differ). Nothing here ran on a die.

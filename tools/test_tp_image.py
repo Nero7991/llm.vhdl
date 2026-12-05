@@ -101,3 +101,99 @@ def test_tp_gdn_const_refuses_a_pp_image(tmp_path):
     with pytest.raises(SystemExit) as e:
         TP.gdn_const_for(str(tmp_path))
     assert "is not a TP_EMU die image" in str(e.value)
+
+
+# ---------------------------------------------------------------- TP phase 3 die images (Task 2)
+def _mani3(die, halves, lm_rows=None):
+    files = [dict(tensor="blk.%d.attn_q.h%d.weight" % (b, h), kind="mv4i")
+             for b in (3, 7) for h in halves]
+    if lm_rows is not None:
+        files.append(dict(tensor="output.weight", kind="mv4i", K=5120, M=lm_rows))
+    return dict(files=files, hbm=dict(host_n_embd=5120, host_n_vocab=248320,
+                                      model="QWEN38_27B_TP2", tp_die=die))
+
+
+def test_tp3_shape_is_the_declared_tp2_record_without_doubling_even_with_a_sliced_lm_head():
+    n, cfg = HM.shape_of_manifest(_mani3(1, (1,), lm_rows=127360))
+    assert n == "QWEN38_27B_TP2" and not cfg.get("tp_emu")
+    assert (HM.arena_sizes(cfg)["gdn_layers"], HM.arena_sizes(cfg)["attn_layers"]) == (48, 16)
+
+
+def test_tp3_ordinals_one_per_block_own_half_only():
+    assert HM.attn_ordinal_count(_mani3(0, (0,))) == 2
+    assert HM.attn_ordinal_count(_mani3(1, (1,))) == 2
+    with pytest.raises(ValueError, match="TP phase 3"):
+        HM.attn_ordinal_count(_mani3(0, (1,)))            # the other die's half
+    with pytest.raises(ValueError, match="TP phase 3"):
+        HM.attn_ordinal_count(_mani3(0, (0, 1)))          # both halves (a phase 1 image)
+    m = _mani3(0, (0,)); m["hbm"]["tp_emu"] = True
+    with pytest.raises(ValueError, match="exclusive"):
+        HM.attn_ordinal_count(m)
+
+
+def test_tp3_descriptor_jobs_per_die():
+    import pack_model_fk33 as PM
+    assert PM.tp3_descriptor_jobs(0) == 599
+    assert PM.tp3_descriptor_jobs(1) == 600
+
+
+def test_tp3_const_image_is_the_tp2_sizing():
+    import tp_pack as TP
+    lp, lh = TP.const_layouts()
+    half = _sz("QWEN38_27B_TP2")
+    assert half["gdn_const_layers"] == lp.layers == 48
+    assert half["gdn_const_bytes_per_layer"] == lh.bytes_per_layer
+    assert -(-lp.layers * lh.bytes_per_layer // 4096) * 4096 == 1990656
+    assert half["norm_const_offset"] == 1990656
+
+
+def test_tp3_lm_row_slice_keeps_window_bytes(tmp_path):
+    """slice_rows: window (rs, n) of the source is window (rs - lo, n) of the slice, every
+    sub-region's bytes; an off-granule start is refused."""
+    import numpy as np
+    import pack_int4 as P
+    import gen_mv4i_desc as MVD
+    import tp_pack as TP
+    K = 5120
+    g = MVD.window_granule(48, 256, K)                    # 192 rows
+    M = 3 * g
+    rng = np.random.default_rng(5)
+    idx = rng.integers(0, 16, size=(M, K // 32, 32)).astype(np.uint8)
+    sc = rng.integers(0, 65536, size=(M, K // 32)).astype(np.uint16)
+    blob = P.pack(idx, sc, 8, M, K, 48, 4, P.IQ4_NL, 256)
+    src = tmp_path / "src.mv4i"
+    src.write_bytes(blob)
+    out, Ms = TP.slice_rows(str(src), g, 3 * g)
+    assert Ms == 2 * g
+    h0, i0, s0 = TP.read_mv4i(str(src))
+    (tmp_path / "s.mv4i").write_bytes(out)
+    h1, i1, s1 = TP.read_mv4i(str(tmp_path / "s.mv4i"))
+    assert (h1["w_exp"], h1["out_shift"], h1["M"]) == (h0["w_exp"], h0["out_shift"], 2 * g)
+    assert np.array_equal(i1, i0[g:]) and np.array_equal(s1, s0[g:])
+    with pytest.raises(SystemExit, match="granule"):
+        TP.slice_rows(str(src), 48, 3 * g)
+
+
+@pytest.mark.parametrize("args,msg", [
+    (["--model", "QWEN38_27B_TP2", "--tp3-die", "0"], "--tp3-die needs"),
+    (["--model", "QWEN38_27B", "--tp3-die", "0", "--tp3-from", "a", "b"], "--tp3-die needs"),
+    (["--model", "QWEN38_27B_TP2", "--tp3-die", "0", "--tp3-from", "a", "b", "--blocks", "0:63"],
+     "excludes --tp-emu-from and --blocks"),
+    (["--model", "QWEN38_27B_TP2", "--tp3-die", "1", "--tp3-from", "a", "b", "--tp-emu-from", "c"],
+     "--tp-emu-from needs"),
+    (["--model", "QWEN38_27B_TP2", "--tp3-from", "a", "b"], "--tp3-from needs --tp3-die"),
+])
+def test_pack_model_tp3_refusals(tmp_path, args, msg):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "pack_model_fk33.py"),
+                        str(tmp_path / "no.gguf"), str(tmp_path / "out")] + args,
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and msg in r.stderr, r.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_gen_layer_program_tp3_refuses_a_phase1_image(tmp_path):
+    m = tmp_path / "manifest.json"
+    m.write_text(json.dumps(dict(files=[], hbm=dict(model="QWEN38_27B_TP2", tp_emu=True))))
+    with pytest.raises(SystemExit) as e:
+        G.main(["--token", "--shape", "27b_tp2", "--tp-die", "0", "--manifest", str(m), "--no-a"])
+    assert "needs a TP phase 3 die image" in str(e.value)

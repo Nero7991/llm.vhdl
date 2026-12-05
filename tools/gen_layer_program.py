@@ -1219,7 +1219,7 @@ def place_desc_arena(a, mani, all_steps, sel):
 
 
 # ============================================================== manifest check
-def check_against_manifest(s, manifest_path, layer=0, tp=False):
+def check_against_manifest(s, manifest_path, layer=0, tp=False, tp_die=None):
     """The 9B shape constants are copied from `rtl/model_cfg_pkg.vhd`.  The ONE
     independent source for them in this repository is the packed tensors'
     own shapes, so they are checked against those rather than trusted."""
@@ -1235,6 +1235,12 @@ def check_against_manifest(s, manifest_path, layer=0, tp=False):
         model's dimension by the pad rows; `M_logical` is the model's.  A check
         against `M` would fail on a padded set and would be checking the
         packing, not the shape."""
+        if tp_die is not None and name.startswith("blk."):
+            # TP phase 3 (2026-12-05): a die image holds half tp_die only
+            e = by_file.get(tp_name(name, tp_die) + ".mv4i")
+            if e is None:
+                return None
+            return (int(e.get("M_logical", e["M"])), e["K"])
         if tp and name.startswith("blk."):
             # TP phase 1 (2026-12-05): a TP die image holds the two halves of every split
             # tensor (tp_name), each of the TP2 half shape; both must have it
@@ -1284,7 +1290,12 @@ def check_against_manifest(s, manifest_path, layer=0, tp=False):
     if ao:
         checks.append(("att_q (attn_output K)", s.att_q, ao[1]))
     ow = shp("output.weight")
-    if ow:
+    if ow and tp_die is not None:
+        # phase 3: the die's lm_head rows (its windows), not the vocabulary
+        lmw = lmhead_windows(s)
+        mine = tp_lm_windows(lmw, tp_die, tp_lm_split_default(lmw))
+        checks.append(("lm_head rows of die %d" % tp_die, sum(n for _, n in mine), ow[0]))
+    elif ow:
         checks.append(("vocab_shard", s.vocab_shard, ow[0]))
     return checks, m
 
@@ -1645,7 +1656,7 @@ def main(argv=None):
         checks, mani = check_against_manifest(
             s, a.manifest,
             layer=(a.layer or (blocks[0] if blocks and a.shape == "27b_tp2" else 0)),
-            tp=(a.shape == "27b_tp2"))
+            tp=(a.shape == "27b_tp2"), tp_die=a.tp_die)
         bad = [(n, w, g) for (n, w, g) in checks if w != g]
         if bad:
             raise SystemExit(

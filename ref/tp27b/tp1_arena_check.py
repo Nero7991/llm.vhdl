@@ -28,6 +28,14 @@ row window mapped through the file's segments).
 
     python3 ref/tp27b/tp1_arena_check.py --dir TP_DIR --dtbl D --arena A --blocks LO:HI
             [--mutate NAME]
+    python3 ref/tp27b/tp1_arena_check.py --dir TP3_DIR --dtbl D --arena A --tp-die d
+
+TP PHASE 3 (--tp-die d, 2026-12-05): the step list is build_plan(TP2, tp_die=d) over all 64
+blocks with the die's lm_head windows, and each job's bytes are compared with the SOURCE the
+die image was made from, not with the die image's own file: a half tensor with the TP phase 1
+image's file (tp_halves.json tp1_dir; the half file must be that file's inode, a hard link), the
+lm_head with the PP output.weight (tp_halves.json source_file, hash-checked) at the GLOBAL row
+window, so the row slice and its segment table are checked against bytes they did not produce.
 Prints TP1_ARENA_PASS / TP1_ARENA_FAIL, or TP1_ARENA_MUTANT name KILLED|SURVIVED.
 """
 import argparse, bisect, json, os, struct, sys
@@ -99,19 +107,52 @@ def main(argv=None):
     ap.add_argument("--dir", required=True)
     ap.add_argument("--dtbl", required=True)
     ap.add_argument("--arena", required=True)
-    ap.add_argument("--blocks", required=True)
+    ap.add_argument("--blocks", default=None)
+    ap.add_argument("--tp-die", type=int, default=None, choices=(0, 1))
+    ap.add_argument("--self-compare", action="store_true",
+                    help="--tp-die ATTRIBUTION CONTROL: compare with the die image's own files "
+                         "(phase 1's rule) instead of the sources")
     ap.add_argument("--mutate", default=None, choices=MUTANTS)
     a = ap.parse_args(argv)
-    lo, hi = (int(v) for v in a.blocks.split(":"))
+    if a.tp_die is None and not a.blocks:
+        ap.error("--blocks is required without --tp-die")
+    lo, hi = (int(v) for v in (a.blocks or "0:63").split(":"))
     mani = json.load(open(os.path.join(a.dir, "manifest.json")))
+    src = {}
+    if a.tp_die is not None:
+        if (lo, hi) != (0, 63) or (mani.get("hbm") or {}).get("tp_die") != a.tp_die:
+            raise SystemExit("tp1_arena_check: --tp-die %d needs a phase 3 die image with "
+                             "hbm.tp_die = %d and blocks 0:63" % (a.tp_die, a.tp_die))
+        # the base image (an -emb image holds symlinks to its files)
+        tdir = os.path.dirname(os.path.realpath(os.path.join(
+            a.dir, next(f["file"] for f in mani["files"] if f.get("kind") == "mv4i"))))
+        for r in json.load(open(os.path.join(tdir, "tp_halves.json")))["files"]:
+            if r.get("tp_half") is not None:
+                sp = os.path.join(r["tp1_dir"], r["file"])
+                if not os.path.samefile(sp, os.path.join(a.dir, r["file"])):
+                    raise SystemExit("tp1_arena_check: %s is not a hard link of %s" % (r["file"], sp))
+                src[r["name"]] = (sp, None)              # the phase 1 file, its own segments
+            else:
+                import hashlib
+                hsh = hashlib.blake2b(digest_size=16)
+                with open(r["source_file"], "rb") as f:
+                    for c in iter(lambda: f.read(1 << 24), b""):
+                        hsh.update(c)
+                if hsh.hexdigest() != r["source_blake2b_128"]:
+                    raise SystemExit("tp1_arena_check: %s does not hash to its record"
+                                     % r["source_file"])
+                src[r["name"]] = (r["source_file"], "global")
     ents = {f["tensor"]: f for f in mani["files"] if f.get("kind") == "mv4i"}
     hbm = HBM(mani, a.dir)
     stride = int(mani["hbm"]["desc_arena_stride"])
 
     s = G.QWEN38_27B_TP2
     lm = hi == s.blocks - 1
-    steps = G.build_plan(s, lm_windows=G.lmhead_windows(s), blocks=(lo, hi), lmhead=lm,
-                         tp_emu=True)
+    if a.tp_die is not None:
+        steps = G.build_plan(s, lm_windows=G.lmhead_windows(s), tp_die=a.tp_die)
+    else:
+        steps = G.build_plan(s, lm_windows=G.lmhead_windows(s), blocks=(lo, hi), lmhead=lm,
+                             tp_emu=True)
     words = [int(x, 16) for x in open(a.dtbl).read().split()]
     if len(words) != 8 * len(steps):
         raise SystemExit("tp1_arena_check: %s has %d words, the program %d steps"
@@ -173,6 +214,11 @@ def main(argv=None):
         if e is None:
             nbad += 1; why_all.append("job %d: %s not in the manifest" % (n, tensor)); continue
         path = os.path.join(a.dir, e["file"])
+        segs = e.get("segments")
+        if a.tp_die is not None and not a.self_compare:
+            path, how = src[tensor]
+            if how == "global":
+                segs = None                           # the PP file: the window's global rows
         h = mv4i_header(path)
         if (s32(d[2]), s32(d[2] >> 32)) != (h["w_exp"], h["out_shift"]):
             why.append("w_exp/out_shift")
@@ -183,7 +229,6 @@ def main(argv=None):
             why.append("sub-region counts %d/%d, file %d/%d" % (npw, nps, h["npw"], h["nss"]))
         # the logical window -> the file's rows (the manifest's segment table)
         prow = row_start
-        segs = e.get("segments")
         if segs:
             hit = [q for q in segs if int(q["logical_row"]) == row_start and int(q["n_rows"]) == st.n_rows]
             prow = int(hit[0]["row_start"]) if len(hit) == 1 else -1

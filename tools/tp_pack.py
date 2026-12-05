@@ -267,6 +267,24 @@ def slice_tensor(pp_path, name, h, pp_segments=None, mutate=None):
     return blob, rec
 
 
+def slice_rows(pp_path, lo, hi, row_base=None):
+    """TP phase 3 (2026-12-05): rows lo..hi-1 of an UNPADDED PP tensor (the lm_head), re-packed
+    with the PP file's codebook, w_exp and out_shift and exactly its (index, scale) pairs, so
+    window (rs, n) of the PP file is window (rs - lo, n) of this one byte for byte (lo and every
+    window start are multiples of the window granule).  Returns (blob, M)."""
+    hdr, idx, scale = read_mv4i(pp_path)
+    if not 0 <= lo < hi <= hdr["M"]:
+        raise SystemExit("tp_pack: rows %d..%d outside the PP tensor's %d" % (lo, hi - 1, hdr["M"]))
+    g = MVD.window_granule(hdr["rows_if"], hdr["axi_dw"], hdr["K"])
+    if lo % g:
+        raise SystemExit("tp_pack: row slice start %d is not on the %d-row window granule" % (lo, g))
+    M = hi - lo
+    blob = P.pack(np.ascontiguousarray(idx[lo:hi]), np.ascontiguousarray(scale[lo:hi]),
+                  hdr["w_exp"], M, hdr["K"], hdr["rows_if"], hdr["out_shift"], hdr["cb"],
+                  hdr["axi_dw"])
+    return blob, M
+
+
 # ------------------------------------------------------------------ GDN constant records
 def const_slice_words(pp_words, qkvn_pp, kconv, vh_pp, dim, h, w_dt, w_a, w_norm, w_exp,
                       n_exp, words_half, w_dt_h, w_a_h, w_norm_h, w_exp_h, mutate=None):
@@ -328,6 +346,29 @@ def tp_emu_const_image(pp_image, mutate=None):
     return gdn + bytes(off - len(gdn)) + norm, off, len(norm)
 
 
+def tp3_const_image(pp_image, die, mutate=None):
+    """TP phase 3 (2026-12-05): die `die`'s constant image.  GDN ordinal g holds half `die` of PP
+    record g (the same slice as tp_emu_const_image's ordinal 2g+die, PP exponents), then the norm
+    rows, unchanged, at the next 4 KB boundary.  Returns (image, norm offset, norm bytes)."""
+    import pack_gdn_consts as PGC
+    lp, lh = const_layouts()
+    n = lp.layers
+    recs = []
+    for g in range(n):
+        pw = np.frombuffer(pp_image[g * lp.bytes_per_layer:(g + 1) * lp.bytes_per_layer],
+                           dtype="<i2").astype(np.int64)
+        h = (1 - die) if mutate == "const_other_half" else die
+        w = const_slice_words(pw, lp.qkvn, lp.kconv, lp.val_heads, lp.dim, h, lp.w_dt,
+                              lp.w_a, lp.w_norm, lp.w_exp, PGC.N_EXP, lh.words, lh.w_dt,
+                              lh.w_a, lh.w_norm, lh.w_exp)
+        recs.append(w.astype("<i2").tobytes())
+    gdn = b"".join(recs)
+    pp_norm_off = -(-n * lp.bytes_per_layer // 4096) * 4096
+    norm = pp_image[pp_norm_off:]
+    off = -(-len(gdn) // 4096) * 4096
+    return gdn + bytes(off - len(gdn)) + norm, off, len(norm)
+
+
 def gdn_const_for(tp_dir, log=print):
     """THE TP_EMU GDN CONSTANT IMAGE OF A TP DIE IMAGE (2026-12-05).  `tp_dir` holds a
     manifest written by tools/pack_model_fk33.py --tp-emu-from PP_DIR.  The PP image's
@@ -344,9 +385,17 @@ def gdn_const_for(tp_dir, log=print):
     mpath = os.path.join(tp_dir, "manifest.json")
     m = json.load(open(mpath))
     tp = m.get("tp_emu") or {}
-    if not tp or not (m.get("hbm") or {}).get("tp_emu"):
-        raise SystemExit("tp_pack: %s is not a TP_EMU die image (no tp_emu / hbm.tp_emu); "
-                         "pack it with pack_model_fk33.py --tp-emu-from" % mpath)
+    tp3 = m.get("tp3") or {}
+    die = (m.get("hbm") or {}).get("tp_die")
+    if tp3 and die is not None:
+        # TP phase 3: the PP constant image named by the die image (the phase 1 die A image's
+        # PP source, every PP image carrying all 48 records and the 129 norm rows)
+        tp = dict(pp_dir=tp3["pp_const_dir"],
+                  pp_manifest_blake2b_128=tp3["pp_const_manifest_blake2b_128"])
+    elif not tp or not (m.get("hbm") or {}).get("tp_emu"):
+        raise SystemExit("tp_pack: %s is not a TP_EMU die image (no tp_emu / hbm.tp_emu) nor a "
+                         "TP phase 3 one (tp3 / hbm.tp_die); pack it with pack_model_fk33.py "
+                         "--tp-emu-from or --tp3-die" % mpath)
     pp_dir = tp["pp_dir"]
     pp_mpath = os.path.join(pp_dir, "manifest.json")
     if hashlib.blake2b(open(pp_mpath, "rb").read(), digest_size=16).hexdigest() != \
@@ -358,10 +407,15 @@ def gdn_const_for(tp_dir, log=print):
     if PGC.digest(pp) != pph["gdn_const_blake2b_128"]:
         raise SystemExit("tp_pack: %s does not hash to its manifest's gdn_const_blake2b_128"
                          % pp_file)
-    img, off, nlen = tp_emu_const_image(pp)
+    if die is not None:
+        img, off, nlen = tp3_const_image(pp, int(die))
+        nord = len(pph.get("gdn_const_exponents", []))
+    else:
+        img, off, nlen = tp_emu_const_image(pp)
+        nord = 2 * len(pph.get("gdn_const_exponents", []))
     blk = HM.derive_gdn_const_block(m)
     if (blk["gdn_const_bytes"], blk["norm_const_offset"], blk["gdn_const_layers"]) != \
-            (len(img), off, 2 * len(pph.get("gdn_const_exponents", [])) or blk["gdn_const_layers"]):
+            (len(img), off, nord or blk["gdn_const_layers"]):
         raise SystemExit("tp_pack: the TP_EMU image is %d B with norm rows at +%d, and hbm_map "
                          "sizes %d B at +%d for %d ordinals" % (len(img), off,
                                                                 blk["gdn_const_bytes"],
@@ -375,10 +429,14 @@ def gdn_const_for(tp_dir, log=print):
     extra = dict(gdn_const_file="gdn_const.bin", gdn_const_blake2b_128=PGC.digest(img),
                  gdn_const_source_gguf=pph.get("gdn_const_source_gguf"),
                  gdn_const_generated=datetime.datetime.now().isoformat(timespec="seconds"),
-                 # ordinal 2g+h keeps PP record g's exponents
-                 gdn_const_exponents=([e for e in exps for _ in range(NHALF)] if exps else None),
-                 gdn_const_layout="tools/tp_pack.py tp_emu_const_image: ordinal 2g+h = half h "
-                                  "of PP record g (a slice, PP exponents); norm rows copied",
+                 # ordinal 2g+h (phase 1) or g (phase 3) keeps PP record g's exponents
+                 gdn_const_exponents=((list(exps) if die is not None else
+                                       [e for e in exps for _ in range(NHALF)]) if exps else None),
+                 gdn_const_layout=("tools/tp_pack.py tp3_const_image: ordinal g = half %d of PP "
+                                   "record g (a slice, PP exponents); norm rows copied" % int(die)
+                                   if die is not None else
+                                   "tools/tp_pack.py tp_emu_const_image: ordinal 2g+h = half h "
+                                   "of PP record g (a slice, PP exponents); norm rows copied"),
                  gdn_const_tp_source=dict(file=os.path.abspath(pp_file),
                                           blake2b_128=pph["gdn_const_blake2b_128"]))
     HM.write_gdn_const_block(mpath, blk, extra)

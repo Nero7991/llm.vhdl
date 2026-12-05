@@ -563,6 +563,10 @@ def shape_of_manifest(mani):
     on a name written into the manifest."""
     lm = next((e for e in mani.get("files", [])
                if e.get("tensor") == "output.weight"), None)
+    # TP phase 3 (2026-12-05): a die image (hbm.tp_die) holds only ITS lm_head row windows, so
+    # output.weight's M is a row slice; the model's pair is the host blocks' (n_embd, n_vocab).
+    if (mani.get("hbm") or {}).get("tp_die") is not None:
+        lm = None
     if lm is not None:
         k, m = int(lm["K"]), int(lm["M"])
     else:
@@ -584,14 +588,17 @@ def shape_of_manifest(mani):
     # cfg carries tp_emu so arena_sizes doubles the ordinal counts.  Every other manifest takes
     # the first record that matches, as before.
     hbm = mani.get("hbm") or {}
-    if hbm.get("tp_emu"):
+    if hbm.get("tp_emu") or hbm.get("tp_die") is not None:
+        # TP phase 1 (tp_emu: ordinal counts doubled) and TP phase 3 (tp_die: one half of every
+        # block at ordinal g, the TP2 record's counts as they stand) both take the declared record
         want = str(hbm.get("model", "")).split()[0] if hbm.get("model") else ""
         if want not in re.findall(r"constant\s+(\w+)\s*:\s*model_cfg_t\s*:=\s*\(", txt):
             return None, None
         cfg = scrape_model_cfg(want)
         if (k, m) != (cfg["hidden"], cfg["vocab"]):
             return None, None
-        cfg = dict(cfg, tp_emu=True)
+        if hbm.get("tp_emu"):
+            cfg = dict(cfg, tp_emu=True)
         return want, cfg
     for nm in re.findall(r"constant\s+(\w+)\s*:\s*model_cfg_t\s*:=\s*\(", txt):
         cfg = scrape_model_cfg(nm)
@@ -607,20 +614,28 @@ def attn_ordinal_count(mani):
     """The number of attention ORDINALS this manifest's own `files` hold: one per block's
     attn_q on a PP image; on a TP phase 1 image (hbm.tp_emu, 2026-12-05) one per HALF, since
     its C jobs carry ordinal 2g+h (gen_layer_program build_plan tp_emu, MEASURED on the die A
-    program: ordinals 0..15 over blocks 3,7,...,31).  Counted from the file names, never taken
+    program: ordinals 0..15 over blocks 3,7,...,31); on a TP phase 3 die image (hbm.tp_die = d)
+    one per block, holding only half d (attn_q.h<d>, C jobs at ordinal g).  Counted from the file names, never taken
     from a field.  Raises ValueError for a TP image missing a half of a block, or a PP image
     with halves, or a mix: the count would then name a KV layout nobody runs."""
-    tp = bool((mani.get("hbm") or {}).get("tp_emu"))
+    hb = mani.get("hbm") or {}
+    tp = bool(hb.get("tp_emu"))
+    # TP phase 3 (hbm.tp_die = d, 2026-12-05): ONE half per block, h<d>, at ordinal g
+    tp3 = hb.get("tp_die")
+    if tp and tp3 is not None:
+        raise ValueError("hbm.tp_emu and hbm.tp_die are exclusive")
     blocks = {}
     for e in mani.get("files", []):
         m = _ATTN_Q_RE.match(str(e.get("tensor", "")))
         if m:
             blocks.setdefault(int(m.group(1)), set()).add(m.group(2))
     for b, hs in sorted(blocks.items()):
-        want = {"h0", "h1"} if tp else {None}
+        want = {"h0", "h1"} if tp else {"h%d" % int(tp3)} if tp3 is not None else {None}
         if hs != want:
             raise ValueError("blk.%d attn_q is %s, a %s image needs %s"
-                             % (b, sorted(str(h) for h in hs), "TP (hbm.tp_emu)" if tp else "PP",
+                             % (b, sorted(str(h) for h in hs),
+                                "TP (hbm.tp_emu)" if tp else
+                                "TP phase 3 (hbm.tp_die)" if tp3 is not None else "PP",
                                 sorted(str(h) for h in want)))
     return len(blocks) * (2 if tp else 1)
 
@@ -1478,6 +1493,13 @@ def plan(mani, desc_jobs=311, desc_base=None, policy="manifest",
 
     host_floor = None
     if want_host_blocks:
+        _hb = mani.get("hbm") or {}
+        if (n_embd is None or n_vocab is None) and _hb.get("tp_die") is not None \
+                and "host_n_embd" in _hb and "host_n_vocab" in _hb:
+            # TP phase 3 (2026-12-05): output.weight is the die's row slice; the host blocks
+            # are the model's, as declared
+            n_embd = n_embd if n_embd is not None else int(_hb["host_n_embd"])
+            n_vocab = n_vocab if n_vocab is not None else int(_hb["host_n_vocab"])
         if n_embd is None or n_vocab is None:
             lm = next((e for e in mani["files"]
                        if e.get("tensor") == "output.weight"), None)

@@ -27,10 +27,13 @@ PP_DEFAULT = os.path.join(M.PACK_A, "gdn_const.bin")
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--pp", default=PP_DEFAULT)
-    ap.add_argument("--mutate", default=None, choices=TP.MUTANTS)
+    ap.add_argument("--mutate", default=None, choices=TP.MUTANTS + ("const_other_half",))
     ap.add_argument("--tp", default=None,
                     help="check this TP_EMU image FILE (tools/tp_pack.py --gdn-const) instead "
                          "of computing one; its norm offset from its manifest beside it")
+    ap.add_argument("--tp3-die", type=int, default=None, choices=(0, 1),
+                    help="TP phase 3 (2026-12-05): the image is die D's, ordinal g = half D of "
+                         "PP record g (48 records), norm rows at align4k(48 x record)")
     a = ap.parse_args(argv)
     pp = open(a.pp, "rb").read()
     if a.tp:
@@ -43,14 +46,18 @@ def main(argv=None):
         if int(hb["gdn_const_bytes"]) != len(img):
             print("TP1_CONST FAIL manifest gdn_const_bytes %s, file %d B" % (hb["gdn_const_bytes"], len(img)))
             return 1
+    elif a.tp3_die is not None:
+        img, off, nlen = TP.tp3_const_image(pp, a.tp3_die,
+                                            "const_other_half" if a.mutate == "const_other_half"
+                                            else None)
     else:
         img, off, nlen = TP.tp_emu_const_image(pp, a.mutate)
     lp, lh = TP.const_layouts()
     bad = []
     for g in range(lp.layers):
         conv, dt, aa, nw, exps, _ = PGC.decode_layer(pp[g * lp.bytes_per_layer:(g + 1) * lp.bytes_per_layer], lp)
-        for h in range(2):
-            o = 2 * g + h
+        for h in ((0, 1) if a.tp3_die is None else (a.tp3_die,)):
+            o = 2 * g + h if a.tp3_die is None else g
             rec = img[o * lh.bytes_per_layer:(o + 1) * lh.bytes_per_layer]
             hc, hdt, ha, hnw, hexps, hpad = PGC.decode_layer(rec, lh)
             kh, vh = M.gdn_heads(h)
@@ -68,15 +75,18 @@ def main(argv=None):
     pp_noff = -(-lp.layers * lp.bytes_per_layer // 4096) * 4096
     if img[off:] != pp[pp_noff:]:
         bad.append("norm rows differ")
-    if off != -(-2 * lp.layers * lh.bytes_per_layer // 4096) * 4096:
-        bad.append("norm offset %d is not align4k(96 x %d)" % (off, lh.bytes_per_layer))
+    nrec = (2 if a.tp3_die is None else 1) * lp.layers
+    if off != -(-nrec * lh.bytes_per_layer // 4096) * 4096:
+        bad.append("norm offset %d is not align4k(%d x %d)" % (off, nrec, lh.bytes_per_layer))
     for b in bad[:6]:
         print("TP1_CONST FAIL " + b)
     if a.mutate:
         print("TP1_CONST_MUTANT %s %s (%d findings)" % (a.mutate, "KILLED" if bad else "SURVIVED", len(bad)))
         return 0
-    print("TP1_CONST_%s %d records (96 = 48 GDN layers x 2 halves) of %d B, norm rows %d B at +%d; %d findings"
-          % ("PASS" if not bad else "FAIL", 2 * lp.layers, lh.bytes_per_layer, nlen, off, len(bad)))
+    print("TP1_CONST_%s %d records (%s) of %d B, norm rows %d B at +%d; %d findings"
+          % ("PASS" if not bad else "FAIL", nrec,
+             "48 GDN layers x 2 halves" if a.tp3_die is None else "48 GDN layers, half %d" % a.tp3_die,
+             lh.bytes_per_layer, nlen, off, len(bad)))
     return 0 if not bad else 1
 
 

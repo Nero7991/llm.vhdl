@@ -302,6 +302,15 @@ MODEL_NAME = HM.scrape_build_model()
 # TP phase 1 (2026-12-05): --tp-emu-from.  The image of ONE die of the TP phase 1 card
 # (gen_fk33_card FK33_TP_LEVERS: TP_EMU doubles B's and C's ordinals), at the TP2 half shape.
 TP_EMU = False
+# TP phase 3 (2026-12-05): --tp3-die D.  The image of die D of the phase 3 card: half D of EVERY
+# block at ordinal g (no doubling: the TP2 record's counts as they stand), the lm_head rows of
+# die D's windows only, the embedding left to tools/emb_gather_place.py.
+TP3_DIE = None
+
+
+def _set_tp3_die(d):
+    global TP3_DIE
+    TP3_DIE = d
 
 
 def _apply_model(name, tp_emu=False):
@@ -366,6 +375,8 @@ def check_arena_substructure(files):
     base["model"] = MODEL_NAME
     if TP_EMU:
         base["tp_emu"] = True
+    if TP3_DIE is not None:
+        base["tp_die"] = TP3_DIE
     import gen_layer_program as GL
     shapes = {"QWEN35_9B": GL.QWEN35_9B, "QWEN38_27B": GL.QWEN38_27B,
               "QWEN38_27B_TP2": GL.QWEN38_27B_TP2}
@@ -374,7 +385,15 @@ def check_arena_substructure(files):
                          "for %s; the descriptors could not be emitted for it"
                          % MODEL_NAME)
     s = shapes[MODEL_NAME]
-    if lm is not None and (int(lm["K"]), int(lm["M"])) != (s.hidden, s.vocab_shard):
+    if lm is not None and TP3_DIE is not None:
+        # phase 3: the lm_head holds this die's windows only (rows of the model's vocabulary)
+        _lmw = GL.tp_lm_windows(GL.lmhead_windows(s), TP3_DIE,
+                                GL.tp_lm_split_default(GL.lmhead_windows(s)))
+        if (int(lm["K"]), int(lm["M"])) != (s.hidden, sum(n for _, n in _lmw)):
+            raise SystemExit("pack_model_fk33: output.weight is %d x %d, die %d's lm_head windows "
+                             "are %d x %d" % (int(lm["K"]), int(lm["M"]), TP3_DIE, s.hidden,
+                                              sum(n for _, n in _lmw)))
+    elif lm is not None and (int(lm["K"]), int(lm["M"])) != (s.hidden, s.vocab_shard):
         raise SystemExit(
             "pack_model_fk33: output.weight is %d x %d but --model %s has "
             "hidden %d and vocab %d.  This GGUF is not that model; pass the "
@@ -851,6 +870,8 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
         if r.get("segments"):
             ent["M_logical"] = r["m_logical"]
             ent["segments"] = r["segments"]
+        if r.get("tp3_row_base") is not None:
+            ent["tp3_row_base"] = r["tp3_row_base"]
         files.append(ent)
         weights_end = max(weights_end, max(x["hbm_offset"] + x["nbytes"]
                                            for x in pieces))
@@ -1653,6 +1674,75 @@ def tp_descriptor_jobs(blocks):
     return n
 
 
+def tp3_descriptor_jobs(die, split=None):
+    """TP phase 3: the A jobs of die `die`'s program (gen_layer_program build_plan tp_die, all
+    blocks, the die's lm_head windows)."""
+    import gen_layer_program as GL
+    s = GL.QWEN38_27B_TP2
+    steps = GL.build_plan(s, lm_windows=GL.lmhead_windows(s), tp_die=die, tp_lm_split=split)
+    n = sum(1 for st in steps if st.opcode == GL.OP_A_JOB)
+    print(f"  A job count      {n} descriptors, TP phase 3 die {die}'s program")
+    return n
+
+
+def tp3_sources(tp1_dirs, gguf, die):
+    """TP phase 3: the half-`die` files of the two TP phase 1 die images (each must be a TP_EMU
+    image packed from THIS GGUF, together covering blocks 0..63 once).  Returns
+    ({half name: (path, tp_halves record, tp1 manifest entry, tp1 dir)}, {tensor: (path, entry,
+    tp1 dir)} of the unsplit tensors, [tp1 manifests])."""
+    halves, whole, mans, cover = {}, {}, [], []
+    for d in tp1_dirs:
+        d = os.path.abspath(d)
+        mp = os.path.join(d, "manifest.json")
+        m = json.load(open(mp))
+        if not (m.get("hbm") or {}).get("tp_emu") or not m.get("tp_emu"):
+            raise SystemExit("pack_model_fk33: --tp3-from %s is not a TP phase 1 (TP_EMU) die "
+                             "image.  Nothing was written." % d)
+        if os.path.abspath(m.get("source_gguf", "")) != os.path.abspath(gguf):
+            raise SystemExit("pack_model_fk33: --tp3-from %s was packed from %s, not %s.  "
+                             "Nothing was written." % (d, m.get("source_gguf"), gguf))
+        idx = json.load(open(os.path.join(d, "tp_halves.json")))
+        lo, hi = idx["blocks"]
+        cover += list(range(lo, hi + 1))
+        ents = {f["tensor"]: f for f in m["files"] if f.get("kind") == "mv4i"}
+        for r in idx["files"]:
+            if r["tp_half"] != die:
+                continue
+            e = ents.get(r["name"])
+            if e is None:
+                raise SystemExit("pack_model_fk33: %s lists %s and its manifest does not"
+                                 % (d, r["name"]))
+            if r["name"] in halves:
+                raise SystemExit("pack_model_fk33: %s is in both --tp3-from images" % r["name"])
+            halves[r["name"]] = (os.path.join(d, r["file"]), r, e, d)
+        for t, e in ents.items():
+            if not t.startswith("blk."):
+                whole[t] = (os.path.join(d, e["file"]), e, d)
+        mans.append((d, m, digest(mp)))
+    if sorted(cover) != list(range(64)):
+        raise SystemExit("pack_model_fk33: --tp3-from images cover blocks %s, not 0..63 once"
+                         % sorted(set(cover)))
+    return halves, whole, mans
+
+
+def tp3_check_file(path, ent):
+    got = digest(path)
+    if got != ent.get("blake2b_128"):
+        raise SystemExit("pack_model_fk33: %s hashes to %s and its manifest says %s.  Nothing "
+                         "was written." % (path, got, ent.get("blake2b_128")))
+
+
+def tp3_link(src, dst):
+    """Hard-link src to dst (same bytes, no copy); a dst that is already src's inode is kept."""
+    refuse_symlink_target(dst)
+    if os.path.exists(dst):
+        if os.path.samefile(src, dst):
+            return
+        raise SystemExit("pack_model_fk33: %s exists and is not %s.  Nothing was written."
+                         % (dst, src))
+    os.link(src, dst)
+
+
 def refuse_symlink_target(path):
     """Refuse to (re)write a side file through a symlink.
 
@@ -1762,6 +1852,25 @@ def main():
                          "hbm.tp_emu.  Writes tp_halves.json (ref/tp27b/tp1_interp.py's "
                          "index) beside the manifest.  The GDN constants come after, from "
                          "tools/tp_pack.py --gdn-const")
+    ap.add_argument("--tp3-die", type=int, default=None, choices=(0, 1),
+                    help="TP phase 3 (2026-12-05): build die D's image for the phase 3 card "
+                         "(needs --model QWEN38_27B_TP2 and --tp3-from; excludes --tp-emu-from "
+                         "and --blocks).  Half D of every split tensor of all 64 blocks is "
+                         "HARD-LINKED from the two TP phase 1 die images (each file hash-checked "
+                         "against its manifest; those halves are the tp_pack.slice_tensor slices "
+                         "of the PP silicon images), the lm_head is the PP file's rows of die "
+                         "D's windows (gen_layer_program tp_lm_windows, split at "
+                         "tp_lm_split_default), re-packed by tp_pack.slice_rows with a segment "
+                         "per window (logical_row = the global row); the arenas are the TP2 "
+                         "record's (ordinal g), the A arena die D's program; the manifest says "
+                         "hbm.tp_die.  The embedding is placed after, by "
+                         "tools/emb_gather_place.py; the GDN constants by tp_pack.py --gdn-const")
+    ap.add_argument("--tp3-from", nargs=2, default=None, metavar=("TP1_A", "TP1_B"),
+                    help="--tp3-die: the two TP phase 1 die images (blocks 0:32 and 33:63)")
+    ap.add_argument("--tp3-mutate", default=None, choices=("lm_window_from_other_die",),
+                    help="TEETH ONLY, never on a real pack: lm_window_from_other_die slices "
+                         "the OTHER die's lm_head rows (as many as this die's) under this die's "
+                         "segment table (ref/tp27b/tp1_arena_check.py --tp-die must refuse it)")
     ap.add_argument("--card-maxpos", type=int, default=None, metavar="TOKENS",
                     help="the C_MAXPOS the card this image is FOR was built at, "
                          "when it is not the committed default that this tool "
@@ -1849,7 +1958,13 @@ def main():
         ap.error("the following arguments are required: gguf, outdir")
     if a.tp_emu_from and (a.model != "QWEN38_27B_TP2" or not a.blocks):
         ap.error("--tp-emu-from needs --model QWEN38_27B_TP2 and --blocks LO:HI")
-    if a.model == "QWEN38_27B_TP2" and not a.tp_emu_from:
+    if a.tp3_die is not None and (a.model != "QWEN38_27B_TP2" or not a.tp3_from
+                                  or a.tp_emu_from or a.blocks):
+        ap.error("--tp3-die needs --model QWEN38_27B_TP2 and --tp3-from, and excludes "
+                 "--tp-emu-from and --blocks")
+    if a.tp3_from and a.tp3_die is None:
+        ap.error("--tp3-from needs --tp3-die")
+    if a.model == "QWEN38_27B_TP2" and not a.tp_emu_from and a.tp3_die is None:
         ap.error("--model QWEN38_27B_TP2 is the TP die's half shape; it is packed only "
                  "from a PP image (--tp-emu-from PP_DIR)")
     if a.stripe_own_pc and not a.stripe_lanes:
@@ -1863,6 +1978,8 @@ def main():
     if a.stripe_own_pc and (a.stripe_all or a.stripe_stack1_segments is not None):
         ap.error("--stripe-own-pc excludes --stripe-all-segments and "
                  "--stripe-stack1-segments")
+    if a.tp3_die is not None:
+        _set_tp3_die(a.tp3_die)
     if a.model:
         _apply_model(a.model, tp_emu=bool(a.tp_emu_from))
         print("model    --model %s: GDN state %d B (%d layers x %d), KV %d B "
@@ -1998,12 +2115,91 @@ def main():
                 raise SystemExit("pack_model_fk33: %s hashes to %s and the PP manifest says "
                                  "%s.  Nothing was written." % (pth, got, e.get("blake2b_128")))
             return pth, e
+    tp3_files, tp3_man = [], None
+    if TP3_DIE is not None:
+        import tp_pack as TPK
+        import gen_layer_program as GL3
+        tp3_halves, tp3_whole, tp3_mans = tp3_sources(a.tp3_from, a.gguf, TP3_DIE)
+        _s3 = GL3.QWEN38_27B_TP2
+        _lmw3 = GL3.lmhead_windows(_s3)
+        tp3_split = GL3.tp_lm_split_default(_lmw3)
+        tp3_win = GL3.tp_lm_windows(_lmw3, TP3_DIE, tp3_split)
+        tp3_lo, tp3_hi = tp3_win[0][0], tp3_win[-1][0] + tp3_win[-1][1]
+        if sum(n for _, n in tp3_win) != tp3_hi - tp3_lo:
+            raise SystemExit("pack_model_fk33: die %d's lm_head windows are not contiguous"
+                             % TP3_DIE)
     for i, t in enumerate(mv):
         name = safe_name(t.name)
         if a.only and a.only not in name:
             continue
         ne = [int(v) for v in t.shape]
         K, M = ne[0], ne[1]
+
+        if TP3_DIE is not None and TPK.is_split(name):
+            hn = TPK.half_name(name, TP3_DIE)
+            if hn not in tp3_halves:
+                raise SystemExit("pack_model_fk33: %s is in neither --tp3-from image.  Nothing "
+                                 "was written." % hn)
+            src, rec, ent, sdir = tp3_halves[hn]
+            tp3_check_file(src, ent)
+            out = os.path.join(a.outdir, hn + ".mv4i")
+            tp3_link(src, out)
+            if os.path.getsize(out) != rec["nbytes"]:
+                raise SystemExit("pack_model_fk33: %s is %d B, its record says %d"
+                                 % (out, os.path.getsize(out), rec["nbytes"]))
+            recs.append(dict(name=hn, M=rec["M"], K=rec["K"], w_exp=rec["w_exp"],
+                             out_shift=rec["out_shift"], nbytes=rec["nbytes"],
+                             m_logical=rec["m_logical"], segments=rec["segments"]))
+            tp3_files.append(dict(rec, file=os.path.basename(out), tp1_dir=sdir,
+                                  pp_dir=json.load(open(os.path.join(sdir, "tp_halves.json")))["pp_dir"]))
+            logf.write(f"{hn}\t{rec['M']}\t{rec['K']}\t{rec['w_exp']}\t{rec['out_shift']}\t"
+                       f"{(rec['K'] + P.BLOCK - 1)//P.BLOCK}\t{rec['nbytes']}\t-\t0.0\tTP3_LINKED\n")
+            logf.flush()
+            print(f"[{i+1}/{len(mv)}] {name} -> {hn} hard-linked from {sdir}")
+            sys.stdout.flush()
+            continue
+        if TP3_DIE is not None:
+            if name != "output.weight" or name not in tp3_whole:
+                raise SystemExit("pack_model_fk33: TP phase 3 does not know %s (only split "
+                                 "tensors and output.weight).  Nothing was written." % name)
+            t0 = time.perf_counter()
+            src, ent, sdir = tp3_whole[name]
+            tp3_check_file(src, ent)
+            if ent.get("segments"):
+                raise SystemExit("pack_model_fk33: %s declares row segments; the row slice "
+                                 "is defined on an unpadded tensor" % src)
+            _slo = tp3_lo
+            if a.tp3_mutate == "lm_window_from_other_die":
+                _ow = GL3.tp_lm_windows(_lmw3, 1 - TP3_DIE, tp3_split)
+                _slo = _ow[0][0]
+                print("*** TP3 MUTANT lm_window_from_other_die: rows %d.. under die %d's "
+                      "segments ***" % (_slo, TP3_DIE))
+            blob, Ms = TPK.slice_rows(src, _slo, _slo + tp3_hi - tp3_lo)
+            out = os.path.join(a.outdir, name + ".mv4i")
+            refuse_symlink_target(out)
+            with open(out + ".part", "wb") as f:
+                f.write(blob)
+            os.replace(out + ".part", out)
+            w_exp, out_shift = struct.unpack_from("<ii", blob, 0x10)
+            segs = [dict(name="lm%d" % j, row_start=rs - tp3_lo, n_rows=nr, pad_rows=0,
+                         logical_row=rs) for j, (rs, nr) in enumerate(tp3_win)]
+            recs.append(dict(name=name, M=Ms, K=K, w_exp=w_exp, out_shift=out_shift,
+                             nbytes=len(blob), m_logical=Ms, segments=segs,
+                             tp3_row_base=tp3_lo))
+            tp3_files.append(dict(name=name, file=os.path.basename(out), M=Ms, K=K,
+                                  w_exp=w_exp, out_shift=out_shift, nbytes=len(blob),
+                                  m_logical=Ms, segments=segs, tp3_row_base=tp3_lo,
+                                  tp_source=name, tp_rows=[tp3_lo, tp3_hi], tp1_dir=sdir,
+                                  source_file=os.path.realpath(src),
+                                  source_blake2b_128=ent["blake2b_128"]))
+            logf.write(f"{name}\t{Ms}\t{K}\t{w_exp}\t{out_shift}\t{(K + P.BLOCK - 1)//P.BLOCK}\t"
+                       f"{len(blob)}\t-\t{time.perf_counter() - t0:.1f}\tTP3_ROWS {tp3_lo}:{tp3_hi}\n")
+            logf.flush()
+            print(f"[{i+1}/{len(mv)}] {name} rows {tp3_lo}..{tp3_hi - 1} of {M} sliced from "
+                  f"{src} ({time.perf_counter() - t0:.1f} s)")
+            sys.stdout.flush()
+            del blob
+            continue
 
         if TP_EMU and TPK.is_split(name):
             # THE TWO HALVES, SLICED FROM THE PP FILE (tools/tp_pack.py slice_tensor: the PP
@@ -2134,9 +2330,9 @@ def main():
         # so the search can be run against one value and the final block then
         # asserted to match it, which it is, below.
         lm = next((r for r in recs if r["name"] == "output.weight"), None)
-        if lm is not None:
+        if lm is not None and TP3_DIE is None:
             _hk, _hm = int(lm["K"]), int(lm["M"])
-        elif a.blocks:
+        elif a.blocks or TP3_DIE is not None:
             # A layer-split card WITHOUT the head (2026-09-21): the host blocks
             # are still needed -- this card takes an X row and the arena sits
             # below them -- so n_embd and n_vocab come from the GGUF's own
@@ -2151,6 +2347,7 @@ def main():
         _, _hostraw = HM.host_blocks(_hk, _hm, a.max_chunk, HBM_SIZE)
         _n_jobs = (a.desc_arena_jobs if a.desc_arena_jobs is not None
                    else tp_descriptor_jobs(a.blocks) if TP_EMU
+                   else tp3_descriptor_jobs(TP3_DIE) if TP3_DIE is not None
                    else a_descriptor_jobs([dict(kind="mv4i", tensor=r["name"],
                                                 M=r["M"], K=r["K"])
                                            for r in recs]))
@@ -2352,6 +2549,8 @@ def main():
         n_jobs = a.desc_arena_jobs
         if n_jobs is None and TP_EMU:
             n_jobs = tp_descriptor_jobs(a.blocks)
+        if n_jobs is None and TP3_DIE is not None:
+            n_jobs = tp3_descriptor_jobs(TP3_DIE)
         if n_jobs is None:
             n_jobs = a_descriptor_jobs(files)
         # `hbm_map.manifest_regions()` models one file as `nbytes` contiguous
@@ -2381,7 +2580,8 @@ def main():
         # blocks from; the GGUF's own n_embd and vocabulary are passed instead
         # (the same two numbers output.weight's shape carries).  2026-09-21.
         _rb_kw = {}
-        if a.blocks and not any(e.get("tensor") == "output.weight" for e in files):
+        if (a.blocks and not any(e.get("tensor") == "output.weight" for e in files)) \
+                or TP3_DIE is not None:
             _rb_kw = dict(n_embd=int(gguf_kv(rd, "embedding_length")),
                           n_vocab=len(rd.fields["tokenizer.ggml.tokens"].data))
         region_block = HM.derive_region_block(
@@ -2491,6 +2691,24 @@ def main():
             json.dump(dict(format="llama.vhdl TP phase 1 half tensors",
                            pp_dir=os.path.abspath(a.tp_emu_from), blocks=lo_hi, mutate=None,
                            files=tp_halves), f, indent=1)
+    if TP3_DIE is not None:
+        _ma = next(m for d, m, _ in tp3_mans if os.path.abspath(d) == os.path.abspath(a.tp3_from[0]))
+        man["tp3"] = dict(
+            die=TP3_DIE,
+            tp1_images=[dict(dir=d, manifest_blake2b_128=h, blocks=m["tp_emu"]["blocks"],
+                             pp_dir=m["tp_emu"]["pp_dir"]) for d, m, h in tp3_mans],
+            halves=sum(1 for r in tp3_files if r.get("tp_half") is not None),
+            lm_split=tp3_split, lm_rows=[tp3_lo, tp3_hi], lm_windows=[list(w) for w in tp3_win],
+            pp_const_dir=_ma["tp_emu"]["pp_dir"],
+            pp_const_manifest_blake2b_128=_ma["tp_emu"]["pp_manifest_blake2b_128"],
+            note="TP phase 3 die image: half %d of every block hard-linked from the TP phase 1 "
+                 "images (tp_pack.slice_tensor slices of the PP silicon images), the lm_head rows "
+                 "of this die's windows (tp_pack.slice_rows), B/C at ordinal g (hbm.tp_die); "
+                 "the GDN constants from tools/tp_pack.py --gdn-const, the embedding from "
+                 "tools/emb_gather_place.py" % TP3_DIE)
+        with open(os.path.join(a.outdir, "tp_halves.json"), "w") as f:
+            json.dump(dict(format="llama.vhdl TP phase 3 die files", die=TP3_DIE, pp_dir=None,
+                           blocks=[0, 63], mutate=a.tp3_mutate, files=tp3_files), f, indent=1)
     mpath = os.path.join(a.outdir, "manifest.json")
     with open(mpath, "w") as f:
         json.dump(man, f, indent=1)

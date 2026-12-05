@@ -219,7 +219,9 @@ def check(outdir: str, full: bool = False) -> int:
             if m_log > M:
                 fail(f"{e['file']}: M_logical {m_log} exceeds the packed "
                      f"M {M}")
-            want_start, want_src = 0, 0
+            # TP phase 3 (2026-12-05): a die's lm_head row slice numbers its logical rows from
+            # the global row of its first window (tp3_row_base)
+            want_start, want_src = 0, int(e.get("tp3_row_base", 0))
             for si, x in enumerate(segs):
                 if x["row_start"] % rows_if:
                     fail(f"{e['file']}: segment {x['name']!r} starts at row "

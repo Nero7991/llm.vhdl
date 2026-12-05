@@ -143,7 +143,8 @@ def parity_check(progs, ntok=2, lo=0):
 
 
 class Pair(object):
-    def __init__(self, W, tpsets, toks, check_ord=True, tie_rev=False, lmhead=False):
+    def __init__(self, W, tpsets, toks, check_ord=True, tie_rev=False, lmhead=False,
+                 images=None):
         M, T1 = _lazy()
         self.M, self.T1 = M, T1
         recs = {}
@@ -160,6 +161,29 @@ class Pair(object):
             I.recs = recs           # absolute file paths: os.path.join(tpset, abs) == abs
             I.die = die
             self.dies.append(I)
+        # --tp3-image (Task 2, 2026-12-05): each die reads ONLY its own phase 3 die image: its
+        # half files (tp_halves.json records with tp_half == die) and its lm_head row slice
+        # (file row = global row - tp3_row_base)
+        self.lm = None
+        if images:
+            self.lm = []
+            for die, d in enumerate(images):
+                idx = json.load(open(os.path.join(d, "tp_halves.json")))
+                if idx.get("die") != die:
+                    raise SystemExit("tp3_interp: %s is not die %d's phase 3 image" % (d, die))
+                own = {}
+                lm = None
+                for r in idx["files"]:
+                    r = dict(r)
+                    r["file"] = os.path.join(d, r["file"])
+                    if r.get("tp_half") is not None:
+                        if r["tp_half"] != die:
+                            raise SystemExit("tp3_interp: %s holds half %d" % (d, r["tp_half"]))
+                        own[r["name"]] = r
+                    elif r["name"] == "output.weight":
+                        lm = r
+                self.dies[die].recs = own
+                self.lm.append((M.MV(lm["file"]), int(lm["tp3_row_base"])) if lm else None)
         self.W, self.check_ord, self.tie_rev, self.lmhead = W, check_ord, tie_rev, lmhead
         self.k = None
         self.smp = [None, None]     # (val array per position, global idx array)
@@ -181,6 +205,14 @@ class Pair(object):
             xn = I.get(st.src)
             m = self.W.t("output.weight")
             rows = np.arange(st.row_start, st.row_start + st.n_rows)
+            if self.lm is not None:
+                if self.lm[I.die] is None:
+                    raise Refused("die %d: its image holds no lm_head" % I.die)
+                m, base = self.lm[I.die]
+                rows = rows - base
+                if rows[0] < 0 or rows[-1] >= m.M:
+                    raise Refused("die %d step %d: lm rows %d..%d are not in its image's slice"
+                                  % (I.die, st.idx, st.row_start, st.row_start + st.n_rows - 1))
             Y, _ = m.raw(rows.astype(np.int32), np.arange(m.K // 32, dtype=np.int32), xn.m)
             I.release(st)
             loc = np.argmax(Y, axis=1)                       # first max within the window
@@ -284,6 +316,9 @@ def main(argv=None):
                     help="after block HI, run the token's tail (output norm, each die's LM "
                          "windows, the argmax exchange) on that residual and compare the merged "
                          "id with the whole row's first max")
+    ap.add_argument("--tp3-image", nargs=2, default=None, metavar=("DIE0", "DIE1"),
+                    help="run each die from its phase 3 die image (pack_model_fk33.py "
+                         "--tp3-die): its own half files and lm_head row slice only")
     ap.add_argument("--mutate", default=None, choices=PROG_MUTANTS)
     ap.add_argument("--no-ordinal-check", action="store_true")
     ap.add_argument("--no-parity-check", action="store_true")
@@ -333,7 +368,7 @@ def main(argv=None):
         print("TP3_INTERP warm-up through block %d in %.0f s" % (lo - 1, time.time() - t0),
               flush=True)
     P = Pair(W, a.tpset, toks, check_ord=not a.no_ordinal_check, tie_rev=(a.mutate == "tie_rev"),
-             lmhead=a.lmhead)
+             lmhead=a.lmhead, images=a.tp3_image)
     P.k = 2 * lo
     for I in P.dies + [p1]:
         I.put(G.R_X, 0, X)

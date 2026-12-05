@@ -87,12 +87,17 @@ def main(argv=None):
     blocks = [int(b) for b in a.blocks.split(",")]
     nbad = nrun = 0
     refused = None
+    tp3 = tpidx is not None and tpidx.get("die") is not None     # a phase 3 die image
     for b in blocks:
         pp_dir = M.PACK_A if b <= 32 else M.PACK_B
         if tpidx is not None:
-            pp_dir = tpidx["pp_dir"]
+            # phase 3: each record names its PP source (two PP images feed one die)
+            pp_dir = tpidx["pp_dir"] if not tp3 else next(
+                (r["pp_dir"] for r in tpidx["files"]
+                 if r.get("tp_half") is not None and r["tp_source"].startswith("blk.%d." % b)),
+                None)
             lo_hi = tpidx["blocks"]
-            if not lo_hi[0] <= b <= lo_hi[1]:
+            if pp_dir is None or not lo_hi[0] <= b <= lo_hi[1]:
                 continue
         man = json.load(open(os.path.join(pp_dir, "manifest.json")))
         ents = {f["tensor"]: f for f in man["files"] if f.get("kind") == "mv4i"}
@@ -100,7 +105,8 @@ def main(argv=None):
         try:
             if tpidx is not None:
                 out = a.tp_dir
-                recs = [r for r in tpidx["files"] if r["tp_source"].startswith("blk.%d." % b)]
+                recs = [r for r in tpidx["files"] if r["tp_source"].startswith("blk.%d." % b)
+                        and r.get("tp_half") is not None]
                 if not recs:
                     raise SystemExit("no half tensors of blk.%d in %s" % (b, a.tp_dir))
             else:
@@ -157,6 +163,31 @@ def main(argv=None):
             print("TP1_PACK %-28s h%d %-4s M=%-5d K=%-5d %s%s"
                   % (src, h, kind[:4], half.M, half.K, "exact" if not bad else "MISMATCH",
                      (": " + "; ".join(why)) if why else ""))
+            half.drop(); pp.drop()
+    if tp3:
+        # the lm_head row slice: every row against the PP file's GLOBAL rows (the record's
+        # source_file, hash-checked by the arena check) through the same C reader
+        for rec in [r for r in tpidx["files"] if r.get("tp_half") is None]:
+            lo, hi = rec["tp_rows"]
+            pp = M.MV(rec["source_file"])
+            half = M.MV(os.path.join(a.tp_dir, rec["file"]))
+            X = rng.integers(-32768, 32768, size=(NPOS, pp.K)).astype(np.int16)
+            bad, why = 0, []
+            if (half.w_exp, half.out_shift, half.K, half.M) != (pp.w_exp, pp.out_shift, pp.K, hi - lo):
+                bad += 1; why.append("header / shape")
+            else:
+                for c0 in range(lo, hi, 17280):               # by window, to bound memory
+                    c1 = min(hi, c0 + 17280)
+                    Yp, _ = pp.raw(np.arange(c0, c1, dtype=np.int32), np.arange(pp.K // 32, dtype=np.int32), X)
+                    Yh, _ = half.raw(np.arange(c0 - lo, c1 - lo, dtype=np.int32),
+                                     np.arange(half.K // 32, dtype=np.int32), X)
+                    mm = int((Yh != Yp).sum())
+                    if mm:
+                        bad += 1; why.append("rows %d..%d: %d outputs differ" % (c0, c1 - 1, mm))
+            nrun += 1
+            nbad += (bad > 0)
+            print("TP1_PACK %-28s rows %d..%d %s%s" % (rec["name"], lo, hi - 1,
+                  "exact" if not bad else "MISMATCH", (": " + "; ".join(why[:3])) if why else ""))
             half.drop(); pp.drop()
     if a.mutate:
         print("TP1_PACK_MUTANT %s %s (%d of %d half tensors wrong)"
