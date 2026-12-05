@@ -1487,7 +1487,8 @@ def test_tp_lever_reaches_the_generators_with_its_plan_line_and_the_half_model(t
     r = _dry_tp(str(tmp_path / "a"), dict(_N2_ON, JC_TP_LEVERS="1"))
     assert r.returncode == 0, r.stdout + r.stderr
     assert re.search(r"^JCCARD_TP_LEVERS JC_TP_LEVERS=1$", r.stdout, re.M), r.stdout
-    assert re.search(r"^JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1 "
+    assert re.search(r"^JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1,A_N_JOBS:612 "
+                     r"seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1 "
                      r"check=every_occurrence\(refuse\) seq_vec_res=RES3:1$", r.stdout, re.M), r.stdout
     assert re.search(r"FK33_MODEL=QWEN38_27B_TP2 .*FK33_BG_LEVERS=1 FK33_TP_LEVERS=1 "
                      r"python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
@@ -1532,13 +1533,11 @@ def test_tp_build_card_checks_the_trace_before_levers_ok():
 
 
 
-def test_tp_lever_real_build_is_refused_until_the_image_plumbing_lands():
-    # STRUCTURAL ONLY, deliberately: a non-dry run_card.sh in a test would start a real build if
-    # the guard were missing (and needs vivado on PATH before it gets here).  The guard must
-    # sit inside the JC_TP_LEVERS=1 branch, apply to every non-dry, non-resume run, and come
-    # before the generator commands are built.
+def test_tp_lever_real_build_is_no_longer_refused_and_names_the_capacities():
+    # 2026-12-05: the refusal of a real TP build (2026-12-03, until the image plumbing landed) is
+    # gone; the plan line names the capacities the TP program needs (A_N_JOBS 612, the seam's
+    # 1024-step windows, CAP_TP).  Structural: a non-dry run_card.sh would start a real build.
     t = _run_card_text()
-    g = t.index('jccard_fail "JC_TP_LEVERS=1: the TP image plumbing')
-    assert t.rfind('if [ "${JC_TP_LEVERS:-0}" = 1 ]; then', 0, g) > t.rfind("\nfi\n", 0, g)
-    assert 'if [ "$DRY_RUN" != 1 ] && [ "$RESUME" != 1 ]; then' in t[t.rfind("\n", 0, g - 60):g]
-    assert g < t.index("GEN_FK33_CARD_CMD=(")
+    assert 'jccard_fail "JC_TP_LEVERS=1: the TP image plumbing' not in t
+    assert ("JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1,A_N_JOBS:612 "
+            "seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1") in t

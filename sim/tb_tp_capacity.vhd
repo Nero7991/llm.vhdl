@@ -2,8 +2,10 @@
 --
 -- THE QUESTION.  Can the TP card hold and run die A's TP program?  It has 877 D steps and 612
 -- A jobs per token (tools/gen_layer_program.py --shape 27b_tp2 --tp-emu --blocks-range 0:32
--- --no-lmhead; the committed sim/tp_cap_dtbl_a.hex and sim/tp_cap_rel_a.txt are pinned to the
--- generator byte for byte by tools/test_tp_program.py), against the seam's default windows of
+-- --no-lmhead --no-a; the committed sim/tp_cap_dtbl_a.hex and sim/tp_cap_rel_a.txt are pinned to
+-- the generator byte for byte by tools/test_tp_program.py; the program generated against the TP
+-- manifest differs only in the per-tensor w_exp / out_shift stamps of word 2, which are
+-- manifest values and not capacity), against the seam's default windows of
 -- 576 steps (REL_ENT 576, DESC_WORDS 4608) and the card top's default A_N_JOBS 311.  The TP
 -- card binds DESC_WORDS 8192, REL_ENT 1024, CAP_TP 1 on the seam (hw/jc/card/gen_jc_card.py
 -- seam_tp_lines) and A_N_JOBS 612 on the card top (hw/fk33/gen_fk33_card.py TP_A_N_JOBS).

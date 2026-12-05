@@ -74,18 +74,37 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--blocks", default="0,3,32,33,35,63")
     ap.add_argument("--mutate", default=None, choices=TP.MUTANTS)
+    ap.add_argument("--tp-dir", default=None,
+                    help="check the half files of an EXISTING TP die image (pack_model_fk33.py "
+                         "--tp-emu-from; its tp_halves.json) instead of packing into --out")
     a = ap.parse_args(argv)
+    tpidx = None
+    if a.tp_dir:
+        if a.mutate:
+            ap.error("--tp-dir checks files on disk; --mutate needs the packer")
+        tpidx = json.load(open(os.path.join(a.tp_dir, "tp_halves.json")))
     rng = np.random.default_rng(20261203)
     blocks = [int(b) for b in a.blocks.split(",")]
     nbad = nrun = 0
     refused = None
     for b in blocks:
         pp_dir = M.PACK_A if b <= 32 else M.PACK_B
+        if tpidx is not None:
+            pp_dir = tpidx["pp_dir"]
+            lo_hi = tpidx["blocks"]
+            if not lo_hi[0] <= b <= lo_hi[1]:
+                continue
         man = json.load(open(os.path.join(pp_dir, "manifest.json")))
         ents = {f["tensor"]: f for f in man["files"] if f.get("kind") == "mv4i"}
         out = os.path.join(a.out, "b%d" % b)
         try:
-            recs = TP.pack_dir(pp_dir, out, b, b, mutate=a.mutate, log=lambda s: None)
+            if tpidx is not None:
+                out = a.tp_dir
+                recs = [r for r in tpidx["files"] if r["tp_source"].startswith("blk.%d." % b)]
+                if not recs:
+                    raise SystemExit("no half tensors of blk.%d in %s" % (b, a.tp_dir))
+            else:
+                recs = TP.pack_dir(pp_dir, out, b, b, mutate=a.mutate, log=lambda s: None)
         except SystemExit as e:
             refused = str(e)
             print("TP1_PACK blk.%d REFUSED by the packer: %s" % (b, refused))

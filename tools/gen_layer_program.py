@@ -1142,7 +1142,7 @@ def place_desc_arena(a, mani, all_steps, sel):
 
 
 # ============================================================== manifest check
-def check_against_manifest(s, manifest_path, layer=0):
+def check_against_manifest(s, manifest_path, layer=0, tp=False):
     """The 9B shape constants are copied from `rtl/model_cfg_pkg.vhd`.  The ONE
     independent source for them in this repository is the packed tensors'
     own shapes, so they are checked against those rather than trusted."""
@@ -1158,6 +1158,18 @@ def check_against_manifest(s, manifest_path, layer=0):
         model's dimension by the pad rows; `M_logical` is the model's.  A check
         against `M` would fail on a padded set and would be checking the
         packing, not the shape."""
+        if tp and name.startswith("blk."):
+            # TP phase 1 (2026-12-05): a TP die image holds the two halves of every split
+            # tensor (tp_name), each of the TP2 half shape; both must have it
+            e0 = by_file.get(tp_name(name, 0) + ".mv4i")
+            e1 = by_file.get(tp_name(name, 1) + ".mv4i")
+            if e0 is None and e1 is None:
+                return None
+            if e0 is None or e1 is None:
+                return (-1, -1)
+            s0 = (int(e0.get("M_logical", e0["M"])), e0["K"])
+            s1 = (int(e1.get("M_logical", e1["M"])), e1["K"])
+            return s0 if s0 == s1 else (-1, -1)
         e = by_file.get(name + ".mv4i")
         if e is None:
             return None
@@ -1502,9 +1514,22 @@ def main(argv=None):
     geom = {}
     # 2026-09-23: the 27B images exist, and the check is written from the
     # Shape, so it applies to any real shape; only `sim` has no manifest.
-    if a.shape in ("9b", "27b") and os.path.exists(a.manifest):
-        checks, mani = check_against_manifest(s, a.manifest,
-                                              layer=a.layer or 0)
+    # 27b_tp2: the D table alone (--no-a) with no --manifest given keeps the default stamps
+    # (the 9B default manifest is not a TP image); anything else needs a TP_EMU die image
+    tp_table_only = (a.shape == "27b_tp2" and a.no_a
+                     and a.manifest == ap.get_default("manifest"))
+    if a.shape in ("9b", "27b", "27b_tp2") and os.path.exists(a.manifest) \
+            and not tp_table_only:
+        if a.shape == "27b_tp2":
+            _m = json.load(open(a.manifest))
+            if not (_m.get("hbm") or {}).get("tp_emu"):
+                raise SystemExit("gen_layer_program: --shape 27b_tp2 needs a TP_EMU die image "
+                                 "(hbm.tp_emu, tools/pack_model_fk33.py --tp-emu-from); %s is "
+                                 "not one" % a.manifest)
+        checks, mani = check_against_manifest(
+            s, a.manifest,
+            layer=(a.layer or (blocks[0] if blocks and a.shape == "27b_tp2" else 0)),
+            tp=(a.shape == "27b_tp2"))
         bad = [(n, w, g) for (n, w, g) in checks if w != g]
         if bad:
             raise SystemExit(

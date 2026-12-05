@@ -328,6 +328,67 @@ def tp_emu_const_image(pp_image, mutate=None):
     return gdn + bytes(off - len(gdn)) + norm, off, len(norm)
 
 
+def gdn_const_for(tp_dir, log=print):
+    """THE TP_EMU GDN CONSTANT IMAGE OF A TP DIE IMAGE (2026-12-05).  `tp_dir` holds a
+    manifest written by tools/pack_model_fk33.py --tp-emu-from PP_DIR.  The PP image's
+    gdn_const.bin (hash-checked against the PP manifest, which is hash-checked against the TP
+    manifest's record of it) is sliced by tp_emu_const_image, its size and norm offset are
+    checked against hbm_map's TP_EMU sizing (the RTL's SHAPE_BC arithmetic), it is written
+    beside the manifest and declared by hbm_map.derive_gdn_const_block, exactly as
+    tools/pack_gdn_consts.py declares a PP image.  Value oracle: ref/tp27b/tp1_const_check.py
+    --tp <this file>."""
+    import datetime
+    import hashlib
+    import hbm_map as HM
+    import pack_gdn_consts as PGC
+    mpath = os.path.join(tp_dir, "manifest.json")
+    m = json.load(open(mpath))
+    tp = m.get("tp_emu") or {}
+    if not tp or not (m.get("hbm") or {}).get("tp_emu"):
+        raise SystemExit("tp_pack: %s is not a TP_EMU die image (no tp_emu / hbm.tp_emu); "
+                         "pack it with pack_model_fk33.py --tp-emu-from" % mpath)
+    pp_dir = tp["pp_dir"]
+    pp_mpath = os.path.join(pp_dir, "manifest.json")
+    if hashlib.blake2b(open(pp_mpath, "rb").read(), digest_size=16).hexdigest() != \
+            tp["pp_manifest_blake2b_128"]:
+        raise SystemExit("tp_pack: %s changed since the TP image was packed from it" % pp_mpath)
+    pph = json.load(open(pp_mpath))["hbm"]
+    pp_file = os.path.join(pp_dir, pph["gdn_const_file"])
+    pp = open(pp_file, "rb").read()
+    if PGC.digest(pp) != pph["gdn_const_blake2b_128"]:
+        raise SystemExit("tp_pack: %s does not hash to its manifest's gdn_const_blake2b_128"
+                         % pp_file)
+    img, off, nlen = tp_emu_const_image(pp)
+    blk = HM.derive_gdn_const_block(m)
+    if (blk["gdn_const_bytes"], blk["norm_const_offset"], blk["gdn_const_layers"]) != \
+            (len(img), off, 2 * len(pph.get("gdn_const_exponents", [])) or blk["gdn_const_layers"]):
+        raise SystemExit("tp_pack: the TP_EMU image is %d B with norm rows at +%d, and hbm_map "
+                         "sizes %d B at +%d for %d ordinals" % (len(img), off,
+                                                                blk["gdn_const_bytes"],
+                                                                blk["norm_const_offset"],
+                                                                blk["gdn_const_layers"]))
+    out = os.path.join(tp_dir, "gdn_const.bin")
+    with open(out + ".part", "wb") as f:
+        f.write(img)
+    os.replace(out + ".part", out)
+    exps = pph.get("gdn_const_exponents")
+    extra = dict(gdn_const_file="gdn_const.bin", gdn_const_blake2b_128=PGC.digest(img),
+                 gdn_const_source_gguf=pph.get("gdn_const_source_gguf"),
+                 gdn_const_generated=datetime.datetime.now().isoformat(timespec="seconds"),
+                 # ordinal 2g+h keeps PP record g's exponents
+                 gdn_const_exponents=([e for e in exps for _ in range(NHALF)] if exps else None),
+                 gdn_const_layout="tools/tp_pack.py tp_emu_const_image: ordinal 2g+h = half h "
+                                  "of PP record g (a slice, PP exponents); norm rows copied",
+                 gdn_const_tp_source=dict(file=os.path.abspath(pp_file),
+                                          blake2b_128=pph["gdn_const_blake2b_128"]))
+    HM.write_gdn_const_block(mpath, blk, extra)
+    log("TP_PACK_GDNCONST %s %d B (%d ordinals x %d B, norm rows %d B at +%d), "
+        "gdn_const_base 0x%X, max_context_tokens %d"
+        % (out, len(img), blk["gdn_const_layers"], blk["gdn_const_bytes_per_layer"], nlen, off,
+           blk["gdn_const_base"], blk["max_context_tokens"]))
+    return out
+
+
 # ------------------------------------------------------------------ driver
 def pack_dir(pp_dir, out_dir, lo, hi, only=None, mutate=None, log=print):
     man = json.load(open(os.path.join(pp_dir, "manifest.json")))
@@ -394,9 +455,15 @@ def main(argv=None):
     ap.add_argument("--blocks", default=None, metavar="LO:HI")
     ap.add_argument("--only", default=None)
     ap.add_argument("--mutate", default=None, choices=MUTANTS)
+    ap.add_argument("--gdn-const", default=None, metavar="TP_DIR",
+                    help="write and declare the TP_EMU GDN constant image of a TP die image "
+                         "(pack_model_fk33.py --tp-emu-from), from its PP image's")
     a = ap.parse_args(argv)
     if a.selftest:
         selftest()
+        return 0
+    if a.gdn_const:
+        gdn_const_for(a.gdn_const)
         return 0
     if not (a.pp_dir and a.out_dir and a.blocks):
         ap.error("--pp-dir, --out-dir and --blocks are required")

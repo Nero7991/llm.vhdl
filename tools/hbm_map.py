@@ -398,6 +398,16 @@ def arena_sizes(cfg=None, ncards=1, include_gdn_exp=True,
 
     attn_layers = cfg["blocks"] // cfg["attn_interval"]
     gdn_layers = cfg["blocks"] - attn_layers
+    # TP_EMU (TP phase 1, 2026-12-05): one die runs BOTH halves of every block, so units B and
+    # C are elaborated at SHAPE_BC = the shape with `blocks` doubled (rtl/llama_map_pkg.vhd
+    # tp_bc_shape) and index their state, KV and constant arenas by ordinal 2g+h.  The
+    # per-ordinal figures are the half shape's (the TP2 record), the ORDINAL COUNTS double.
+    # The norm rows stay one per norm of the MODEL (2*blocks+1): they are indexed by the
+    # step's const_base, not by an ordinal.  A cfg carries it as cfg["tp_emu"] (set by
+    # shape_of_manifest from the manifest's hbm.tp_emu, or by the packer).
+    tp_emu = bool(cfg.get("tp_emu"))
+    if tp_emu:
+        attn_layers, gdn_layers = 2 * attn_layers, 2 * gdn_layers
     if cfg["lin_val_heads"] % ncards or cfg["attn_kv_heads"] % ncards:
         raise SystemExit(
             "hbm_map: the head counts do not divide across %d cards "
@@ -472,7 +482,7 @@ def arena_sizes(cfg=None, ncards=1, include_gdn_exp=True,
     return dict(
         model_blocks=cfg["blocks"], attn_interval=cfg["attn_interval"],
         model_conv_kernel=cfg["conv_kernel"],
-        ncards=ncards,
+        ncards=ncards, tp_emu=tp_emu,
         attn_layers=attn_layers, gdn_layers=gdn_layers,
         val_heads_per_card=val_heads, kv_heads_per_card=kv_heads,
         lin_head_dim=dim, attn_head_dim=cfg["attn_head_dim"],
@@ -568,6 +578,21 @@ def shape_of_manifest(mani):
         txt = open(MODEL_CFG_VHD).read()
     except OSError:
         return None, None
+    # A TP phase 1 image (2026-12-05) says so: hbm.tp_emu true and hbm.model naming the TP2
+    # record.  (hidden, vocab) cannot tell QWEN38_27B from QWEN38_27B_TP2 (the half shape keeps
+    # both), so the declared record is taken when, and only when, it matches that pair, and its
+    # cfg carries tp_emu so arena_sizes doubles the ordinal counts.  Every other manifest takes
+    # the first record that matches, as before.
+    hbm = mani.get("hbm") or {}
+    if hbm.get("tp_emu"):
+        want = str(hbm.get("model", "")).split()[0] if hbm.get("model") else ""
+        if want not in re.findall(r"constant\s+(\w+)\s*:\s*model_cfg_t\s*:=\s*\(", txt):
+            return None, None
+        cfg = scrape_model_cfg(want)
+        if (k, m) != (cfg["hidden"], cfg["vocab"]):
+            return None, None
+        cfg = dict(cfg, tp_emu=True)
+        return want, cfg
     for nm in re.findall(r"constant\s+(\w+)\s*:\s*model_cfg_t\s*:=\s*\(", txt):
         cfg = scrape_model_cfg(nm)
         if (k, m) == (cfg["hidden"], cfg["vocab"]):

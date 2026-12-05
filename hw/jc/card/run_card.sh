@@ -388,16 +388,13 @@ if [ "${JC_TP_LEVERS:-0}" = 1 ] && [ "${JC_BG_LEVERS:-0}" != 1 ]; then
 fi
 FK33_MODEL_EFF=QWEN38_27B
 if [ "${JC_TP_LEVERS:-0}" = 1 ]; then
-  # THE TP CARD CANNOT RUN YET, so it is not built (tp1 ledger ruling, 2026-12-03): the TP
-  # program has 612 A jobs on die A (MEASURED, gen_layer_program --tp-emu) against A_N_JOBS 311
-  # and the 311-job descriptor arena, and the image tools (hbm_map's ordinal-doubled B/C arenas,
-  # pack_model_fk33's half tensors, pack_gdn_consts' sliced records) have no TP mode.  Remove
-  # this refusal in the change that lands them.  --dry-run still shows the plan.
-  if [ "$DRY_RUN" != 1 ] && [ "$RESUME" != 1 ]; then
-    jccard_fail "JC_TP_LEVERS=1: the TP image plumbing (A_N_JOBS >= 612, the descriptor arena, hbm_map ordinal doubling, TP packers) is not done; a TP bitstream could not run (tp1 open items)"
-  fi
+  # The 2026-12-03 refusal of a real TP build is REMOVED (2026-12-05, tp1 ledger): the card
+  # now takes the TP program (A_N_JOBS 612 from gen_fk33_card.py TP_A_N_JOBS; the seam's
+  # windows 1024 steps and CAP_TP from gen_jc_card.py seam_tp_lines, read back in the BD) and
+  # the die images exist (pack_model_fk33.py --tp-emu-from, tp_pack.py --gdn-const; the
+  # program from gen_layer_program.py --shape 27b_tp2 --tp-emu with the TP manifest).
   FK33_MODEL_EFF=QWEN38_27B_TP2
-  echo "JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1 check=every_occurrence(refuse) seq_vec_res=RES3:1"
+  echo "JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1 check=every_occurrence(refuse) seq_vec_res=RES3:1"
 fi
 # 2026-12-03 (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md): the token loop's
 # CONTINUE mode (tok_loop VERSION 2: START_POS, CTRL bit 5, RUN_COUNT; the prompt cache), the

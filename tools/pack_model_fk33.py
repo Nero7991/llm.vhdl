@@ -299,14 +299,21 @@ def scrape_card_maxpos(path=GEN_FK33_CARD):
 # invocation is unchanged.  The manifest records it as `hbm.model`, and the
 # lm_head's (K, M) is REFUSED if it is not that record's (hidden, vocab).
 MODEL_NAME = HM.scrape_build_model()
+# TP phase 1 (2026-12-05): --tp-emu-from.  The image of ONE die of the TP phase 1 card
+# (gen_fk33_card FK33_TP_LEVERS: TP_EMU doubles B's and C's ordinals), at the TP2 half shape.
+TP_EMU = False
 
 
-def _apply_model(name):
+def _apply_model(name, tp_emu=False):
     global MODEL_NAME, _ARENA, GDN_STATE_LAYERS, GDN_STATE_BYTES_PER_LAYER
     global GDN_STATE_BYTES, KV_LAYERS, KV_BYTES_PER_LAYER_PER_TOKEN
-    global KV_BYTES_PER_TOKEN
+    global KV_BYTES_PER_TOKEN, TP_EMU
     MODEL_NAME = name
-    _ARENA = HM.arena_sizes(HM.scrape_model_cfg(name))
+    TP_EMU = bool(tp_emu)
+    _cfg = HM.scrape_model_cfg(name)
+    if TP_EMU:
+        _cfg = dict(_cfg, tp_emu=True)
+    _ARENA = HM.arena_sizes(_cfg)
     GDN_STATE_LAYERS = _ARENA["gdn_layers"]
     GDN_STATE_BYTES_PER_LAYER = _ARENA["gdn_state_bytes_per_layer"]
     GDN_STATE_BYTES = _ARENA["gdn_state_bytes"]
@@ -357,8 +364,11 @@ def check_arena_substructure(files):
                 arena_sizing="derived from rtl/model_cfg_pkg.vhd by "
                              "tools/hbm_map.py arena_sizes()")
     base["model"] = MODEL_NAME
+    if TP_EMU:
+        base["tp_emu"] = True
     import gen_layer_program as GL
-    shapes = {"QWEN35_9B": GL.QWEN35_9B, "QWEN38_27B": GL.QWEN38_27B}
+    shapes = {"QWEN35_9B": GL.QWEN35_9B, "QWEN38_27B": GL.QWEN38_27B,
+              "QWEN38_27B_TP2": GL.QWEN38_27B_TP2}
     if MODEL_NAME not in shapes:
         raise SystemExit("pack_model_fk33: gen_layer_program.py has no Shape "
                          "for %s; the descriptors could not be emitted for it"
@@ -372,6 +382,8 @@ def check_arena_substructure(files):
             "wrong shape." % (int(lm["K"]), int(lm["M"]), MODEL_NAME,
                               s.hidden, s.vocab_shard))
     n_gdn, n_attn = s.n_gdn(), s.n_attn()
+    if TP_EMU:                       # ordinal 2g+h: the program calls B and C twice per block
+        n_gdn, n_attn = 2 * n_gdn, 2 * n_attn
     if (n_gdn, n_attn) != (GDN_STATE_LAYERS, KV_LAYERS):
         raise SystemExit(
             "pack_model_fk33: gen_layer_program.%s says %d GDN and %d "
@@ -1227,6 +1239,23 @@ def a_descriptor_jobs(files):
     return best
 
 
+def tp_descriptor_jobs(blocks):
+    """TP phase 1: the A jobs of THIS die's TP program (gen_layer_program build_plan, tp_emu,
+    the --blocks range, the lm_head iff the range ends at the last block).  The card's
+    A_N_JOBS (612, hw/fk33/gen_fk33_card.py TP_A_N_JOBS) only bounds the index, so the arena
+    holds this die's program exactly."""
+    import gen_layer_program as GL
+    s = GL.QWEN38_27B_TP2
+    lo, hi = (int(v) for v in blocks.split(":"))
+    lm = hi == s.blocks - 1
+    steps = GL.build_plan(s, lm_windows=GL.lmhead_windows(s), blocks=(lo, hi), lmhead=lm,
+                          tp_emu=True)
+    n = sum(1 for st in steps if st.opcode == GL.OP_A_JOB)
+    print(f"  A job count      {n} descriptors, this die's TP program (blocks {lo}:{hi}, "
+          f"lm_head {'yes' if lm else 'no'})")
+    return n
+
+
 def refuse_symlink_target(path):
     """Refuse to (re)write a side file through a symlink.
 
@@ -1322,6 +1351,20 @@ def main():
                          "binding (%s).  The lm_head's (K, M) must match the "
                          "record's (hidden, vocab) or the pack is refused"
                          % MODEL_NAME)
+    ap.add_argument("--tp-emu-from", default=None, metavar="PP_DIR",
+                    help="TP phase 1 (2026-12-05): build ONE die's image for the TP_EMU card "
+                         "(needs --model QWEN38_27B_TP2 and --blocks).  Every split tensor "
+                         "(tools/tp_pack.py is_split) is NOT quantised from the GGUF: its two "
+                         "halves are SLICED from the PP die image in PP_DIR (its manifest's "
+                         "source_gguf must be this GGUF and each PP file must hash to its "
+                         "manifest entry), named blk.L.<kind>.h0/h1.weight as "
+                         "gen_layer_program --tp-emu names them; the other matvec tensors are "
+                         "hard-linked from PP_DIR.  The GDN state and KV arenas are sized at "
+                         "the doubled ordinal counts (hbm_map arena_sizes, tp_emu), the A "
+                         "descriptor arena for this die's TP program, and the manifest says "
+                         "hbm.tp_emu.  Writes tp_halves.json (ref/tp27b/tp1_interp.py's "
+                         "index) beside the manifest.  The GDN constants come after, from "
+                         "tools/tp_pack.py --gdn-const")
     ap.add_argument("--card-maxpos", type=int, default=None, metavar="TOKENS",
                     help="the C_MAXPOS the card this image is FOR was built at, "
                          "when it is not the committed default that this tool "
@@ -1375,8 +1418,13 @@ def main():
         return selftest_stripe(a.rows_if, a.axi_dw)
     if not a.gguf or not a.outdir:
         ap.error("the following arguments are required: gguf, outdir")
+    if a.tp_emu_from and (a.model != "QWEN38_27B_TP2" or not a.blocks):
+        ap.error("--tp-emu-from needs --model QWEN38_27B_TP2 and --blocks LO:HI")
+    if a.model == "QWEN38_27B_TP2" and not a.tp_emu_from:
+        ap.error("--model QWEN38_27B_TP2 is the TP die's half shape; it is packed only "
+                 "from a PP image (--tp-emu-from PP_DIR)")
     if a.model:
-        _apply_model(a.model)
+        _apply_model(a.model, tp_emu=bool(a.tp_emu_from))
         print("model    --model %s: GDN state %d B (%d layers x %d), KV %d B "
               "per token (%d attention layers)"
               % (MODEL_NAME, GDN_STATE_BYTES, GDN_STATE_LAYERS,
@@ -1486,12 +1534,75 @@ def main():
 
     recs = []
     t_all = time.perf_counter()
+    # ---- TP phase 1 (--tp-emu-from): the PP die image the halves are sliced from -----------
+    tp_halves, tp_pp = [], None
+    if TP_EMU:
+        import tp_pack as TPK
+        tp_pp_dir = os.path.abspath(a.tp_emu_from)
+        tp_pp_man = os.path.join(tp_pp_dir, "manifest.json")
+        tp_pp = json.load(open(tp_pp_man))
+        if os.path.abspath(tp_pp.get("source_gguf", "")) != os.path.abspath(a.gguf):
+            raise SystemExit("pack_model_fk33: --tp-emu-from %s was packed from %s, not %s.  "
+                             "Nothing was written." % (tp_pp_dir, tp_pp.get("source_gguf"),
+                                                       os.path.abspath(a.gguf)))
+        tp_pp_ents = {f["tensor"]: f for f in tp_pp["files"] if f.get("kind") == "mv4i"}
+
+        def tp_pp_file(nm):
+            e = tp_pp_ents.get(nm)
+            if e is None:
+                raise SystemExit("pack_model_fk33: %s is not in the PP image %s.  Nothing "
+                                 "was written." % (nm, tp_pp_dir))
+            pth = os.path.join(tp_pp_dir, e["file"])
+            got = digest(pth)
+            if got != e.get("blake2b_128"):
+                raise SystemExit("pack_model_fk33: %s hashes to %s and the PP manifest says "
+                                 "%s.  Nothing was written." % (pth, got, e.get("blake2b_128")))
+            return pth, e
     for i, t in enumerate(mv):
         name = safe_name(t.name)
         if a.only and a.only not in name:
             continue
         ne = [int(v) for v in t.shape]
         K, M = ne[0], ne[1]
+
+        if TP_EMU and TPK.is_split(name):
+            # THE TWO HALVES, SLICED FROM THE PP FILE (tools/tp_pack.py slice_tensor: the PP
+            # codebook, w_exp, out_shift and exactly its (index, scale) pairs for the kept rows /
+            # 32-column blocks; the value oracle is ref/tp27b/tp1_pack_check.py --tp-dir).
+            t0 = time.perf_counter()
+            src, pe = tp_pp_file(name)
+            for h in range(TPK.NHALF):
+                blob, rec = TPK.slice_tensor(src, name, h, pe.get("segments"))
+                out = os.path.join(a.outdir, rec["name"] + ".mv4i")
+                refuse_symlink_target(out)
+                tmp = out + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(blob)
+                os.replace(tmp, out)
+                assert len(blob) == P.packed_layout(rec["M"], rec["K"], rows_if, axi_dw)[-1]
+                recs.append(dict(name=rec["name"], M=rec["M"], K=rec["K"],
+                                 w_exp=rec["w_exp"], out_shift=rec["out_shift"],
+                                 nbytes=rec["nbytes"], m_logical=rec["m_logical"],
+                                 segments=rec["segments"]))
+                tp_halves.append(dict(rec, file=os.path.basename(out)))
+                logf.write(f"{rec['name']}\t{rec['M']}\t{rec['K']}\t{rec['w_exp']}\t"
+                           f"{rec['out_shift']}\t{(rec['K'] + P.BLOCK - 1)//P.BLOCK}\t"
+                           f"{rec['nbytes']}\t-\t0.0\tTP_SLICED\n")
+            logf.flush()
+            print(f"[{i+1}/{len(mv)}] {name} -> h0, h1 sliced from the PP image "
+                  f"({time.perf_counter() - t0:.1f} s)")
+            sys.stdout.flush()
+            continue
+        if TP_EMU:
+            # not split (the lm_head): the PP file itself, hard-linked (same bytes, no copy)
+            src, pe = tp_pp_file(name)
+            dst = os.path.join(a.outdir, name + ".mv4i")
+            if not os.path.exists(dst):
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    import shutil
+                    shutil.copyfile(src, dst)
 
         # THE qkv SEGMENT PAD.  See the module docstring.  `M` from here on is
         # the PADDED row count -- it is what the header, the file size and the
@@ -1599,6 +1710,7 @@ def main():
                              "output.weight to model the host blocks")
         _, _hostraw = HM.host_blocks(_hk, _hm, a.max_chunk, HBM_SIZE)
         _n_jobs = (a.desc_arena_jobs if a.desc_arena_jobs is not None
+                   else tp_descriptor_jobs(a.blocks) if TP_EMU
                    else a_descriptor_jobs([dict(kind="mv4i", tensor=r["name"],
                                                 M=r["M"], K=r["K"])
                                            for r in recs]))
@@ -1785,6 +1897,8 @@ def main():
     region_block = None
     if not a.no_region_block:
         n_jobs = a.desc_arena_jobs
+        if n_jobs is None and TP_EMU:
+            n_jobs = tp_descriptor_jobs(a.blocks)
         if n_jobs is None:
             n_jobs = a_descriptor_jobs(files)
         # `hbm_map.manifest_regions()` models one file as `nbytes` contiguous
@@ -1911,6 +2025,19 @@ def main():
         dropped_tensors=dropped,
         files=files,
     )
+    if TP_EMU:
+        man["tp_emu"] = dict(
+            pp_dir=os.path.abspath(a.tp_emu_from),
+            pp_manifest_blake2b_128=digest(os.path.join(a.tp_emu_from, "manifest.json")),
+            blocks=a.blocks, halves=len(tp_halves),
+            note="TP phase 1 (TP_EMU) die image: split tensors sliced by tools/tp_pack.py "
+                 "from the PP image, B/C ordinals doubled (hbm.tp_emu); the GDN constants "
+                 "come from tools/tp_pack.py --gdn-const")
+        lo_hi = [int(v) for v in a.blocks.split(":")]
+        with open(os.path.join(a.outdir, "tp_halves.json"), "w") as f:
+            json.dump(dict(format="llama.vhdl TP phase 1 half tensors",
+                           pp_dir=os.path.abspath(a.tp_emu_from), blocks=lo_hi, mutate=None,
+                           files=tp_halves), f, indent=1)
     mpath = os.path.join(a.outdir, "manifest.json")
     with open(mpath, "w") as f:
         json.dump(man, f, indent=1)

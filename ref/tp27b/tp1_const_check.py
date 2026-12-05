@@ -28,9 +28,23 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--pp", default=PP_DEFAULT)
     ap.add_argument("--mutate", default=None, choices=TP.MUTANTS)
+    ap.add_argument("--tp", default=None,
+                    help="check this TP_EMU image FILE (tools/tp_pack.py --gdn-const) instead "
+                         "of computing one; its norm offset from its manifest beside it")
     a = ap.parse_args(argv)
     pp = open(a.pp, "rb").read()
-    img, off, nlen = TP.tp_emu_const_image(pp, a.mutate)
+    if a.tp:
+        import json
+        img = open(a.tp, "rb").read()
+        hb = json.load(open(os.path.join(os.path.dirname(os.path.abspath(a.tp)),
+                                         "manifest.json")))["hbm"]
+        off = int(hb["norm_const_offset"])
+        nlen = len(img) - off
+        if int(hb["gdn_const_bytes"]) != len(img):
+            print("TP1_CONST FAIL manifest gdn_const_bytes %s, file %d B" % (hb["gdn_const_bytes"], len(img)))
+            return 1
+    else:
+        img, off, nlen = TP.tp_emu_const_image(pp, a.mutate)
     lp, lh = TP.const_layouts()
     bad = []
     for g in range(lp.layers):
