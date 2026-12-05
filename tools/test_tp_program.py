@@ -92,6 +92,10 @@ TABLES = {
     "sim/llama_top_dtbl_pp_b4a4.hex": ["--blocks", "4", "--attn-int", "4"],
     "sim/llama_top_dtbl_tp_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd", "64",
                                           "--tp-emu"],
+    "sim/llama_top_dtbl_tp3_d0_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd",
+                                              "64", "--tp-die", "0"],
+    "sim/llama_top_dtbl_tp3_d1_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd",
+                                              "64", "--tp-die", "1"],
 }
 
 
@@ -128,6 +132,120 @@ def test_cli_refusals():
             assert e.code not in (0, None), argv
         else:
             raise AssertionError("not refused: %r" % argv)
+
+
+# ------------------------------------------------------------------ TP phase 3 (tp_die)
+sys.path.insert(0, os.path.join(REPO, "ref", "tp27b"))
+
+
+def _tp3(d, **kw):
+    s = G.QWEN38_27B_TP2
+    return G.build_plan(s, lm_windows=G.lmhead_windows(s), tp_die=d, **kw)
+
+
+def test_tp3_counts_fit_the_seam_window():
+    """MEASURED 2026-12-05: 985 / 986 steps (window 1,024) and 599 / 600 A jobs (A_N_JOBS 612);
+    the plan's ESTIMATE was ~1,040 steps."""
+    want = {0: (985, 599, 7), 1: (986, 600, 8)}
+    for d in (0, 1):
+        st = _tp3(d)
+        a = [x for x in st if x.opcode == G.OP_A_JOB]
+        lm = [x for x in a if x.flags & G.FLG_TO_SMP]
+        assert (len(st), len(a), len(lm)) == want[d], d
+        assert len(st) <= 1024 and len(a) <= 612
+
+
+def test_tp3_program_shape():
+    s = G.QWEN38_27B_TP2
+    for d in (0, 1):
+        st = _tp3(d)
+        assert not any(x.opcode == G.OP_A_JOB and x.flags & G.FLG_TP and x.dst == G.R_NONE
+                       for x in st), "RX job in a phase 3 program"
+        for b in range(s.blocks):
+            bs = [x for x in st if x.blk == b]
+            tens = [x.tensor for x in bs if x.opcode == G.OP_A_JOB]
+            assert tens and all(".h%d." % d in t for t in tens), (d, b)
+            kinds = [x for x in bs if x.opcode in (G.OP_B_JOB, G.OP_C_JOB)]
+            o = (b - (b + 1) // 4) if not s.is_attn(b) else (b - 3) // 4
+            assert [k.ordinal for k in kinds] == [o]
+            res = [x for x in bs if x.opcode == G.OP_VEC_RES]
+            parts = [x for x in bs if x.opcode == G.OP_A_JOB and x.flags & G.FLG_TP]
+            assert [x.ordinal for x in res] == [2 * b, 2 * b + 1]
+            assert [x.ordinal for x in parts] == [2 * b, 2 * b + 1]
+            assert all(x.flags == G.FLG_TP for x in res + parts)
+            assert all(x.dst == G.R_ER for x in parts)
+            assert parts[0].idx < res[0].idx < parts[1].idx < res[1].idx
+        e = st[-1]
+        assert e.opcode == G.OP_END_TOKEN and e.flags == G.FLG_TP and e.ordinal == 128
+    # the two dies' LM windows are phase 1's windows, partitioned
+    lmw = G.lmhead_windows(s)
+    got = sorted((x.row_start, x.n_rows) for d in (0, 1) for x in _tp3(d)
+                 if x.flags & G.FLG_TO_SMP)
+    assert got == sorted(lmw)
+
+
+def test_tp3_lm_split_refusals():
+    lmw = G.lmhead_windows(G.QWEN38_27B_TP2)
+    assert G.tp_lm_split_default(lmw) == 120960
+    for bad in (121000, 0, 248320, 124160):
+        try:
+            _tp3(0, tp_lm_split=bad)
+        except G.LayerError:
+            pass
+        else:
+            raise AssertionError("split %d not refused" % bad)
+    assert _tp3(1, tp_lm_split=138240)[-2].row_start == 241920
+
+
+def test_tp3_refusals():
+    s = G.QWEN38_27B_TP2
+    for kw in (dict(tp_die=0, tp_emu=True), dict(tp_die=1, tp_slots=(1, 0)), dict(tp_die=2)):
+        try:
+            G.build_plan(s, lm_windows=G.lmhead_windows(s), **kw)
+        except G.LayerError:
+            pass
+        else:
+            raise AssertionError("not refused: %r" % kw)
+    for argv in (["--shape", "9b", "--tp-die", "0", "--no-a"],
+                 ["--shape", "27b_tp2", "--tp-die", "0", "--tp-emu", "--no-a"],
+                 ["--shape", "27b_tp2", "--tp-lm-split", "120960", "--no-a"],
+                 ["--shape", "27b_tp2", "--tp-die", "0", "--tp-lm-split", "121000", "--no-a"],
+                 ["--shape", "sim", "--tp-die", "1", "--tp-slots", "1,0"]):
+        try:
+            G.main(argv + ["--token"])
+        except SystemExit as e:
+            assert e.code not in (0, None), argv
+        else:
+            raise AssertionError("not refused: %r" % argv)
+
+
+def test_tp3_argmax_merge_tie():
+    """A constructed tie: the lower global index wins on BOTH dies; the tie_rev mutant (the
+    higher index) must fail this (it survives on real logits, which have no tie)."""
+    import tp3_interp as T3
+    d0, d1 = (100, 5), (100, 130000)
+    for tie_rev, want in ((False, 5), (True, 130000)):
+        a = T3.merge(d0, d1, tie_rev)[1]
+        b = T3.merge(d1, d0, tie_rev)[1]
+        assert a == b == want
+    assert T3.merge((7, 9), (8, 200000)) == (8, 200000)
+    assert T3.merge((8, 9), (7, 3)) == (8, 9)
+
+
+def test_tp3_structural_mutants():
+    """The parity pass over two tokens (the interpreter's, without the model): clean passes,
+    odd_xchg is refused, and the pair's other mutants change what the pass sees."""
+    import tp3_interp as T3
+    progs = T3.programs((0, 7), lmhead=False)
+    assert T3.parity_check(progs, ntok=2) == 16
+    try:
+        T3.parity_check(T3.mutate_programs(T3.programs((0, 7), lmhead=False), "odd_xchg"))
+    except T3.Refused:
+        pass
+    else:
+        raise AssertionError("odd_xchg not refused by the parity pass")
+    full = T3.programs(None, lmhead=True)
+    assert T3.parity_check(full, ntok=3) == 128
 
 
 if __name__ == "__main__":

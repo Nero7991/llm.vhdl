@@ -381,8 +381,46 @@ def tp_name(tensor, h):
     return ".".join(p[:-1] + ["h%d" % h, p[-1]])
 
 
+def tp_lm_split_default(lmw):
+    """TP phase 3: the row where die 0's LM head windows end and die 1's begin.  It is a START
+    of a window of `lmw` (phase 1's list), strictly inside, chosen to minimise the larger die's
+    row count (the argmax exchange waits for the slower die).  At the 27B vocabulary (15 windows
+    of 17,280, the last 6,400) that is 120,960 (die 0: 7 windows, die 1: 8, 127,360 rows)."""
+    total = sum(nr for _, nr in lmw)
+    best = None
+    for rs, _ in lmw[1:]:
+        cost = max(rs, total - rs)
+        if best is None or cost < best[0]:
+            best = (cost, rs)
+    if best is None:
+        raise LayerError("TP phase 3: one lm_head window cannot be split between two dies on a "
+                         "window boundary")
+    return best[1]
+
+
+def tp_lm_windows(lmw, die, split):
+    """Die `die`'s LM head windows: phase 1's windows below (die 0) or at and above (die 1) the
+    split row.  Refused unless the split is a window boundary strictly inside the vocabulary, so
+    every LM job of each die is a phase 1 job byte for byte (plan 2026-12-05 phase 3, D4)."""
+    starts = [rs for rs, _ in lmw]
+    if split not in starts[1:]:
+        raise LayerError("TP phase 3: lm_head split at row %d is not a window boundary strictly "
+                         "inside the vocabulary (window starts %s)" % (split, starts))
+    return [(rs, nr) for rs, nr in lmw if (rs < split) == (die == 0)]
+
+
+def tp3_argmax_merge(own_val, own_idx, peer_val, peer_idx):
+    """The argmax exchange's reference rule (spec 3.3): the larger raw logit wins; a tie goes to
+    the LOWER global index, on both dies.  Values are raw s32 at one exponent (RAW out_mode on
+    every window, same tensor, same XN), indices global rows."""
+    if peer_val > own_val or (peer_val == own_val and peer_idx < own_idx):
+        return peer_val, peer_idx
+    return own_val, own_idx
+
+
 def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
-               blocks=None, lmhead=True, pad_norms=0, tp_emu=False, tp_slots=(0, 1)):
+               blocks=None, lmhead=True, pad_norms=0, tp_emu=False, tp_slots=(0, 1),
+               tp_die=None, tp_lm_split=None):
     """The step sequence, per block, in order.  Independently written from the
     same D design spec sections 4.2 / 4.3 that `sim/seq_tbl_pkg.vhd` and
     `sim/llama_sched_pkg.vhd` implement; agreement with BOTH of those is the
@@ -405,7 +443,26 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
     row-parallel partial of half 0 into R_ER with FLG_TP (the TX tap) and of half 1 into
     R_NONE with FLG_TO_E | FLG_TP (the RX buffer, written locally); then one VEC_RES with
     FLG_TP (VEC_RES3).  The same for the FFN.  `tp_slots` = (mixer slot, FFN slot): the RX/TX
-    slot each exchange kind uses, carried in `ordinal` (Fable consult 1 item 7)."""
+    slot each exchange kind uses, carried in `ordinal` (Fable consult 1 item 7).
+
+    `tp_die` = d (TP phase 3, plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 1; `s`
+    the TP die's shape): one half only, h = d, on every block.  Unit B / C at the die's own
+    ordinal (g, ao: no doubling).  The row-parallel partial of half d goes to R_ER with FLG_TP
+    (the TX tap: message k), and VEC_RES3 (FLG_TP) adds the PEER's partial from the RX slot that
+    tp_link fills: there is NO RX job.  Both FLG_TP steps of an exchange carry
+    `ordinal = 2*blk + slot` (addendum 2.2; tp_link checks it against its exchange count), so the
+    slots are fixed at mixer 0, FFN 1.  The LM head keeps phase 1's windows on die d's side of
+    `tp_lm_split` (a window boundary; default `tp_lm_split_default`), and END_TOKEN carries FLG_TP:
+    the argmax hold (llama_top holds the token end until the peer's (max, idx) arrives, exchange
+    128, slot 2 = a register pair), ordinal 2*blocks."""
+    if tp_die is not None:
+        if tp_die not in (0, 1):
+            raise LayerError("tp_die must be 0 or 1, got %r" % (tp_die,))
+        if tp_emu:
+            raise LayerError("tp_die (phase 3) and tp_emu (phase 1) are exclusive")
+        if tuple(tp_slots) != (0, 1):
+            raise LayerError("tp_die: the slots are fixed at mixer 0, FFN 1 (ordinal = 2*blk + "
+                             "slot is the exchange index), got %r" % (tuple(tp_slots),))
     steps = []
     lmw = list(lm_windows) if lm_windows else [(0, s.vocab_shard)]
     # Checked here rather than trusted, because a window list that does not
@@ -430,9 +487,17 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
         st.idx = len(steps)
         steps.append(st)
 
+    halves = (0, 1) if tp_emu else (tp_die,)
+    tp_any = tp_emu or tp_die is not None
+
     def emit_partial(b, h, src, n_cols, tensor, slot):
-        """TP: the row-parallel partial of half h (h0 -> R_ER and the TX tap, h1 -> RX)."""
-        if h == 0:
+        """TP: the row-parallel partial of half h (h0 -> R_ER and the TX tap, h1 -> RX).
+        Phase 3: the die's own half -> R_ER and the TX tap, ordinal 2*blk + slot."""
+        if tp_die is not None:
+            emit(opcode=OP_A_JOB, flags=FLG_TP, src=src, dst=R_ER, n_rows=s.hidden,
+                 n_cols=n_cols, blk=b, tensor=tensor, ordinal=2 * b + slot,
+                 note="TP3 half %d -> ER, TX" % h)
+        elif h == 0:
             emit(opcode=OP_A_JOB, flags=FLG_TP, src=src, dst=R_ER, n_rows=s.hidden,
                  n_cols=n_cols, blk=b, tensor=tensor, ordinal=slot, note="TP half 0 -> ER, TX")
         else:
@@ -442,13 +507,14 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
 
     def emit_res3(b, slot):
         emit(opcode=OP_VEC_RES, flags=FLG_TP, src=R_X, src2=R_ER, dst=R_X,
-             n_rows=s.hidden, blk=b, ordinal=slot, note="VEC_RES3")
+             n_rows=s.hidden, blk=b, ordinal=(slot if tp_die is None else 2 * b + slot),
+             note="VEC_RES3")
 
     def emit_ffn_tp(b):
         p = tensor_prefix % b
         emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
              blk=b, const_base=2 * b + 1, ordinal=b % 64)
-        for h in (0, 1):
+        for h in halves:
             emit(opcode=OP_A_JOB, src=R_XN, dst=R_G, n_rows=s.ffn, n_cols=s.hidden, blk=b,
                  tensor=tp_name(p + "ffn_gate.weight", h))
             emit(opcode=OP_A_JOB, src=R_XN, dst=R_U, n_rows=s.ffn, n_cols=s.hidden, blk=b,
@@ -459,7 +525,7 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
 
     def emit_ffn(b):
         p = tensor_prefix % b
-        if tp_emu:
+        if tp_any:
             return emit_ffn_tp(b)
         # `const_base` on a norm is its gain ROW (2026-09-23, plan Task 2):
         # 2*b for a block's first norm, 2*b+1 for the FFN norm, 2*blocks for
@@ -524,11 +590,11 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
              note="pad release")
     for b in range(lo, hi + 1):
         p = tensor_prefix % b
-        if tp_emu and s.is_attn(b):
+        if tp_any and s.is_attn(b):
             ao = (b - (s.attn_interval - 1)) // s.attn_interval
             emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
                  blk=b, const_base=2 * b, ordinal=b % 64)
-            for h in (0, 1):
+            for h in halves:
                 emit(opcode=OP_A_JOB, src=R_XN, dst=R_QG, n_rows=s.att_qg, n_cols=s.hidden,
                      blk=b, tensor=tp_name(p + "attn_q.weight", h))
                 emit(opcode=OP_A_JOB, src=R_XN, dst=R_KIN, n_rows=s.att_kv, n_cols=s.hidden,
@@ -536,16 +602,16 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
                 emit(opcode=OP_A_JOB, src=R_XN, dst=R_VIN, n_rows=s.att_kv, n_cols=s.hidden,
                      blk=b, tensor=tp_name(p + "attn_v.weight", h))
                 emit(opcode=OP_C_JOB, src=R_QG, dst=R_Y, n_rows=s.att_q, blk=b,
-                     ordinal=2 * ao + h)
+                     ordinal=(2 * ao + h) if tp_emu else ao)
                 emit_partial(b, h, R_Y, s.att_q, tp_name(p + "attn_output.weight", h),
                              tp_slots[0])
             emit_res3(b, tp_slots[0])
             emit_ffn(b)
-        elif tp_emu:
+        elif tp_any:
             go = b - (b + 1) // s.attn_interval
             emit(opcode=OP_VEC_NORM, src=R_X, dst=R_XN, n_rows=s.hidden,
                  blk=b, const_base=2 * b, ordinal=b % 64)
-            for h in (0, 1):
+            for h in halves:
                 qkv = tp_name(p + "attn_qkv.weight", h)
                 emit(opcode=OP_A_JOB, src=R_XN, dst=R_QKV, dst_off=0, n_rows=s.key_dim,
                      n_cols=s.hidden, blk=b, tensor=qkv, row_start=0)
@@ -562,7 +628,7 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
                 emit(opcode=OP_A_JOB, src=R_XN, dst=R_ALPHA, n_rows=s.val_heads,
                      n_cols=s.hidden, blk=b, tensor=tp_name(p + "ssm_alpha.weight", h))
                 emit(opcode=OP_B_JOB, src=R_QKV, dst=R_Y, n_rows=s.val_dim, blk=b,
-                     ordinal=2 * go + h)
+                     ordinal=(2 * go + h) if tp_emu else go)
                 emit_partial(b, h, R_Y, s.val_dim, tp_name(p + "ssm_out.weight", h),
                              tp_slots[0])
             emit_res3(b, tp_slots[0])
@@ -664,13 +730,24 @@ def build_plan(s, tensor_prefix="blk.%d.", qkv_fused=False, lm_windows=None,
     # `ns` is a max over the JOB's rows (:403-413), so 15 BFP windows would
     # carry 15 different exponents into a sampler whose only input is a
     # 32-bit integer (rtl/sampler_stream.vhd:27).
-    for rs, nr in lmw:
+    if tp_die is not None:
+        split = tp_lm_split_default(lmw) if tp_lm_split is None else tp_lm_split
+        lm_mine = tp_lm_windows(lmw, tp_die, split)
+    else:
+        lm_mine = lmw
+    for rs, nr in lm_mine:
         emit(opcode=OP_A_JOB, flags=FLG_TO_SMP, src=R_XN, dst=R_NONE,
              n_rows=nr, n_cols=s.hidden, out_mode=1, blk=s.blocks,
              tensor="output.weight", row_start=rs)
-    emit(opcode=OP_END_TOKEN, blk=s.blocks)
+    if tp_die is not None:
+        # The argmax hold: exchange 128 (2*blocks), tp_link slot 2 (a register pair); the
+        # flag bit is FLG_TP on END_TOKEN until Task 6 names another.
+        emit(opcode=OP_END_TOKEN, flags=FLG_TP, blk=s.blocks, ordinal=2 * s.blocks,
+             note="TP3 argmax hold")
+    else:
+        emit(opcode=OP_END_TOKEN, blk=s.blocks)
 
-    if blocks is None and not qkv_fused and not tp_emu and len(steps) != s.n_steps(len(lmw)):
+    if blocks is None and not qkv_fused and not tp_any and len(steps) != s.n_steps(len(lmw)):
         raise LayerError("emitted %d steps, n_steps() says %d"
                          % (len(steps), s.n_steps(len(lmw))))
     build_rel(steps)
@@ -1319,6 +1396,16 @@ def main(argv=None):
                     help="TP phase 1 single-die emulation program (build_plan tp_emu): both "
                          "halves per block, B/C ordinal 2*ord+h, FLG_TP partials and VEC_RES3. "
                          "--shape must be 27b_tp2 or sim (the sim shape is then the HALF shape)")
+    ap.add_argument("--tp-die", type=int, default=None, choices=(0, 1),
+                    help="TP phase 3 program for die D (build_plan tp_die): half D of every "
+                         "block, B/C at the die's own ordinal, FLG_TP partial -> R_ER (TX) and "
+                         "VEC_RES3 at ordinal 2*blk+slot, no RX job, LM head windows on die D's "
+                         "side of --tp-lm-split, END_TOKEN with FLG_TP (the argmax hold). "
+                         "--shape 27b_tp2 or sim")
+    ap.add_argument("--tp-lm-split", type=int, default=None, metavar="ROW",
+                    help="--tp-die: the LM head row where die 1's windows begin; must be a "
+                         "window boundary (default: the boundary that minimises the larger "
+                         "die's rows, 120960 at 27B)")
     ap.add_argument("--tp-slots", default="0,1", metavar="MIXER,FFN",
                     help="--tp-emu: the RX/TX slot of the mixer and FFN exchanges")
     ap.add_argument("--blocks", type=int, default=4, help="--shape sim only")
@@ -1493,13 +1580,37 @@ def main(argv=None):
     if a.tp_emu and a.shape not in ("27b_tp2", "sim"):
         raise SystemExit("gen_layer_program: --tp-emu needs --shape 27b_tp2 or sim (the TP "
                          "die's shape), not %s" % a.shape)
-    if a.shape == "27b_tp2" and not a.tp_emu:
+    if a.tp_die is not None and a.tp_emu:
+        raise SystemExit("gen_layer_program: --tp-die (phase 3) and --tp-emu (phase 1) are "
+                         "exclusive")
+    if a.tp_die is not None and a.shape not in ("27b_tp2", "sim"):
+        raise SystemExit("gen_layer_program: --tp-die needs --shape 27b_tp2 or sim (the TP "
+                         "die's shape), not %s" % a.shape)
+    if a.tp_lm_split is not None and a.tp_die is None:
+        raise SystemExit("gen_layer_program: --tp-lm-split needs --tp-die")
+    if a.shape == "27b_tp2" and not a.tp_emu and a.tp_die is None:
         raise SystemExit("gen_layer_program: --shape 27b_tp2 is the TP die's half shape; "
-                         "without --tp-emu it would run one half of every block")
+                         "without --tp-emu or --tp-die it would run one half of every block")
+    if a.tp_die is not None and a.shape == "sim" and len(lmw) == 1:
+        # The scaled shapes' vocabulary is one window, which has no inner boundary.  The sim
+        # program re-tiles it into two halves (RAW out_mode: one exponent, so the argmax over
+        # the union is unchanged); its LM jobs are therefore NOT phase 1's sim job.
+        h = s.vocab_shard // 2
+        lmw = [(0, h), (h, s.vocab_shard - h)]
     tp_slots = tuple(int(v) for v in a.tp_slots.split(","))
     if len(tp_slots) != 2 or any(v not in (0, 1) for v in tp_slots):
         raise SystemExit("gen_layer_program: --tp-slots wants two of 0/1, got %r" % a.tp_slots)
-    if a.tp_emu:
+    if a.tp_die is not None:
+        if tp_slots != (0, 1):
+            raise SystemExit("gen_layer_program: --tp-die fixes the slots at 0,1 (ordinal = "
+                             "2*blk + slot)")
+        try:
+            steps = build_plan(s, qkv_fused=a.qkv_fused, lm_windows=lmw, blocks=blocks,
+                               lmhead=not a.no_lmhead, pad_norms=a.pad_norms,
+                               tp_die=a.tp_die, tp_lm_split=a.tp_lm_split)
+        except LayerError as e:
+            raise SystemExit("gen_layer_program: %s" % e)
+    elif a.tp_emu:
         steps = build_plan(s, qkv_fused=a.qkv_fused, lm_windows=lmw, blocks=blocks,
                            lmhead=not a.no_lmhead, pad_norms=a.pad_norms, tp_emu=True,
                            tp_slots=tp_slots)
@@ -1522,7 +1633,12 @@ def main(argv=None):
             and not tp_table_only:
         if a.shape == "27b_tp2":
             _m = json.load(open(a.manifest))
-            if not (_m.get("hbm") or {}).get("tp_emu"):
+            if a.tp_die is not None:
+                if (_m.get("hbm") or {}).get("tp_die") != a.tp_die:
+                    raise SystemExit("gen_layer_program: --tp-die %d needs a TP phase 3 die "
+                                     "image with hbm.tp_die = %d (Task 2); %s is not one"
+                                     % (a.tp_die, a.tp_die, a.manifest))
+            elif not (_m.get("hbm") or {}).get("tp_emu"):
                 raise SystemExit("gen_layer_program: --shape 27b_tp2 needs a TP_EMU die image "
                                  "(hbm.tp_emu, tools/pack_model_fk33.py --tp-emu-from); %s is "
                                  "not one" % a.manifest)
