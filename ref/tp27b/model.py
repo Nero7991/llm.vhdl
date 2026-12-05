@@ -331,13 +331,17 @@ class Stream:
     def res_add(self, X, parts):
         if self.mode == 'pp':
             y = parts[0]
-            if 'lsb' in self.mut:
+            lsb = [m for m in self.mut if m == 'lsb' or (m.startswith('lsb') and m[3:].isdigit())]
+            if lsb:
                 # ATTRIBUTION CONTROL, not a TP mutant: PP with a seeded dither of
                 # {-1, 0, +1} LSB (p 1/4, 1/2, 1/4) on the row-parallel output's
                 # mantissas, a perturbation of the same order as P16's extra
                 # rounding but unrelated to any split.  If PP-vs-this diverges
                 # where PP-vs-TP does, the divergence is the model's sensitivity.
-                self._rng = getattr(self, '_rng', np.random.default_rng(1234))
+                # 'lsb' is seed 1234 (phase 0); 'lsb<N>' is seed N (TP phase 1's second
+                # dither seed, the control's own run-to-run spread, spec section 14 (a)).
+                seed = 1234 if lsb[0] == 'lsb' else int(lsb[0][3:])
+                self._rng = getattr(self, '_rng', np.random.default_rng(seed))
                 d = self._rng.integers(0, 2, y.m.shape) - self._rng.integers(0, 2, y.m.shape)
                 y = Reg(np.clip(y.m.astype(np.int64) + d, -32768, 32767), y.e)
             return vec_res2(X, y)

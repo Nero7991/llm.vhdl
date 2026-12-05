@@ -29,13 +29,65 @@ def windows(n):
     return [(a, min(a + WIN, n)) for a in range(0, n, WIN)]
 
 
+def amended(R, controls):
+    """The spec section 14 amended gate (TP phase 1 Task 8; declared in tp1-ledger.md before the
+    run).  Statistics of stream s vs pp: F top-1 flips, D mean |d top-1 logit|, R median over
+    positions of the final block's relative RMS.  (a) X(s) <= max(X(c1), X(c2)) + |X(c1) -
+    X(c2)| for every X, c1/c2 the two dither-seed controls; (b) zero flips where PP's top-1/top-2
+    margin > 0.25; (c) NOT RUN (the 4 x 500 llama.cpp capture).  Returns {stream: verdict}."""
+    names = [str(x) for x in R['names']]
+    top_id, top_v = R['top_id'], R['top_v']
+    bm = R['blockmax']
+    marg = top_v[0, :, 0] - top_v[0, :, 1]
+
+    def stats(n):
+        si = names.index(n)
+        flips = top_id[si, :, 0] != top_id[0, :, 0]
+        return {'F': int(flips.sum()),
+                'D': float(np.abs(top_v[si, :, 0] - top_v[0, :, 0]).mean()),
+                'R': float(np.median(bm[si - 1][-1])),
+                'hard': int((flips & (marg > D_MARGIN)).sum())}
+    c1, c2 = controls
+    if c1 == c2 or c1 not in names or c2 not in names:
+        sys.exit('gate.py --amended needs two DIFFERENT dither-seed control streams in the run, '
+                 'got %r of %r' % (controls, names))
+    S1, S2 = stats(c1), stats(c2)
+    bound = {k: max(S1[k], S2[k]) + abs(S1[k] - S2[k]) for k in ('F', 'D', 'R')}
+    for c, S in ((c1, S1), (c2, S2)):
+        print('AMENDED CONTROL %-14s F %d  D %.4f  R %.3e  (hard flips %d)'
+              % (c, S['F'], S['D'], S['R'], S['hard']))
+    print('AMENDED BOUND (a) F <= %d  D <= %.4f  R <= %.3e   (max of the seeds + their spread)'
+          % (bound['F'], bound['D'], bound['R']))
+    out = {}
+    for n in names[1:]:
+        if n in controls:
+            continue
+        S = stats(n)
+        oka = all(S[k] <= bound[k] for k in ('F', 'D', 'R'))
+        okb = S['hard'] == 0
+        print('AMENDED %-14s F %d  D %.4f  R %.3e  (a) %s  (b) hard flips %d %s  (c) NOT RUN'
+              % (n, S['F'], S['D'], S['R'], 'ok' if oka else 'FAIL', S['hard'],
+                 'ok' if okb else 'FAIL'))
+        out[n] = oka and okb
+    for n, v in out.items():
+        print('%s %s' % ('GATE_AMENDED_PASS' if v else 'GATE_AMENDED_FAIL', n))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--run', required=True)
+    ap.add_argument('--amended', action='store_true',
+                    help='the spec section 14 amended gate only (legs a and b; c NOT RUN)')
+    ap.add_argument('--controls', default='pp:lsb,pp:lsb4321',
+                    help='--amended: the two dither-seed control streams')
     ap.add_argument('--llama', action='append', default=[])
     ap.add_argument('--card', action='append', default=[])
     a = ap.parse_args()
     R = np.load(os.path.join(a.run, 'result.npz'))
+    if a.amended:
+        amended(R, a.controls.split(','))
+        return
     names = [str(x) for x in R['names']]
     top_id, top_v, maxdiff = R['top_id'], R['top_v'], R['maxdiff']
     lens = R['seqlens']; off = np.concatenate([[0], np.cumsum(lens)])
