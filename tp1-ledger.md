@@ -56,3 +56,119 @@ D6 slot k mod 2; verification V1-V6. Advice, condensed, and the ruling on each:
    rows capture the TX tap and compare it with R_ER's contents and exponent.
 7. Two exchanges per block make k mod 2 a constant per exchange kind. Ruling: adopted: the slot
    policy is a generator parameter (default mixer 0, FFN 1) and the interpreter asserts it.
+
+## Interpreter mutant note (2026-12-03, after the program oracle ran)
+
+- c_swap_ord (C halves' ordinals swapped) SURVIVED the interpreter's value compare: attention's
+  arithmetic does not depend on which ordinal holds a half's KV, and on the card a consistent
+  swap is a relabelling of the KV arena, i.e. equivalent there. Ruling: kept as a contract
+  violation, not a value defect: the interpreter now checks arena OWNERSHIP (an ordinal's state /
+  KV may only be touched by the half that first wrote it, and the half being computed must be the
+  one the tensor names). That kills c_swap_ord, c_same_ord and b_same_ord; recorded so nobody
+  reads "9 KILLED" as "9 value kills".
+
+## Task 10 design rulings (2026-12-03, before the GHDL rows ran)
+
+- Ruling: plan Task 10 (c), "with half 1's weights zero, the TP program's residual equals the PP
+  program's on the full scaled shape bit for bit", is NOT implementable as written: the GHDL
+  bench's arithmetic weight image is indexed by STEP, so a TP program's half-tensor jobs have no
+  weights corresponding to the PP program's whole-tensor jobs; and GHDL 1.0.0 has no external
+  names (MEASURED: `translate_name: cannot handle IIR_KIND_EXTERNAL_SIGNAL_NAME`), so the bench
+  cannot reach inside the DUT. Replaced by: (1) the interpreter (real weights, numbers, already
+  bit-exact on 64 blocks) as the composition oracle for routing; (2) in GHDL, every residual add
+  of the TP run checked against the C reference from the operands the design saw, with y1 taken
+  from a new RX OBSERVATION port (A's own writes, before the RX buffer), so a mis-stored or
+  mis-read third operand is a value mismatch; (3) the TX tap compared with R_ER element for
+  element and in exponent at every VEC_RES3; (4) a table control row (the generator's levers-off
+  table through the same loader and decoder must reproduce tb_llama_top_real's landmarks). Cost
+  if wrong: a routing defect that is self-consistent in the RTL (both halves swapped coherently)
+  is invisible to GHDL; the interpreter is the only check for that, on the program, not the RTL.
+- Ruling: the TP ports (TX tap, RX observation, err_tp) are NOT ports of the card top:
+  tools/gen_cardtop.py turns them into internal signals of fk33_llama_top. Why: gen_fk33_card
+  wraps every card-top port, so a new port moves every levers-off wrapper hash (MEASURED: the
+  wrapper generator refused the new `unsigned(VN_W - clog2(LANES) - 1 downto 0)` ports outright).
+  Phase 3 wires tp_link inside the card. Cost: the phase 1 card build sweeps the tap logic (Fable
+  item 6, accepted: the GHDL rows check the tap).
+- Ruling: the JC TP knob changes the card's MODEL (QWEN38_27B_TP2, REGMAX 8704, HADDR_W 14) and
+  its package (model_cfg_pkg_QWEN38_27B_TP2.vhd), not only two generics. TP_EMU at the whole-model
+  shape would double B and C at the full head count (refused in gen_fk33_card).
+
+## Task 8: the amended numerics gate, DECLARED before the run (2026-12-03)
+
+Streams (ref/tp27b/run.py, 4 prompts = phase 0's gate4 set, 1,524 teacher-forced positions):
+pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
+
+- Ruling: `tp` from run.py stands for the phase 1 path. Why: ref/tp27b/tp1_interp.py runs the
+  GENERATED TP program on the PACKED half tensors and is bit-exact to model.Stream('tp') on every
+  block of both dies' ranges (MEASURED, 8 positions of seq_dcdc); running the interpreter over
+  1,524 positions would cost ~6 streams' worth per stream for no new information. Cost if wrong:
+  a divergence between the program path and Stream('tp') that only appears beyond those 8
+  positions (a position-dependent ordinal or slot defect) is not seen here.
+- Statistics (each TP stream s vs pp, and each control c vs pp): F = top-1 flips; D = mean |d
+  top-1 logit|; R = median over positions of the final block's relative RMS vs pp.
+- Leg (a): for every statistic X, X(s) <= max(X(c1), X(c2)) + |X(c1) - X(c2)|, c1/c2 the two
+  dither seeds. Leg (b): zero flips of s where PP's top-1/top-2 margin > 0.25. Leg (c): NOT RUN
+  (needs the 4 x 500 llama.cpp capture with llama-server stopped: not this track's call).
+- Verdict GATE_AMENDED_PASS s iff (a) and (b). Teeth: tp:pbits12 and tp:pbits10 must FAIL; if
+  either passes the gate has no teeth at this n and the TP pass is not a result.
+
+## Knob and card rulings (2026-12-03)
+
+- Ruling: run_card.sh REFUSES a real (non-dry, non-resume) build with JC_TP_LEVERS=1. Why: the TP
+  program has 612 A jobs on die A and 587 on die B (MEASURED, build_plan tp_emu over 0:32 and
+  33:63; PP 306 / 301) against A_N_JOBS 311 and the 311-job descriptor arena, and hbm_map,
+  pack_model_fk33 and pack_gdn_consts have no TP mode; a bitstream built today could not run a
+  token. The dry run still prints the plan. Remove the refusal in the change that lands the image
+  plumbing. Cost: none now (the task stops before a card build anyway).
+- Ruling: the levers-off identity pins for the TP knob were measured in a detached worktree of
+  the base commit 568de9bb through that commit's own test helpers (not from the new generator),
+  for the N2-on configuration, which no earlier pin covered: gen_fk33_card wrapper
+  1aa4b336c3d6f538; gen_jc_card tcl 5e2e291e1c0d56a3, xdc 0a384216064f0e61, top 2cff8cfe73de4854.
+- Ruling (Task 16 rows, declared before running): d_tpoff / d_tp / d_tp_nores3 / d_tp_qkn run the
+  N2 card's generics with the 27B C geometry at the TP2 package (sim/elab_tp2 read after rtl/),
+  with REGMAX=8704 passed so that CHK_REGMAX passes only at the half shape; d_tp_wrongpkg (no
+  override) must FAIL, which is the attribution control that the override took effect. v_res3:
+  seq_vec_res RES3 standalone at the card widths.
+
+## Resumed 2026-12-04 (second agent; the first stopped on a usage limit mid-Task 13)
+
+- The 2026-12-03 Task 8 run (scratch/tp1/gate_amended) died at block 31 when the first agent
+  stopped (no result.npz). Re-run from commit 6668efad as the capped unit tp1-gate-amended2
+  (scratch/tp1/gate_amended2, commit.txt records the tree); verdict below when it lands.
+- Ruling (P6 on three-operand adds): tb_llama_top's P6 ("neither operand of the residual may
+  shift out") compares x with min(e_y0, e_y1) on a VEC_RES3, not with e_y0 alone. Why: the
+  mixer's output is y0 + y1 and its scale is the coarser partial's (an exponent counts fractional
+  bits). MEASURED (scratch/tp1/tprows5, tb_llama_top_tp, both runs, both tokens): the only P6
+  failures were block 2's mixer exchange, x -10 / -9, y0 7, y1 3: |x - y0| 17 / 16 > 14 but
+  |x - y1| 13 / 12; the add's output equals x within 2 LSB and all 16 adds are bit-exact to
+  ref/seq_vec_res3_vec.c --check. A half partial alone being small is legitimate (one die's heads
+  can contribute little). Half partials beyond the gap are counted and printed
+  (n_tp_part_gap), not failed. Two-operand adds are unchanged. Cost if wrong: a VEC_RES3 that
+  discards one tiny partial is not flagged by P6; the C value check still sees every add.
+- Ruling (Task 16 elaboration): the TP rows substitute sim/elab_tp2/model_cfg_pkg.vhd IN PLACE of
+  rtl/model_cfg_pkg.vhd (new EC_REPLACE in sim/elab_check.tcl, row_replace in
+  sim/elab_check_run.sh; empty for every existing row). Why: MEASURED 2026-12-03
+  (elabtree_20261203_183505): a package read after rtl/ (EC_EXTRA's "wins on a duplicate") made
+  Vivado drop every unit analysed against the first copy (Synth 8-9871 / 8-9963, then "module
+  'fk33_llama_top' not found") on d_tpoff / d_tp / d_tp_nores3 / d_tp_qkn; d_tp_wrongpkg's FAIL in
+  that run was its intended CHK failure, v_res3 PASSED.
+- Ruling (TP link lanes, Oren via the coordinator 2026-12-04; silicon MEASURED in
+  docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md, main tree): the TP link's lane set is
+  configurable, N_TX and N_RX 1..7, with the physical GT channel indices as generics. Default =
+  fitted and measured today: die0 TX channels 0,2,4,6 -> die1 RX channels 0,2,4,6; die1 TX
+  channels 8,10,12,14 -> die0 RX channels 8,10,12,14 (TX lane n -> RX lane n; die A channels 0-7
+  TX-only toward B, 8-15 RX-only from B, die B mirrored). Channels 7 and 15 are RESERVED for a
+  future host port and are refused in any TP set. First build stays at 4 each way (spec 5: more
+  lanes buy failover reliability, not bandwidth). Lanes 0 and 2 are error-free, the other six
+  near 1e-6 untuned, which the link-layer retry absorbs. tp_link itself: the 6-lane cap came from
+  the header's 6-bit RX channel_up mask (w5 [21:16]) and the 24-bit LANE_MAP; lane 6's bit goes
+  in w5 bit 23 (unused), LANE_MAP widens to 28 bits with default x"6543210" (no instance passes
+  it). Why: lanes can be added later without RTL changes.
+- Lane set result (2026-12-04, MEASURED with GHDL, scratch/tp1/chain2): tb_tp_lanes PASS (58
+  checks; mutants upbit, range, dup each KILLED), tb_tp_link_7l PASS (SUITE 1 at 7 lanes each
+  way), tb_tp_link / _2l / _full PASS with unchanged check counts and end times (2l 1,364,524 ns
+  before and after). The first 7-lane run found peer_rxup still 6 wide (index 6 out of range):
+  fixed. Bench: at NL > NCH a message's chunks fill the lowest free lanes, so D3 / D4 pre-kill A's
+  TX lanes 0..NL-NCH-1 and D5 goes down 10 cycles in; at NL <= NCH every case is unchanged.
+  Teeth: reading lane 6's report from bit 22 instead of 23 FAILS tb_tp_link_7l at D4 ("failover
+  on B's report"). sim/mutate_tp_link.sh (phase 2a's suite) was NOT re-run.

@@ -578,12 +578,17 @@ begin
 
       ------------------------------------------------------------ D3 one lane dead, the sender sees it
       start_run(23);
+      -- NL > NCH (tb_tp_link_7l): a message's NCH chunks fill the lowest free lanes, so the last
+      -- lane would never carry DATA and its death would need no failover.  Take A's TX lanes
+      -- 0 .. NL-NCH-1 down first (TX-visible, for the whole case) so the chunks ride lanes up to
+      -- NL-1.  NL <= NCH: nothing here runs, the case is the one it was.
+      for l in 0 to NL - NCH - 1 loop fulldn(l) <= '1'; end loop;
       go_both(10, 0, 0, 0, 0);
       for k in 1 to 200000 loop
         wait until rising_edge(clk);
         exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(1, NBLK);
       end loop;
-      tick(CB + 30); fulldn(1) <= '1';                -- A's TX lane 1 dies mid-message, stays dead
+      tick(CB + 30); fulldn(NL-1) <= '1';             -- A's last TX lane dies mid-message, stays dead
       wait_done(300000, tmo); if tmo then stop_seqs; end if;
       tick(400);
       finish_case("D3 one lane dead (TX-visible)", 10, tmo, true);
@@ -592,12 +597,18 @@ begin
 
       ------------------------------------------------------------ D4 one lane dead on the RX side only
       start_run(24);
+      -- NL > NCH (tb_tp_link_7l): a message's NCH chunks fill the lowest free lanes, so the last
+      -- lane would never carry DATA and its death would need no failover.  Take A's TX lanes
+      -- 0 .. NL-NCH-1 down first (TX-visible, for the whole case) so the chunks ride lanes up to
+      -- NL-1.  NL <= NCH: nothing here runs, the case is the one it was.
+      for l in 0 to NL - NCH - 1 loop fulldn(l) <= '1'; end loop;
       go_both(10, 0, 0, 0, 0);
       for k in 1 to 200000 loop
         wait until rising_edge(clk);
         exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(1, NBLK);
       end loop;
-      tick(CB + 30); rxdn(1) <= '1';                  -- B's RX lane 1 dies, A's TX never sees it
+      tick(CB + 30); rxdn(NL-1) <= '1';               -- B's last RX lane dies, A's TX never sees it
+                                                      -- (NL 7: the report rides w5 bit 23)
       wait_done(300000, tmo); if tmo then stop_seqs; end if;
       tick(400);
       finish_case("D4 one lane dead (RX-only, reported by B)", 10, tmo, true);
@@ -611,7 +622,11 @@ begin
         wait until rising_edge(clk);
         exit when msg_ready(0) = '1' and msg_key(0) = tpb_key(1, NBLK);
       end loop;
-      tick(CB + 30); rxdn(0) <= '1'; tick(125000); rxdn(0) <= '0';
+      -- NL > NCH (tb_tp_link_7l): every chunk of the message is in flight at once and lane 0's
+      -- has landed by CB + 30, so nothing would be left to fail over; go down 10 cycles in,
+      -- inside lane 0's first chunk.  NL <= NCH: the case is the one it was.
+      if NL > NCH then tick(10); else tick(CB + 30); end if;
+      rxdn(0) <= '1'; tick(125000); rxdn(0) <= '0';
       wait_done(300000, tmo); if tmo then stop_seqs; end if;
       tick(400);
       finish_case("D5 1 ms RX-only down on lane 0", 20, tmo, true);

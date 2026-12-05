@@ -52,8 +52,15 @@ entity tp_link is
     CHUNK_BEATS : positive := 256;        -- 2,048 B at W = 2
     NBUF        : positive := 2;          -- TX and RX message buffers (spec 5.3: 2)
     KEY_W       : positive := 25;         -- XID key width: position 16, block 7, slot 2
-    LANE_MAP    : std_logic_vector(23 downto 0) := x"543210";  -- peer RX lane of TX lane i
-    CYC_PER_US  : positive := 125);
+    LANE_MAP    : std_logic_vector(27 downto 0) := x"6543210";  -- peer RX lane of TX lane i
+    CYC_PER_US  : positive := 125;
+    -- THE LANE SET (2026-12-04; tp_link_pkg): N_TX / N_RX are 1..7, DIE is this instance's die,
+    -- TX_CH / RX_CH the GT channel of each logical lane (the card wrapper places one Aurora
+    -- channel per entry; this unit only refuses an illegal set at elaboration).  Defaults: die 0,
+    -- channels 0,2,4,6 out and 8,10,12,14 in.
+    DIE         : natural := 0;
+    TX_CH       : tp_chan_arr := TP_D0_TX_CH;
+    RX_CH       : tp_chan_arr := TP_D0_RX_CH);
   port(
     clk, rst    : in  std_logic;
     run_start   : in  std_logic;
@@ -113,7 +120,10 @@ architecture rtl of tp_link is
   constant NCK     : positive := NBUF * NCHUNK;
   constant FD      : positive := 4;                       -- per-lane output FIFO depth
   constant CHK     : natural range 0 to 0 := (TP_HDR_WORDS mod W) + boolean'pos(NCHUNK > 6)
-                     + boolean'pos(N_RX > 6) + boolean'pos(N_TX > 6) + boolean'pos(NBUF > 2)
+                     + boolean'pos(N_RX > TP_MAX_LANES) + boolean'pos(N_TX > TP_MAX_LANES)
+                     + boolean'pos(not tp_lanes_ok(N_TX, TX_CH, DIE, true))
+                     + boolean'pos(not tp_lanes_ok(N_RX, RX_CH, DIE, false))
+                     + boolean'pos(NBUF > 2)
                      + boolean'pos(KEY_W > 32);
   constant KMASK   : unsigned(31 downto 0) := shift_right(x"FFFFFFFF", 32 - KEY_W);
 
@@ -197,7 +207,7 @@ begin
     variable hb_tmr  : u32_arr(0 to N_TX-1) := (others => (others => '0'));
     variable hb_due, ab_due : bool_arr(0 to N_TX-1) := (others => false);
     variable txup_d, dn_d : std_logic_vector(N_TX-1 downto 0) := (others => '1');
-    variable peer_rxup : std_logic_vector(5 downto 0) := (others => '1');
+    variable peer_rxup : std_logic_vector(TP_MAX_LANES-1 downto 0) := (others => '1');   -- 7 lanes (2026-12-04)
     variable lane_dn, frz : std_logic_vector(N_TX-1 downto 0);
     variable any_up : boolean;
     variable rx_any : std_logic;
@@ -254,7 +264,7 @@ begin
       else h(2) := (others => '0'); end if;
       h(3) := (others => '0'); h(4) := (others => '0');
       w5(31 downto 24) := TP_MAGIC8;
-      for i in 0 to N_RX-1 loop w5(16 + i) := rxup_d(i); end loop;
+      for i in 0 to N_RX-1 loop w5(tp_upbit(i)) := rxup_d(i); end loop;
       for e in 0 to NRXBUF-1 loop
         if rb_alloc(e) then
           h(3 + e) := std_logic_vector(rb_key(e));
@@ -391,7 +401,7 @@ begin
                 else
                   typ := rhdr(l)(0)(31 downto 24);
                   for i in 0 to N_TX-1 loop
-                    peer_rxup(i) := rhdr(l)(5)(16 + peer_lane(i));
+                    peer_rxup(i) := rhdr(l)(5)(tp_upbit(peer_lane(i)));
                   end loop;
                   apply_ack(rhdr(l));
                   if typ = TP_T_ABORT then pab := true; end if;
