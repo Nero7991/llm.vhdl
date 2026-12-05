@@ -158,7 +158,14 @@ entity seq_desc_fetch is
     -- STRICT_PRODUCER: the testbench drives harder than the real system on
     -- purpose, so these must be switchable rather than unconditional.  They
     -- synthesise to nothing.
-    STRICT_PROTO : boolean := false
+    STRICT_PROTO : boolean := false;
+    -- TP PHASE 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md D4, Task 6): the
+    -- argmax hold.  With END_HOLD, an END_TOKEN whose flags carry bit 7 (FLG_TP, the TP3
+    -- program's "argmax hold" stamp) raises `end_req` and S_TOKDONE does not raise `tok_done`
+    -- until `end_rel` (llama_top's argmax merge is done; a level or a pulse).  An abort ends
+    -- the hold (ERR_ABORT, as everywhere).  Default false: the flag is ignored, the walker as
+    -- it was.
+    END_HOLD : boolean := false
   );
   port(
     clk : in std_logic;
@@ -265,7 +272,10 @@ entity seq_desc_fetch is
     -- policy.  After the drain, `bg_err` with no earlier error reports ERR_BG.  Both
     -- default '0': no wait, no new code, the walker as it was.
     bg_busy      : in  std_logic := '0';
-    bg_err       : in  std_logic := '0'
+    bg_err       : in  std_logic := '0';
+    -- END_HOLD (above): the token end waits for llama_top's argmax merge.
+    end_req      : out std_logic;
+    end_rel      : in  std_logic := '0'
   );
 end entity;
 
@@ -373,6 +383,7 @@ architecture rtl of seq_desc_fetch is
   -- found by writing the testbench: a one-cycle abort pulse was silently
   -- ignored whenever it landed outside S_WAITPF or S_COMPLETE.
   signal abort_r : std_logic := '0';
+  signal hold_r  : std_logic := '0';   -- END_HOLD
 
   -- Per unit: its completion has been acknowledged but it is still driving
   -- `done`.  Legal -- a double-buffered unit may take a few cycles to release
@@ -727,6 +738,7 @@ begin
         err_step_r <= (others => '0');
         wdog       <= (others => '0');
         bgw        <= (others => '0');
+        hold_r     <= '0';
         fetch_en   <= '0';
         pf_take    <= '0';
         issue_r    <= '0';
@@ -809,6 +821,9 @@ begin
               steps_r  <= steps_r + 1;
               step_idx <= step_idx + 1;
               fetch_en <= '0';
+              if END_HOLD and f_flags(pf_w)(7) = '1' then
+                hold_r <= '1';
+              end if;
               state    <= S_TOKDONE;
             else
               cur_unit <= unit_of(f_opcode8(pf_w));
@@ -905,7 +920,18 @@ begin
           when S_TOKDONE =>
             fetch_en <= '0';
             jvalid_r <= '0';
-            if bg_busy = '1' and bgw < WDOG_LIMIT then
+            if hold_r = '1' then
+              -- END_HOLD: the argmax merge.  No watchdog of its own: the link's T_FATAL bounds
+              -- it, and llama_top releases the hold (with err_tp) on a fatal link.
+              if abort_r = '1' then
+                hold_r     <= '0';
+                err_r      <= '1';
+                err_code_r <= ERR_ABORT;
+                err_step_r <= step_idx;
+              elsif end_rel = '1' then
+                hold_r <= '0';
+              end if;
+            elsif bg_busy = '1' and bgw < WDOG_LIMIT then
               -- THE DRAIN: a unit's background traffic is still moving.  Nothing is
               -- released to the host until it ends (see the port comment).
               bgw <= bgw + 1;
@@ -973,6 +999,7 @@ begin
   -- ---- outputs ----------------------------------------------------------
   busy       <= busy_r;
   tok_done   <= tok_r;
+  end_req    <= hold_r;
   err        <= err_r;
   err_code   <= err_code_r;
   err_step   <= err_step_r;

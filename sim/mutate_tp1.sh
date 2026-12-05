@@ -10,7 +10,7 @@
 # passes CHECK=true.  Each mutant is an exact-once text substitution on a scratch copy; an
 # anchor that does not match exactly once is a harness error, never a silent no-op.
 #
-#   bash sim/mutate_tp1.sh [--only NAME]
+#   bash sim/mutate_tp1.sh [--only NAME]   |   --part2 [NAME]   |   --part2-race [NAME]   |   --part3 [NAME]
 set -uo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
@@ -18,6 +18,80 @@ S="${TP1_SCRATCH:-/mnt/storage/fk33_builds/scratch/tp1}/mutate_tp1"
 mkdir -p "$S"
 ONLY="${2:-}"
 [ "${1:-}" = "--only" ] || ONLY=""
+# ---------------------------------------------------------------------------------------------
+# Part 3 (TP phase 3 Task 6, 2026-12-05), `bash sim/mutate_tp1.sh --part3 [NAME]`: llama_top's
+# TP_LINK logic on sim/tb_llama_top_pair3.vhd (two dies over the faulted link, NO simulation-only
+# stimulus: the link lands the peer's partial asynchronously).  Each mutant in its own snapshot
+# tree through `sim/run_tp1_rows.sh --pair [VARIANT]`: GATE = the pair's own verdict (both dies'
+# R_X and ids against phase 1's reference, the wrappers' errors, the CRC divergence latch, phase
+# 1's TP checks), VALUE = ref/seq_vec_res3_vec.c --check over both dies' captured adds.  Verdicts
+# as part 2.  Row format: name|anchors|replacements|variant generics|declared expectation (the
+# expectation is written BEFORE the run; the table prints it beside the outcome).  RX-job rows
+# (T4*) are judged by the refusal itself: REFUSED = the log carries llama_top's "refused an FLG_TP
+# A job" report.  Memory floor 3 GiB (the dispatcher's figure for this lane, 2026-12-05).
+if [ "${1:-}" = "--part3" ]; then
+  ONLY3="${2:-}"
+  avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
+  [ "$avail" -ge 3 ] || { echo "MemAvailable ${avail} GiB < 3: refusing to start GHDL"; exit 3; }
+  read -r -d '' P3_MUTANTS <<'MUT'
+P0_clean||||PASS PASS (control)
+P5_no_rx_barrier|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';|    tp_gate  <= '1';||KILLED (GATE: the accept assertion; VEC_RES3 runs before the peer's partial lands)
+P5b_no_barrier_no_assert|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';@@            assert rx_valid(slot_i(tp_v_slot)) = '1'|    tp_gate  <= '1';@@            assert true||KILLED (VALUE and RX_REF: adds on a stale slot)
+P6_free_at_accept|            if TP_LINK then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;@@          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1';|            null;@@          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1'; rx_valid(slot_i(tp_v_slot)) <= '0'; if TP_LINK then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;||SURVIVED (equivalent: the slot's next message needs this add's output first)
+T1_tx_gate_removed|    tp_a_hold <= '1' when TP_LINK and tp_a_tx = '1' and tpl_tx_free(slot_i(tp_a_slot)) = '0'\n                 else '0';|    tp_a_hold <= '0';||SURVIVED (equivalent: the wrapper's emitter waits for tp_link's tx_free, and message k is emitted before k+2 can be tapped)
+T2c_tie_clean|||LM_TIE=true|PASSES (control on the tie weights)
+T2_tie_reversed|if peer_v > own_v or (peer_v = own_v and peer_i < own_i) then   -- MUT:T6TIE|if peer_v > own_v or (peer_v = own_v and peer_i > own_i) then   -- MUT:T6TIE|LM_TIE=true|KILLED_GATE (RX_REF id: the upper die's index wins a tie)
+T2a_tie_reversed_no_tie|if peer_v > own_v or (peer_v = own_v and peer_i < own_i) then   -- MUT:T6TIE|if peer_v > own_v or (peer_v = own_v and peer_i > own_i) then   -- MUT:T6TIE||SURVIVED (attribution: no tie on the default weights)
+T3_end_hold_removed|STRICT_PROTO => STRICT, END_HOLD => TP_LINK)|STRICT_PROTO => STRICT, END_HOLD => false)||KILLED_GATE (RX_REF id: no ARGX is exchanged, the id is not the merge)
+T3a_end_hold_removed_no_ref|STRICT_PROTO => STRICT, END_HOLD => TP_LINK)|STRICT_PROTO => STRICT, END_HOLD => false)|RXREF_ON=false|SURVIVED (attribution: only the id is wrong)
+T4c_rx_job_clean|||D0_TBL=llama_top_dtbl_tp_b4a2h64.hex|REFUSED (control: phase 1's RX job on a TP_LINK die is refused)
+T4_rx_job_accepted|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   or rx_valid(slot_i(job_ordinal(0))) = '1' then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex|NOT_REFUSED (the refusal check kills it)
+MUT
+  p3_apply() {
+    python3 -c '
+import sys
+f, a, r = sys.argv[1:4]
+a = a.encode().decode("unicode_escape"); r = r.encode().decode("unicode_escape")
+t = open(f).read()
+for a1, r1 in zip(a.split("@@"), r.split("@@")):
+    n = t.count(a1)
+    if n != 1:
+        sys.stderr.write("ANCHOR matched %d times: %r\n" % (n, a1)); sys.exit(4)
+    t = t.replace(a1, r1)
+open(f, "w").write(t)
+' "$1" "$2" "$3"
+  }
+  P3RUN=$(date +%Y%m%d_%H%M%S)
+  echo "MUTATE_TP1 part3 run $S/p3/$P3RUN"
+  while IFS='|' read -r name anchor repl var expect; do
+    [ -n "$name" ] || continue
+    [ -z "$ONLY3" ] || [ "$ONLY3" = "$name" ] || continue
+    avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
+    [ "$avail" -ge 3 ] || { echo "MemAvailable ${avail} GiB < 3: stopping before $name"; exit 3; }
+    d="$S/p3/$P3RUN/$name"
+    [ -e "$d" ] && { echo "MUT $name HARNESS_ERROR ($d exists)"; continue; }
+    mkdir -p "$d/tree" "$d/out"
+    for x in rtl sim tools ref mem tb; do cp -r "$REPO/$x" "$d/tree/"; done
+    if [ -n "$anchor" ]; then
+      p3_apply "$d/tree/rtl/llama_top.vhd" "$anchor" "$repl" || { echo "MUT $name HARNESS_ERROR (anchor)"; continue; }
+    fi
+    # shellcheck disable=SC2086
+    REGRESS_SCRATCH="$d/out" bash "$d/tree/sim/run_tp1_rows.sh" --pair $var > "$d/rows.log" 2>&1
+    g=$(grep -qE '^PAIR3_GATE PASS' "$d/rows.log" && echo PASS || echo FAIL)
+    v=$( [ "$(grep -cE '^RES3_CHECK_PASS die' "$d/rows.log")" = 2 ] && echo PASS || echo FAIL)
+    lg=$( { ls "$d"/out/variant_run.log 2>/dev/null; find "$d/out" -path '*sim_tb_llama_top_pair3/log' 2>/dev/null; } | head -1)
+    case "$name" in
+      T4*) if [ -n "$lg" ] && grep -qE 'TP_RES3 refused an FLG_TP A job' "$lg"; then w=REFUSED; else w=NOT_REFUSED; fi ;;
+      *) if [ "$g" = PASS ] && [ "$v" = PASS ]; then w=SURVIVED
+         elif [ "$g" = PASS ]; then w=KILLED_VALUE
+         else w=KILLED_GATE; fi
+         case "$name" in P0_clean|T2c_tie_clean) [ "$w" = SURVIVED ] && w=PASSES ;; esac ;;
+    esac
+    echo "MUT $name GATE $g VALUE $v $w | declared: $expect"
+  done <<< "$P3_MUTANTS"
+  echo "MUTATE_TP1 part3 done"
+  exit 0
+fi
 avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
 [ "$avail" -gt 6 ] || { echo "MemAvailable ${avail} GiB <= 6: refusing to start GHDL"; exit 3; }
 

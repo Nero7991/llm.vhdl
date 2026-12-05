@@ -38,14 +38,26 @@
 -- buffer returned), so a mis-stored, mis-read or mis-aligned third operand is a value
 -- mismatch there.  This row alone is not that check.
 --
--- NO LANDMARKS ARE PINNED: the arithmetic weight image is per step, so no earlier
--- landmark applies; P14 prints this row's measured values.
+-- THE WEIGHT IMAGE IS RE-KEYED (TP phase 3 Task 6, 2026-12-05): WKEY_FILE
+-- `sim/llama_top_wkey_tp_b4a2h64.txt` (tools/gen_tp_wkey.py) serves every A job the weights of
+-- its (tensor, half, row), not of its step, so the phase 3 pair bench
+-- (sim/tb_llama_top_pair3.vhd), whose die programs have other steps, reads the same weights.
+-- The P14 landmarks are not pinned; instead RX_REF pins run 0's R_X and token id (SMP_EN on)
+-- after every token, element for element, to `sim/llama_top_tp_rxref_b4a2h64.txt`, which IS
+-- the pair bench's reference (both dies must reproduce it).  Before the re-keying this row
+-- measured R_X(0) 4398, hash 75313 on the per-step image; that is not the reference.
 library ieee; use ieee.std_logic_1164.all;
 
 entity tb_llama_top_tp is
   generic(
     -- sim/run_tp1_rows.sh sets it; "" (the gate row) captures nothing
-    TP_CAPTURE : string := "");
+    TP_CAPTURE : string := "";
+    -- the reference (RX_REF) and a dump of this run's values (RX_DUMP; "" writes nothing)
+    RX_REF     : string := "llama_top_tp_rxref_b4a2h64.txt";
+    RX_DUMP    : string := "";
+    -- the weight keys (the tie variant's reference is this row at
+    -- llama_top_wkey_tp_tie_b4a2h64.txt; mutate_tp1.sh part 3)
+    WKEY       : string := "llama_top_wkey_tp_b4a2h64.txt");
 end entity;
 
 architecture tb of tb_llama_top_tp is
@@ -71,5 +83,9 @@ begin
       TP_RES3     => true,
       TP_EMU      => true,
       TP_MIN_RES3 => 16,
-      TP_CAPTURE  => TP_CAPTURE);
+      TP_CAPTURE  => TP_CAPTURE,
+      SMP_EN      => true,
+      WKEY_FILE   => WKEY,
+      RX_REF      => RX_REF,
+      RX_DUMP     => RX_DUMP);
 end architecture;

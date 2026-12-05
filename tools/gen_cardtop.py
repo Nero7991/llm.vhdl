@@ -303,6 +303,13 @@ def generate_rtl(src_text):
 TP_PORTS_START = "    -- TP_RES3's TX TAP (phase 3's hook for tp_link's TX buffer"
 TP_PORTS_END = "    err_tp        : out std_logic;\n"
 TP_SIG_ANCHOR = "  constant SHAPE_BC : shape_t := tp_bc_shape(SHAPE, TP_EMU);\n"
+# TP PHASE 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 6): llama_top's
+# TP_LINK ports (the card link wrapper's face) are internal signals on the card top for the
+# same reason; inputs keep their port defaults as the signals' initial values (idle), so a
+# card top without the wrapper is the levers-off top.  Task 7 wires rtl/tp_card_link.vhd to them.
+TPL_PORTS_START = "    -- TP_LINK's face (phase 3): the card link wrapper rtl/tp_card_link.vhd."
+TPL_PORTS_END = "    tpl_div_key     : out unsigned(31 downto 0);\n"
+TPL_NPORTS = 28
 
 
 def strip_tp_ports(t):
@@ -322,7 +329,32 @@ def strip_tp_ports(t):
             "strip_tp_ports)\n"
             + "".join("  signal %s : %s;\n" % (n, ty.strip()) for n, ty in sigs))
     t = t[:i] + t[j:]
-    return sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP signal declarations")
+    t = sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP signal declarations")
+    return strip_tpl_ports(t)
+
+
+def strip_tpl_ports(t):
+    import re
+    if t.count(TPL_PORTS_START) != 1 or t.count(TPL_PORTS_END) != 1:
+        sys.stderr.write("gen_cardtop: ANCHOR TP_LINK ports (start %d, end %d), expected 1 and 1\n"
+                         % (t.count(TPL_PORTS_START), t.count(TPL_PORTS_END)))
+        sys.exit(2)
+    i = t.index(TPL_PORTS_START)
+    j = t.index(TPL_PORTS_END) + len(TPL_PORTS_END)
+    block = t[i:j]
+    ports = re.findall(r"^\s+(tpl_\w+)\s*: (in|out)\s+(.+?)(?:\s*:=\s*(.+))?;$", block, re.M)
+    if len(ports) != TPL_NPORTS:
+        sys.stderr.write("gen_cardtop: the TP_LINK port block has %d ports, expected %d\n"
+                         % (len(ports), TPL_NPORTS))
+        sys.exit(2)
+    decl = "  -- llama_top's TP_LINK ports, internal on the card top (tools/gen_cardtop.py strip_tpl_ports)\n"
+    for n, d, ty, dv in ports:
+        if d == "in":
+            decl += "  signal %s : %s := %s;\n" % (n, ty.strip(), dv.strip())
+        else:
+            decl += "  signal %s : %s;\n" % (n, ty.strip())
+    t = t[:i] + t[j:]
+    return sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP_LINK signal declarations")
 
 
 D12_PORT_OLD = """    err_e_coll    : out std_logic    -- OP_E_COLL issued at NCARDS=1
@@ -690,6 +722,18 @@ TB_TP_MAP_OLD = """      tp_tx_we => tp_tx_we, tp_tx_slot => tp_tx_slot, tp_tx_g
       tp_rx_we => tp_rx_we, tp_rx_gaddr => tp_rx_gaddr, tp_rx_be => tp_rx_be,
       tp_rx_data => tp_rx_data, tp_rx_done => tp_rx_done, tp_rx_exp => tp_rx_exp,
       err_tp => err_tp,
+      tpl_rxm_we => tpl_rxm_we, tpl_rxm_wa => tpl_rxm_wa, tpl_rxm_wd => tpl_rxm_wd,
+      tpl_rx_set => tpl_rx_set, tpl_rx_set_exp => tpl_rx_set_exp,
+      tpl_rx_set_rcrc => tpl_rx_set_rcrc, tpl_rx_free => tpl_rx_free,
+      tpl_rx_arm => tpl_rx_arm, tpl_rx_arm_slot => tpl_rx_arm_slot,
+      tpl_rx_arm_key => tpl_rx_arm_key, tpl_rx_arm_rdy => tpl_rx_arm_rdy,
+      tpl_tx_free => tpl_tx_free, tpl_tx_key => tpl_tx_key, tpl_tx_rcrc => tpl_tx_rcrc,
+      tpl_ax_send => tpl_ax_send, tpl_ax_key => tpl_ax_key, tpl_ax_val => tpl_ax_val,
+      tpl_ax_idx => tpl_ax_idx, tpl_ax_exp => tpl_ax_exp,
+      tpl_ax_rx_valid => tpl_ax_rx_valid, tpl_ax_rx_key => tpl_ax_rx_key,
+      tpl_ax_rx_val => tpl_ax_rx_val, tpl_ax_rx_idx => tpl_ax_rx_idx,
+      tpl_ax_rx_exp => tpl_ax_rx_exp, tpl_row_base => to_unsigned(TP_ROW_BASE, 32),
+      tpl_fatal => tpl_fatal, tpl_diverge => tpl_diverge, tpl_div_key => tpl_div_key,
 """
 TB_TP_MAP_NEW = ""
 

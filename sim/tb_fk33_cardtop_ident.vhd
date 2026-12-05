@@ -789,7 +789,54 @@ entity tb_fk33_cardtop_ident is
     TP_MIN_RES3     : natural := 0;
     -- passed to the DUT's simulation-only TP race stimuli (sim/tb_llama_top_rxrace.vhd)
     TP_SIM_RX_LAG   : natural := 0;
-    TP_SIM_REFILL   : boolean := false
+    TP_SIM_REFILL   : boolean := false;
+    -- ==================================================================
+    -- TP PHASE 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 6).
+    --
+    -- WKEY_FILE: the RE-KEYED arithmetic weight image.  "" keeps `wword` per address (per
+    -- STEP: llama_top's sim A address is A_MEM_BASE + step * A_JOB_STRIDE).  A key file from
+    -- tools/gen_tp_wkey.py (one `key woff soff wmod smod` line per step) serves every A read the
+    -- weights of (tensor, half, row) instead, so phase 1's program and the two phase 3 die
+    -- programs, whose steps differ, read the SAME weights for the same tensor rows.
+    -- RX_DUMP / RX_REF: one line per token of run 0, `id R_X(0) .. R_X(hidden-1)` (id =
+    -- smp_token at tok_done, -1 without SMP_EN): DUMP writes it, REF compares it element for
+    -- element (every difference counted into the verdict).
+    -- TP_LINK: the DUT runs phase 3 through an rtl/tp_card_link.vhd INSIDE this bench (die
+    -- TP_DIE, role = TP_DIE, LM row base TP_ROW_BASE), whose eight Aurora cores are this
+    -- entity's `aur_*` ports; sim/tb_llama_top_pair3.vhd connects two of these benches
+    -- through the channel model.  The bench shadows the wrapper's rxm writes as the third
+    -- operand (the RX observation of phase 1), folds the wrapper's and the DUT's link errors
+    -- and the residual-CRC divergence latch into the verdict, and expects only this die's
+    -- logits (TP_ROW_BASE .. + vocab/2).  The wrapper is started once, after run 0's reset:
+    -- the pair runs NRUNS = 1.
+    -- ==================================================================
+    WKEY_FILE       : string  := "";
+    RX_DUMP         : string  := "";
+    RX_REF          : string  := "";
+    TP_LINK         : boolean := false;
+    TP_DIE          : natural := 0;
+    TP_ROW_BASE     : natural := 0;
+    TP_LINK_EPOCH   : natural := 90;
+    TP_T_RTO        : natural := 1500;
+    TP_T_FATAL      : natural := 2000000
+  );
+  port(
+    -- TP_LINK: the wrapper's eight Aurora cores (core k on GT channel 2k).  Unused otherwise.
+    aur_tx_clk    : in  std_logic_vector(7 downto 0) := (others => '0');
+    aur_tx_tdata  : out std_logic_vector(8*64-1 downto 0);
+    aur_tx_tlast  : out std_logic_vector(7 downto 0);
+    aur_tx_tvalid : out std_logic_vector(7 downto 0);
+    aur_tx_tready : in  std_logic_vector(7 downto 0) := (others => '0');
+    aur_tx_up     : in  std_logic_vector(7 downto 0) := (others => '0');
+    aur_rx_clk    : in  std_logic_vector(7 downto 0) := (others => '0');
+    aur_rx_tdata  : in  std_logic_vector(8*64-1 downto 0) := (others => '0');
+    aur_rx_tlast  : in  std_logic_vector(7 downto 0) := (others => '0');
+    aur_rx_tvalid : in  std_logic_vector(7 downto 0) := (others => '0');
+    aur_rx_up     : in  std_logic_vector(7 downto 0) := (others => '0');
+    -- the bench's own clock and verdict, for a parent that composes two of these
+    clk_o         : out std_logic;
+    done_o        : out std_logic := '0';
+    fail_o        : out natural := 0
   );
 end entity;
 
@@ -1086,6 +1133,74 @@ architecture tb of tb_fk33_cardtop_ident is
   -- process has run.
   constant WMEM_READY : boolean := wmem_boot;
 
+  -- ---- WKEY_FILE (TP phase 3): per step (tensor key, weight-beat offset, scale-beat offset)
+  type wkey_rec is record
+    key, woff, soff, wmod, smod : natural;
+  end record;
+  type wkey_arr is array (0 to NSTEP-1) of wkey_rec;
+  impure function wkey_load return wkey_arr is
+    file     fh : text;
+    variable ok : file_open_status;
+    variable l  : line;
+    variable r  : wkey_arr := (others => (0, 0, 0, 0, 0));
+    variable i  : natural := 0;
+  begin
+    if WKEY_FILE = "" then return r; end if;
+    file_open(ok, fh, WKEY_FILE, read_mode);
+    assert ok = open_ok report "tb_llama_top: cannot open WKEY_FILE " & WKEY_FILE
+      severity failure;
+    while not endfile(fh) loop
+      readline(fh, l);
+      assert i < NSTEP report "tb_llama_top: WKEY_FILE " & WKEY_FILE & " has more lines than "
+        & "the table's " & integer'image(NSTEP) & " steps" severity failure;
+      read(l, r(i).key); read(l, r(i).woff); read(l, r(i).soff);
+      read(l, r(i).wmod); read(l, r(i).smod);
+      i := i + 1;
+    end loop;
+    file_close(fh);
+    assert i = NSTEP report "tb_llama_top: WKEY_FILE " & WKEY_FILE & " has "
+      & integer'image(i) & " lines, the table " & integer'image(NSTEP) & " steps"
+      severity failure;
+    return r;
+  end function;
+  constant WKEY : wkey_arr := wkey_load;
+  -- RX_REF: line k of the reference file
+  impure function rx_ref_line(k : natural) return line is
+    file     fh : text;
+    variable ok : file_open_status;
+    variable l  : line;
+  begin
+    file_open(ok, fh, RX_REF, read_mode);
+    assert ok = open_ok report "tb_llama_top: cannot open RX_REF " & RX_REF severity failure;
+    for i in 0 to k loop
+      assert not endfile(fh) report "tb_llama_top: RX_REF " & RX_REF & " has no line for token "
+        & integer'image(k) severity failure;
+      readline(fh, l);
+    end loop;
+    file_close(fh);
+    return l;
+  end function;
+  -- the re-keyed image: `wword`'s arithmetic with the tensor key in place of the step's
+  -- address, and the beat counted from the TENSOR's first row
+  function wwordk(p : natural; key : natural; beat : natural) return std_logic_vector is
+    variable v : std_logic_vector(127 downto 0);
+    variable x, b2 : natural;
+  begin
+    b2 := beat mod 65536;
+    if p = A_NPORTS-1 then
+      for l in 0 to 7 loop
+        x := 16384 + ((b2*13 + l*7 + 3 + key*29) mod 16384);
+        v(l*16+15 downto l*16) := std_logic_vector(to_unsigned(x, 16));
+      end loop;
+    else
+      for b in 0 to 15 loop
+        x := (b2*7919 + p*104729 + b*31 + 17 + key*7717) mod 251;
+        v(b*8+7 downto b*8) := std_logic_vector(to_unsigned(x, 8));
+      end loop;
+    end if;
+    return v;
+  end function;
+
   -- ONE address decode for both memories, so a real run and a synthetic run
   -- cannot see different addresses.  `wword` is declared above and keeps its
   -- own comment about why it is a function.
@@ -1093,6 +1208,30 @@ architecture tb of tb_fk33_cardtop_ident is
     return std_logic_vector is
     variable off, stp, rmn, sub, beat : natural;
   begin
+    if W_IMAGE = "" and WKEY_FILE /= "" then
+      assert addr >= A_MEM_BASE_C
+        report "tb_llama_top: re-keyed weight read below A_MEM_BASE" severity failure;
+      off  := addr - A_MEM_BASE_C;
+      stp  := off / A_JOB_STRIDE_C;
+      rmn  := off mod A_JOB_STRIDE_C;
+      sub  := rmn / A_SUB_BYTES;
+      beat := (rmn mod A_SUB_BYTES) / 16;
+      assert addr >= A_MEM_BASE_C and stp < NSTEP and sub = p and WKEY(stp).key > 0
+        report "tb_llama_top: re-keyed weight read outside an A step -- step "
+             & integer'image(stp) & " sub " & integer'image(sub) & " port " & integer'image(p)
+        severity failure;
+      -- wmod / smod (the LM tie variant): the second half of the rows repeats the first
+      if p = A_NPORTS-1 then
+        if WKEY(stp).smod > 0 then
+          return wwordk(p, WKEY(stp).key, (beat + WKEY(stp).soff) mod WKEY(stp).smod);
+        end if;
+        return wwordk(p, WKEY(stp).key, beat + WKEY(stp).soff);
+      end if;
+      if WKEY(stp).wmod > 0 then
+        return wwordk(p, WKEY(stp).key, (beat + WKEY(stp).woff) mod WKEY(stp).wmod);
+      end if;
+      return wwordk(p, WKEY(stp).key, beat + WKEY(stp).woff);
+    end if;
     if W_IMAGE = "" then
       -- `idx` is the 16-byte word index, reduced before any multiply.  See
       -- the note in wword.
@@ -1185,6 +1324,22 @@ architecture tb of tb_fk33_cardtop_ident is
   signal tp_rx_lastexp : integer := 0;
   signal n_tp_part_gap : natural := 0;
   signal n_bad_cap : natural := 0;
+  -- TP phase 3 (TP_LINK, RX_REF): the DUT's link face, the wrapper's status, the checks
+  signal n_bad_ref : natural := 0;
+  signal tl_start  : std_logic := '0';
+  signal tpl_rxm_we, tpl_rx_arm, tpl_rx_arm_slot, tpl_rx_arm_rdy : std_logic := '0';
+  signal tpl_rxm_wa : unsigned(15 downto 0) := (others => '0');
+  signal tpl_rxm_wd : std_logic_vector(127 downto 0) := (others => '0');
+  signal tpl_rx_set, tpl_rx_free, tpl_tx_free : std_logic_vector(1 downto 0) := "00";
+  signal tpl_rx_set_exp, tpl_rx_set_rcrc, tpl_tx_rcrc : std_logic_vector(31 downto 0)
+    := (others => '0');
+  signal tpl_rx_arm_key, tpl_tx_key, tpl_ax_key, tpl_ax_rx_key, tpl_div_key : unsigned(31 downto 0)
+    := (others => '0');
+  signal tpl_ax_send, tpl_ax_acked, tpl_ax_rx_valid, tpl_fatal, tpl_diverge : std_logic := '0';
+  signal tpl_ax_val, tpl_ax_idx, tpl_ax_rx_val, tpl_ax_rx_idx : std_logic_vector(31 downto 0)
+    := (others => '0');
+  signal tpl_ax_exp, tpl_ax_rx_exp : std_logic_vector(15 downto 0) := (others => '0');
+  signal wl_running, wl_ready, wl_pab, wl_perr, wl_oerr, wl_werr, wl_sdone : std_logic := '0';
 
   -- ---- the logits egress seam --------------------------------------------
   -- ALL OUTPUTS of `rtl/llama_top.vhd`, and tied off when SMP_EN is false.
@@ -1688,6 +1843,54 @@ begin
     end process;
   end generate;
 
+  -- ======================================================================
+  -- TP PHASE 3 (TP_LINK): the card link wrapper, inside this bench (see the generic).
+  -- ======================================================================
+  clk_o <= clk;
+  gtpl_off : if not TP_LINK generate
+    aur_tx_tdata <= (others => '0'); aur_tx_tlast <= (others => '0');
+    aur_tx_tvalid <= (others => '0');
+  end generate;
+  gtpl : if TP_LINK generate
+    constant TPNG_T : positive := SHAPE.hidden / 8;
+    signal tap_ga16 : unsigned(15 downto 0);
+    signal tap_e32  : std_logic_vector(31 downto 0);
+    signal role     : std_logic;
+    signal cp_data  : std_logic_vector(31 downto 0);
+  begin
+    tap_ga16 <= resize(tp_tx_gaddr, 16);
+    tap_e32  <= std_logic_vector(resize(tp_tx_exp, 32));
+    role     <= '1' when TP_DIE = 1 else '0';
+    wl : entity work.tp_card_link
+      generic map(N_TX => 4, N_RX => 4, NCORE => 8, TPNG => TPNG_T, CHUNK_BEATS => 4,
+                  CYC_PER_US => 1000, N_EXCH => 2 * SHAPE.blocks, LFIFO_DEPTH => 64)
+      port map(
+        clk => clk, rst => rst, start => tl_start, cfg_role => role,
+        cfg_epoch => std_logic_vector(to_unsigned(TP_LINK_EPOCH, 8)),
+        cfg_tx_en => "1111", cfg_rx_en => "1111", cfg_core_rst => (others => '0'),
+        cfg_t_hb => to_unsigned(100, 32), cfg_t_rto => to_unsigned(TP_T_RTO, 32),
+        cfg_t_fatal => to_unsigned(TP_T_FATAL, 32),
+        cfg_soak => '0', cfg_soak_n => (others => '0'), core_rst_o => open,
+        tap_we => tp_tx_we, tap_slot => tp_tx_slot, tap_gaddr => tap_ga16, tap_be => tp_tx_be,
+        tap_data => tp_tx_data, tap_done => tp_tx_done, tap_key => tpl_tx_key,
+        tap_exp => tap_e32, tap_rcrc => tpl_tx_rcrc, tx_free => tpl_tx_free,
+        rx_arm => tpl_rx_arm, rx_arm_slot => tpl_rx_arm_slot, rx_arm_key => tpl_rx_arm_key,
+        rx_arm_ready => tpl_rx_arm_rdy, rxm_we => tpl_rxm_we, rxm_wa => tpl_rxm_wa,
+        rxm_wd => tpl_rxm_wd, rx_set => tpl_rx_set, rx_set_exp => tpl_rx_set_exp,
+        rx_set_rcrc => tpl_rx_set_rcrc, rx_free => tpl_rx_free,
+        argx_send => tpl_ax_send, argx_key => tpl_ax_key, argx_val => tpl_ax_val,
+        argx_idx => tpl_ax_idx, argx_exp => tpl_ax_exp, argx_acked => tpl_ax_acked,
+        argx_rx_valid => tpl_ax_rx_valid, argx_rx_key => tpl_ax_rx_key,
+        argx_rx_val => tpl_ax_rx_val, argx_rx_idx => tpl_ax_rx_idx, argx_rx_exp => tpl_ax_rx_exp,
+        running => wl_running, ready => wl_ready, fatal => tpl_fatal, peer_abort => wl_pab,
+        proto_err => wl_perr, ord_err => wl_oerr, wrap_err => wl_werr, soak_done => wl_sdone,
+        cp_addr => (others => '0'), cp_data => cp_data,
+        aur_tx_clk => aur_tx_clk, aur_tx_tdata => aur_tx_tdata, aur_tx_tlast => aur_tx_tlast,
+        aur_tx_tvalid => aur_tx_tvalid, aur_tx_tready => aur_tx_tready, aur_tx_up => aur_tx_up,
+        aur_rx_clk => aur_rx_clk, aur_rx_tdata => aur_rx_tdata, aur_rx_tlast => aur_rx_tlast,
+        aur_rx_tvalid => aur_rx_tvalid, aur_rx_up => aur_rx_up);
+  end generate;
+
   cycles : process(clk) is
   begin
     if rising_edge(clk) then
@@ -1728,6 +1931,7 @@ begin
       SMP_EN => SMP_EN, SMP_FIFO => SMP_FIFO,
       TP_RES3 => TP_RES3, TP_EMU => TP_EMU,
       TP_SIM_RX_LAG => TP_SIM_RX_LAG, TP_SIM_REFILL => TP_SIM_REFILL,
+      TP_LINK => TP_LINK,
       SHOUT => true)
     port map(
       clk => clk, rst => rst, b_aclk => b_aclk, b_bclk => b_bclk, seq_rst => tb_seq_rst,
@@ -3035,9 +3239,22 @@ begin
   -- puts half 1's RX job immediately before its VEC_RES3).  Half partials beyond the gap are
   -- COUNTED and printed (n_tp_part_gap), not failed.  Without TP_RES3 nothing here changes.
   tp_rx_track : process(clk) is
+    type e2_t is array (0 to 1) of integer;
+    variable rxe_l : e2_t := (0, 0);
+    variable nadd  : natural := 0;
   begin
     if rising_edge(clk) then
-      if rst = '0' and tb_reset = '0' and TP_RES3 then
+      if rst = '0' and tb_reset = '0' and TP_RES3 and TP_LINK then
+        -- phase 3: every add is three-operand and the slots alternate 0, 1 (mixer, FFN), so
+        -- the next add's peer exponent is its slot's, delivered by the wrapper's rx_set
+        -- before the add can start (the barrier)
+        for s in 0 to 1 loop
+          if tpl_rx_set(s) = '1' then rxe_l(s) := to_integer(signed(tpl_rx_set_exp)); end if;
+        end loop;
+        if obs_res_take = '1' then nadd := nadd + 1; end if;
+        tp_rx_pend    <= '1';
+        tp_rx_lastexp <= rxe_l(nadd mod 2);
+      elsif rst = '0' and tb_reset = '0' and TP_RES3 then
         if tp_rx_done = '1' then
           tp_rx_pend  <= '1';
           tp_rx_lastexp <= to_integer(tp_rx_exp);
@@ -3206,6 +3423,44 @@ begin
       end loop;
     end procedure;
 
+    file     rfh : text;
+    variable rfo : boolean := false;
+    procedure rx_ref_token(tk : natural; r : res_t) is
+      variable l, lr : line;
+      variable id, v, nb : integer;
+      variable ok : file_open_status;
+    begin
+      if SMP_EN then id := to_integer(smp_token); else id := -1; end if;
+      if RX_DUMP /= "" then
+        if not rfo then file_open(ok, rfh, RX_DUMP, write_mode); rfo := true; end if;
+        write(l, id);
+        for i in 0 to SHAPE.hidden-1 loop write(l, ' '); write(l, r(i)); end loop;
+        writeline(rfh, l);
+      end if;
+      if RX_REF /= "" then
+        lr := rx_ref_line(tk);
+        nb := 0;
+        read(lr, v);
+        if v /= id then
+          nb := nb + 1;
+          report "tb_llama_top: RX_REF token " & integer'image(tk) & " id "
+               & integer'image(id) & ", the reference has " & integer'image(v) severity error;
+        end if;
+        for i in 0 to SHAPE.hidden-1 loop
+          read(lr, v);
+          if v /= r(i) then nb := nb + 1; end if;
+        end loop;
+        if nb > 0 then
+          report "tb_llama_top: RX_REF token " & integer'image(tk) & ": "
+               & integer'image(nb) & " of " & integer'image(SHAPE.hidden + 1)
+               & " values differ from " & RX_REF severity error;
+        else
+          report "tb_llama_top: RX_REF token " & integer'image(tk) & " id " & integer'image(id)
+               & " and R_X equal the reference element for element" severity note;
+        end if;
+        n_bad_ref <= n_bad_ref + nb;
+      end if;
+    end procedure;
     variable rv : res_t;
     variable ncap : natural := 0;
     variable nz : natural;
@@ -3272,6 +3527,15 @@ begin
       rst      <= '0';
       tb_reset <= '0';
       wait until rising_edge(clk);
+      end if;
+
+      -- TP_LINK: the wrapper starts once, after run 0's reset (both benches of a pair reach
+      -- this edge at the same instant: their drivers are the same code on the same clock)
+      if TP_LINK and run = 0 then
+        wait until rising_edge(clk);
+        tl_start <= '1';
+        wait until rising_edge(clk);
+        tl_start <= '0';
       end if;
 
       -- ================= THE TOKEN LOOP ==============================
@@ -3343,6 +3607,10 @@ begin
 
         dump(rv);
         results(run)(t) <= rv;
+        -- RX_DUMP / RX_REF (TP phase 3): run 0's R_X and token id after every token
+        if run = 0 then
+          rx_ref_token(t, rv);
+        end if;
         wait until rising_edge(clk);
 
         -- ---- x_exp_out: the published residual exponent is the lock's ----
@@ -3896,7 +4164,19 @@ begin
           -- three-operand adds for the row to be a VEC_RES3 row at all
           + n_tp_bad + boolean'pos(err_tp = '1')
           + boolean'pos(TP_RES3 and n_tp_res3 < TP_MIN_RES3)
-          + n_bad_dtbl;
+          + n_bad_dtbl
+          -- TP phase 3: the reference R_X / id, the wrapper's sticky errors and the DUT's
+          -- residual-CRC divergence latch
+          + n_bad_ref
+          + boolean'pos(TP_LINK and (tpl_fatal = '1' or wl_pab = '1' or wl_perr = '1'
+                                     or wl_oerr = '1' or wl_werr = '1' or tpl_diverge = '1'));
+    if TP_LINK then
+      report "tb_llama_top: TP_LINK die " & integer'image(TP_DIE) & ": fatal "
+           & std_logic'image(tpl_fatal) & " peer_abort " & std_logic'image(wl_pab)
+           & " proto_err " & std_logic'image(wl_perr) & " ord_err " & std_logic'image(wl_oerr)
+           & " wrap_err " & std_logic'image(wl_werr) & " diverge " & std_logic'image(tpl_diverge)
+           & ", RX_REF differences " & integer'image(n_bad_ref) severity note;
+    end if;
     wait for 0 ns;
     if TP_RES3 then
       report "tb_llama_top: TP run 0: " & integer'image(n_tp_res3) & " three-operand and "
@@ -4039,6 +4319,8 @@ begin
       report "tb_fk33_cardtop_ident RESULT: FAIL" severity failure;
     end if;
 
+    fail_o  <= fail;
+    done_o  <= '1';
     running <= false;
     wait;
   end process;
@@ -4251,7 +4533,11 @@ begin
           -- that visibly had four.  MEASURED, and it is why the counters are
           -- published from variables in exactly one place.
           for i in 0 to SHAPE.vocab_shard-1 loop
-            if not lgs(i) then vhole := vhole + 1; end if;
+            -- TP_LINK: this die's LM rows only (TP_ROW_BASE .. + vocab/2)
+            if not lgs(i) and (not TP_LINK or (i >= TP_ROW_BASE
+                                               and i < TP_ROW_BASE + SHAPE.vocab_shard / 2)) then
+              vhole := vhole + 1;
+            end if;
           end loop;
           if nlg /= to_integer(smp_n) then
             vcnt := vcnt + 1;
@@ -4421,6 +4707,21 @@ begin
                   := to_integer(signed(tp_rx_data((k+1)*16-1 downto k*16)));
               end if;
             end if;
+          end loop;
+        end if;
+        if TP_LINK then
+          -- phase 3: the third operand is what the wrapper's copy engine wrote into rxm
+          if tpl_rxm_we = '1' then
+            sl := to_integer(tpl_rxm_wa) / (SHAPE.hidden / 8);
+            ga := (to_integer(tpl_rxm_wa) mod (SHAPE.hidden / 8)) * 8;
+            for k in 0 to 7 loop
+              if sl < 2 and ga + k < REGMAX then
+                rxs(sl, ga + k) := to_integer(signed(tpl_rxm_wd((k+1)*16-1 downto k*16)));
+              end if;
+            end loop;
+          end if;
+          for s2 in 0 to 1 loop
+            if tpl_rx_set(s2) = '1' then rxe(s2) := to_integer(signed(tpl_rx_set_exp)); end if;
           end loop;
         end if;
         if tp_tx_done = '1' then

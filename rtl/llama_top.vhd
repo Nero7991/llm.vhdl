@@ -954,6 +954,16 @@ entity llama_top is
     -- sets them.
     TP_SIM_RX_LAG : natural  := 0;
     TP_SIM_REFILL : boolean  := false;
+    -- TP PHASE 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 6, D1/D4/D5):
+    -- the peer's partial arrives through rtl/tp_card_link.vhd (the `tpl_*` ports).  Requires
+    -- TP_RES3, refuses TP_EMU and the TP_SIM stimuli.  The RX buffer's write port is the
+    -- wrapper's copy engine (`tpl_rxm_*`), a slot becomes VALID on `tpl_rx_set` (a pulse, held
+    -- here as a level) and is freed by a `tpl_rx_free` pulse at VEC_RES3's done; an RX job is a
+    -- refusal; a TX job's A start waits for `tpl_tx_free(slot)`; the END_TOKEN with FLG_TP holds
+    -- the token end until the argmax pair is merged; the residual CRC32 of every VEC_RES3 write
+    -- stream rides in the next message and is compared with the peer's (`tpl_diverge`).
+    -- False elaborates what the file did before it existed.
+    TP_LINK       : boolean  := false;
 
     -- ---- B's recurrent state: on-chip for all layers, or tiered ----------
     -- FALSE keeps `stmem`/`semem`, which hold EVERY GDN layer's state at
@@ -1280,6 +1290,38 @@ entity llama_top is
     -- TP_RES3's sticky refusal: an FLG_TP job the RX/TX/VEC_RES3 contract does not allow (also
     -- reported as the offending A job's error, so D stops with ERR_UNIT).
     err_tp        : out std_logic;
+    -- TP_LINK's face (phase 3): the card link wrapper rtl/tp_card_link.vhd.  Inputs default to
+    -- idle, so nothing changes without TP_LINK.  THE CARD TOP HAS NONE OF THESE PORTS either
+    -- (tools/gen_cardtop.py strip_tpl_ports turns them into internal signals with these
+    -- defaults; Task 7 wires the wrapper to them inside the card).
+    tpl_rxm_we      : in  std_logic := '0';
+    tpl_rxm_wa      : in  unsigned(15 downto 0) := (others => '0');
+    tpl_rxm_wd      : in  std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    tpl_rx_set      : in  std_logic_vector(1 downto 0) := (others => '0');
+    tpl_rx_set_exp  : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_rx_set_rcrc : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_rx_free     : out std_logic_vector(1 downto 0);
+    tpl_rx_arm      : out std_logic;
+    tpl_rx_arm_slot : out std_logic;
+    tpl_rx_arm_key  : out unsigned(31 downto 0);
+    tpl_rx_arm_rdy  : in  std_logic := '1';
+    tpl_tx_free     : in  std_logic_vector(1 downto 0) := (others => '1');
+    tpl_tx_key      : out unsigned(31 downto 0);
+    tpl_tx_rcrc     : out std_logic_vector(31 downto 0);
+    tpl_ax_send     : out std_logic;
+    tpl_ax_key      : out unsigned(31 downto 0);
+    tpl_ax_val      : out std_logic_vector(31 downto 0);
+    tpl_ax_idx      : out std_logic_vector(31 downto 0);
+    tpl_ax_exp      : out std_logic_vector(15 downto 0);
+    tpl_ax_rx_valid : in  std_logic := '0';
+    tpl_ax_rx_key   : in  unsigned(31 downto 0) := (others => '0');
+    tpl_ax_rx_val   : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_ax_rx_idx   : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_ax_rx_exp   : in  std_logic_vector(15 downto 0) := (others => '0');
+    tpl_row_base    : in  unsigned(31 downto 0) := (others => '0');
+    tpl_fatal       : in  std_logic := '0';
+    tpl_diverge     : out std_logic;
+    tpl_div_key     : out unsigned(31 downto 0);
 
     -- Sticky seam-fault counters.  Every one of these is a defect, not a
     -- statistic, and every one is silent in the arithmetic.
@@ -1668,6 +1710,14 @@ architecture rtl of llama_top is
   -- region it names is past the region file (the 127 that dst R_NONE becomes in the A arms'
   -- 7-bit field), which only an RX job can produce.
   signal tp_el_rx, tp_g_rx : std_logic := '0';
+  -- TP_LINK (phase 3): the TX start gate (A's S_GO), the END_TOKEN argmax hold, the LM row
+  -- base of this die's windows, the sampler's running best value and local index, the merged id
+  signal tp_a_hold   : std_logic := '0';
+  signal tp_end_req, tp_end_rel : std_logic := '0';
+  signal tp_lm_base  : unsigned(31 downto 0) := (others => '0');
+  signal smp_best    : std_logic_vector(31 downto 0) := (others => '0');
+  signal smp_tok_loc : unsigned(31 downto 0) := (others => '0');
+  signal tp_tok_m    : unsigned(31 downto 0) := (others => '0');
   -- Unit A's group-READ face, driven by the card's a_io when A_X_WIDE (F3).  Tied off
   -- here, like `aw_*`, so every other configuration presents a constant to `rgmux`.
   signal ar_en   : std_logic := '0';
@@ -2692,7 +2742,7 @@ begin
     generic map(
       NREG => NREGION, EPOCH_W => EPOCH_W, NUNIT => NUNIT,
       NSUB_MAX => 64, STEP_W => STEP_W,
-      WDOG_LIMIT => WDOG_LIMIT, STRICT_PROTO => STRICT)
+      WDOG_LIMIT => WDOG_LIMIT, STRICT_PROTO => STRICT, END_HOLD => TP_LINK)
     port map(
       clk => clk, rst => rst,
       go => go_walk, tbl_len => tbl_len, abort => abort,
@@ -2716,7 +2766,8 @@ begin
       chk_dst_off => chk_dst_off, chk_n_rows => chk_n_rows,
       u_start => u_start, u_ready => u_ready, u_done => u_done,
       u_ack => u_ack, u_err => u_err, u_done_epoch => u_done_epoch,
-      bg_busy => b_bg_busy, bg_err => b_bg_err);
+      bg_busy => b_bg_busy, bg_err => b_bg_err,
+      end_req => tp_end_req, end_rel => tp_end_rel);
 
   u_opdec : entity work.seq_opdec
     generic map(
@@ -2982,6 +3033,46 @@ begin
     signal inj_g  : natural range 0 to TPNG-1 := 0;
     signal inj_t  : natural := 0;
     signal lag_hold : natural := 0;
+    -- TP_LINK (phase 3)
+    type w32x2_t is array (0 to 1) of std_logic_vector(31 downto 0);
+    signal rx_rcrc   : w32x2_t := (others => (others => '0'));
+    signal rxfree_r  : std_logic_vector(1 downto 0) := "00";
+    signal arm_pend, arm_slot : std_logic := '0';
+    signal arm_key   : unsigned(31 downto 0) := (others => '0');
+    signal tp_v_ord  : unsigned(7 downto 0) := (others => '0');
+    signal tx_key_r  : unsigned(31 downto 0) := (others => '0');
+    signal own_rcrc, crc_acc : std_logic_vector(31 downto 0) := (others => '0');
+    signal crc_on    : std_logic := '0';
+    signal div_r     : std_logic := '0';
+    signal div_key   : unsigned(31 downto 0) := (others => '0');
+    signal ax_st     : natural range 0 to 2 := 0;
+    signal ax_send_r : std_logic := '0';
+    signal ax_key_r  : unsigned(31 downto 0) := (others => '0');
+    signal ax_val_r, ax_idx_r : std_logic_vector(31 downto 0) := (others => '0');
+    signal ax_exp_r  : std_logic_vector(15 downto 0) := (others => '0');
+    signal end_rel_r : std_logic := '0';
+    signal lerr_r    : std_logic := '0';
+    -- the XID key of exchange ordinal `o` at position `p` (rtl/tp_link_pkg.vhd tp_key: position
+    -- bits 24:9, block 8:2, slot 1:0; ordinal = 2*blk + slot)
+    function tkey(p : natural; o : natural) return unsigned is
+    begin
+      return shift_left(to_unsigned(p, 32), 9) or shift_left(to_unsigned(o / 2, 32), 2)
+             or to_unsigned(o mod 2, 32);
+    end function;
+    -- CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320) over one 16-bit element, LSB first
+    function crc16_step(c : std_logic_vector(31 downto 0); d : std_logic_vector(15 downto 0))
+      return std_logic_vector is
+      variable r : std_logic_vector(31 downto 0) := c;
+    begin
+      for i in 0 to 15 loop
+        if (r(0) xor d(i)) = '1' then
+          r := ('0' & r(31 downto 1)) xor x"EDB88320";
+        else
+          r := '0' & r(31 downto 1);
+        end if;
+      end loop;
+      return r;
+    end function;
   begin
     -- the steer.  `uw_reg(U_A) >= NREGION` also covers the cycles after an RX job, when the
     -- A arm's registered region field still holds 127 but its write enable is low.
@@ -2993,6 +3084,9 @@ begin
                 else '0';
     tp_g_rx  <= '1' when act_unit = U_A and tp_a_rx = '1' else '0';
     tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';
+    -- TP_LINK: the TX start gate (A's S_GO) on the wrapper's staging slot
+    tp_a_hold <= '1' when TP_LINK and tp_a_tx = '1' and tpl_tx_free(slot_i(tp_a_slot)) = '0'
+                 else '0';
     tp_ey    <= rx_exp(slot_i(tp_v_slot));
 
     -- one tap register set serves both views; `tap_rx` says whose it is
@@ -3009,7 +3103,24 @@ begin
     tp_rx_data  <= tx_d_r;
     tp_rx_done  <= tx_done_r and tap_rx;
     tp_rx_exp   <= tx_e_r;
-    err_tp      <= err_r;
+    err_tp      <= err_r or lerr_r;
+
+    -- TP_LINK outputs ('0' / idle without it: every driver below is under TP_LINK)
+    tpl_rx_free     <= rxfree_r;
+    tpl_rx_arm      <= arm_pend and tpl_rx_arm_rdy;
+    tpl_rx_arm_slot <= arm_slot;
+    tpl_rx_arm_key  <= arm_key;
+    tpl_tx_key      <= tx_key_r;
+    tpl_tx_rcrc     <= own_rcrc;
+    tpl_ax_send     <= ax_send_r;
+    tpl_ax_key      <= ax_key_r;
+    tpl_ax_val      <= ax_val_r;
+    tpl_ax_idx      <= ax_idx_r;
+    tpl_ax_exp      <= ax_exp_r;
+    tpl_diverge     <= div_r;
+    tpl_div_key     <= div_key;
+    tp_end_rel      <= end_rel_r;
+    tp_lm_base      <= tpl_row_base when TP_LINK else (others => '0');
 
     -- ---- the RX buffer: one write port (an A RX job's group or element write, registered),
     -- one read port (the group read address), one registered cycle each.
@@ -3045,7 +3156,17 @@ begin
           lagq(lagp) <= (we => rx_we, wa => rx_wa, be => rx_be, wd => rx_wd);
           if lagp = LAGN-1 then lagp <= 0; else lagp <= lagp + 1; end if;
         end if;
-        if lw.we = '1' then
+        if TP_LINK then
+          -- phase 3: the wrapper's copy engine is the only writer (whole groups); the local
+          -- RX job path above is dead (an RX job is refused in `ctl`)
+          if tpl_rxm_we = '1' then
+            assert to_integer(tpl_rxm_wa) < 2*TPNG
+              report "llama_top: TP_LINK rxm write outside the two slots" severity failure;
+            if to_integer(tpl_rxm_wa) < 2*TPNG then
+              rxm(to_integer(tpl_rxm_wa)) <= tpl_rxm_wd;
+            end if;
+          end if;
+        elsif lw.we = '1' then
           for i in 0 to LANES-1 loop
             if lw.be(i) = '1' then
               rxm(lw.wa)((i+1)*MANT_W-1 downto i*MANT_W) <= lw.wd((i+1)*MANT_W-1 downto i*MANT_W);
@@ -3088,25 +3209,38 @@ begin
       if rising_edge(clk) then
         tx_we_r   <= '0';
         tx_done_r <= '0';
+        rxfree_r  <= "00";
         if rst = '1' then
           tp_a_rx <= '0'; tp_a_tx <= '0'; tp_a_slot <= '0'; tp_a_err <= '0';
           tp_v3 <= '0'; tp_v_slot <= '0';
           rx_valid <= "00"; a_pend <= '0'; v_pend <= '0'; err_r <= '0';
+          arm_pend <= '0';
         else
+          -- TP_LINK: the arm is taken by the wrapper when it is ready (a set below wins)
+          if arm_pend = '1' and tpl_rx_arm_rdy = '1' then arm_pend <= '0'; end if;
           -- a new token starts with no exchange in flight (phase 3: the epoch does this)
-          if go = '1' then rx_valid <= "00"; end if;
+          if go = '1' and not TP_LINK then rx_valid <= "00"; end if;
 
           if job_issue_oh(U_A) = '1' then
             rx := '0'; tx := '0'; bad := '0';
             if job_flags(clog2(FLG_TP)) = '1' then
               if job_dst = x"FF" then
                 rx := '1';
+                -- TP_LINK: the peer's partial arrives over the link; a local RX job is refused
                 if job_flags(clog2(FLG_TO_E)) = '0' or job_flags(clog2(FLG_TO_SMP)) = '1'
-                   or rx_valid(slot_i(job_ordinal(0))) = '1' then
+                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then
                   bad := '1';
                 end if;
               elsif job_dst = to_unsigned(R_ER, 8) then
                 tx := '1';
+                -- TP_LINK: arm the RX copy for the peer's message of this exchange (the same
+                -- key and slot), and stamp the TX message with it
+                if TP_LINK then
+                  arm_pend <= '1';
+                  arm_slot <= job_ordinal(0);
+                  arm_key  <= tkey(tok_pos, to_integer(job_ordinal));
+                  tx_key_r <= tkey(tok_pos, to_integer(job_ordinal));
+                end if;
               else
                 bad := '1';
               end if;
@@ -3193,6 +3327,7 @@ begin
               tp_v3 <= '0';
             end if;
             tp_v_slot <= job_ordinal(0);
+            tp_v_ord  <= job_ordinal;
           end if;
           if v_taken(V_RES) = '1' and tp_v3 = '1' then
             v_pend <= '1';
@@ -3203,10 +3338,128 @@ begin
           if v_done(V_RES) = '1' and v_pend = '1' then
             v_pend <= '0';
             rx_valid(slot_i(tp_v_slot)) <= '0';
+            -- TP_LINK: the slot's credit back to the wrapper (a pulse; releases tp_link's
+            -- message, ledger R1 D3)
+            if TP_LINK then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;
+          end if;
+          -- TP_LINK: the wrapper's rx_set PULSE (one cycle after the copy's last rxm write)
+          -- makes the slot VALID as a level, with the message's exponent and residual CRC.
+          -- A set on a slot that is still VALID is a refusal (the wrapper owes one set per
+          -- free).
+          if TP_LINK then
+            for s2 in 0 to 1 loop
+              if tpl_rx_set(s2) = '1' then
+                if rx_valid(s2) = '1' then
+                  err_r <= '1';
+                  report "llama_top: TP_LINK rx_set on slot " & integer'image(s2)
+                       & " which is still VALID" severity error;
+                end if;
+                rx_valid(s2) <= '1';
+                rx_exp(s2)   <= resize(signed(tpl_rx_set_exp), EXP_W);
+                rx_rcrc(s2)  <= tpl_rx_set_rcrc;
+              end if;
+            end loop;
           end if;
         end if;
       end if;
     end process;
+
+    -- ---- TP_LINK: the residual CRC (D5), the divergence latch, the argmax exchange (D4).
+    gtpl : if TP_LINK generate
+      tpl_p : process(clk) is
+        variable c : std_logic_vector(31 downto 0);
+        variable own_i, peer_i, own_v, peer_v : integer;
+        constant NX : natural := 2 * SHAPE.blocks;    -- the argmax exchange's ordinal
+      begin
+        if rising_edge(clk) then
+          ax_send_r <= '0';
+          end_rel_r <= '0';
+          if rst = '1' then
+            own_rcrc <= (others => '0'); crc_acc <= (others => '0'); crc_on <= '0';
+            div_r <= '0'; div_key <= (others => '0'); ax_st <= 0; lerr_r <= '0';
+            tp_tok_m <= (others => '0');
+          else
+            -- D5.  At each VEC_RES3 accept: the peer's CRC (of ITS previous add, carried by
+            -- this exchange's message) against ours (of our previous add); the two residuals
+            -- are replicated state.  Then this add's CRC accumulates over its output writes
+            -- (enabled lanes, in write order) and its exponent, latched at its done.
+            if v_taken(V_RES) = '1' and tp_v3 = '1' then
+              if rx_rcrc(slot_i(tp_v_slot)) /= own_rcrc and div_r = '0' then
+                div_r   <= '1';
+                div_key <= tkey(tok_pos, to_integer(tp_v_ord));
+                report "llama_top: TP_LINK residual CRC mismatch at the VEC_RES3 on slot "
+                     & integer'image(slot_i(tp_v_slot)) & " (position "
+                     & integer'image(tok_pos) & "): the dies' residuals diverged"
+                  severity error;
+              end if;
+              crc_acc <= (others => '1');
+              crc_on  <= '1';
+            elsif crc_on = '1' then
+              c := crc_acc;
+              if vw_we = '1' then
+                for i in 0 to LANES-1 loop
+                  if vw_be(i) = '1' then
+                    c := crc16_step(c, vw_data((i+1)*MANT_W-1 downto i*MANT_W));
+                  end if;
+                end loop;
+              end if;
+              if v_done(V_RES) = '1' then
+                c := crc16_step(c, std_logic_vector(resize(vres_exp, 16)));
+                own_rcrc <= not c;
+                crc_on   <= '0';
+              end if;
+              crc_acc <= c;
+            end if;
+
+            -- D4.  The END_TOKEN hold: send this die's (value, GLOBAL index, exponent) as the
+            -- ARGX pair, wait for the peer's of the same key, merge by the reference rule
+            -- (larger raw value; a tie to the LOWER global index: gen_layer_program
+            -- .tp3_argmax_merge), publish the merged id on smp_token, release the end.
+            case ax_st is
+              when 0 =>
+                if tp_end_req = '1' and end_rel_r = '0' then
+                  ax_send_r <= '1';
+                  ax_key_r  <= tkey(tok_pos, NX);
+                  ax_val_r  <= smp_best;
+                  ax_idx_r  <= std_logic_vector(smp_tok_loc + tp_lm_base);
+                  ax_exp_r  <= std_logic_vector(resize(smp_yexp_i, 16));
+                  ax_st     <= 1;
+                end if;
+              when 1 =>
+                if tpl_fatal = '1' then
+                  lerr_r <= '1';
+                  report "llama_top: TP_LINK fatal while the token end waited for the peer's "
+                       & "argmax; released with err_tp" severity error;
+                  tp_tok_m  <= unsigned(ax_idx_r);
+                  end_rel_r <= '1';
+                  ax_st     <= 2;
+                elsif tpl_ax_rx_valid = '1' and tpl_ax_rx_key = ax_key_r then
+                  if tpl_ax_rx_exp /= ax_exp_r then
+                    lerr_r <= '1';
+                    report "llama_top: TP_LINK argmax exponents differ (own "
+                         & integer'image(to_integer(signed(ax_exp_r))) & ", peer "
+                         & integer'image(to_integer(signed(tpl_ax_rx_exp)))
+                         & "): the raw values are not comparable" severity error;
+                  end if;
+                  own_v  := to_integer(signed(ax_val_r));
+                  peer_v := to_integer(signed(tpl_ax_rx_val));
+                  own_i  := to_integer(unsigned(ax_idx_r));
+                  peer_i := to_integer(unsigned(tpl_ax_rx_idx));
+                  if peer_v > own_v or (peer_v = own_v and peer_i < own_i) then   -- MUT:T6TIE
+                    tp_tok_m <= unsigned(tpl_ax_rx_idx);
+                  else
+                    tp_tok_m <= unsigned(ax_idx_r);
+                  end if;
+                  end_rel_r <= '1';
+                  ax_st     <= 2;
+                end if;
+              when 2 =>
+                if tp_end_req = '0' then ax_st <= 0; end if;
+            end case;
+          end if;
+        end if;
+      end process;
+    end generate;
   end generate;
 
   gtp_off : if not TP_RES3 generate
@@ -3224,11 +3477,30 @@ begin
     tp_rx_done  <= '0';
     tp_rx_exp   <= (others => '0');
     err_tp      <= '0';
+    tpl_rx_free     <= "00";
+    tpl_rx_arm      <= '0';
+    tpl_rx_arm_slot <= '0';
+    tpl_rx_arm_key  <= (others => '0');
+    tpl_tx_key      <= (others => '0');
+    tpl_tx_rcrc     <= (others => '0');
+    tpl_ax_send     <= '0';
+    tpl_ax_key      <= (others => '0');
+    tpl_ax_val      <= (others => '0');
+    tpl_ax_idx      <= (others => '0');
+    tpl_ax_exp      <= (others => '0');
+    tpl_diverge     <= '0';
+    tpl_div_key     <= (others => '0');
   end generate;
 
   -- TP_EMU's ordinal ranges, pinned (Fable consult 1 item 1): B and C must see exactly twice
   -- the per-kind ordinals of the shape.  Out-of-range naturals, so synthesis refuses too.
   constant_chk_tp_emu : block
+    -- TP_LINK (phase 3) requires TP_RES3 and the sampler, refuses TP_EMU and the sim stimuli
+    constant bad_tp_link_without_res3 : natural := 0 - boolean'pos(TP_LINK and not TP_RES3);
+    constant bad_tp_link_with_emu     : natural := 0 - boolean'pos(TP_LINK and TP_EMU);
+    constant bad_tp_link_without_smp  : natural := 0 - boolean'pos(TP_LINK and not SMP_EN);
+    constant bad_tp_link_with_sim     : natural
+      := 0 - boolean'pos(TP_LINK and (TP_SIM_RX_LAG > 0 or TP_SIM_REFILL));
     constant bad_tp_emu_gdn_not_doubled : natural
       := 0 - boolean'pos(TP_EMU and n_gdn_blocks(SHAPE_BC) /= 2*n_gdn_blocks(SHAPE));
     constant bad_tp_emu_attn_not_doubled : natural
@@ -5625,9 +5897,9 @@ begin
         smp_be_we  <= '0';
         if rst = '1' then
           st := S_IDLE; rdy <= '1'; dn <= '0'; j_live := false;
-          smp_run <= '0'; smp_base <= (others => '0'); j_smp <= '0';
+          smp_run <= '0'; smp_base <= tp_lm_base; j_smp <= '0';
         else
-          if go = '1' then smp_base <= (others => '0'); end if;
+          if go = '1' then smp_base <= tp_lm_base; end if;
           -- Latch at job_issue.  NOT at u_start: u_start leads job_issue by
           -- one cycle and job_* still decodes the previous live bank there.
           if job_issue_oh(U_A) = '1' then
@@ -6002,11 +6274,11 @@ begin
 
         if rst = '1' then
           st := S_IDLE; rdy <= '1'; dn <= '0'; uerr <= '0';
-          smp_run <= '0'; smp_base <= (others => '0'); j_smp <= '0';
+          smp_run <= '0'; smp_base <= tp_lm_base; j_smp <= '0';
         else
           -- The vocabulary index space is per TOKEN.  `go` is the only
           -- instant at which the machine is idle and a new one begins.
-          if go = '1' then smp_base <= (others => '0'); end if;
+          if go = '1' then smp_base <= tp_lm_base; end if;
           if job_issue_oh(U_A) = '1' then
             j_src   := to_integer(job_src(6 downto 0));
             j_dst   := to_integer(job_dst(6 downto 0));
@@ -6172,6 +6444,9 @@ begin
               end if;
 
             when S_GO =>
+              -- TP_LINK: a TX job starts only when the wrapper's staging slot for its
+              -- message is free (`tp_a_hold`, gtp); '0' otherwise, so this is S_GO as it was.
+              if tp_a_hold = '0' then
               mv_start <= '1';
               r        := 0;
               -- The logits run window opens with the job and closes when
@@ -6179,6 +6454,7 @@ begin
               -- logit.  See S_SDRAIN.
               if j_smp = '1' then smp_run <= '1'; end if;
               st       := S_RUN;
+              end if;
 
             when S_RUN =>
               if mv_done = '1' then
@@ -9282,8 +9558,27 @@ begin
     -- and `to_unsigned` of a negative is a bound check failure that aborts
     -- the run before time zero.  MEASURED: "bound check failure at
     -- rtl/llama_top.vhd" from inside this concurrent assignment.
-    smp_token <= to_unsigned(s_tok, 32) when s_tok >= 0
-                 else (others => '0');
+    smp_tok_loc <= to_unsigned(s_tok, 32) when s_tok >= 0 else (others => '0');
+    -- TP_LINK: the token is the MERGED argmax of both dies (gtp), published at the token end.
+    smp_token <= tp_tok_m when TP_LINK else smp_tok_loc;
+    -- TP_LINK: the running best VALUE, by sampler_stream's own rule (index 0 the first
+    -- candidate, strict '>' so the first max wins), i.e. the value at `s_tok`.
+    gbest : if TP_LINK generate
+      bestp : process(clk) is
+        variable first : boolean := true;
+        variable bv    : signed(31 downto 0) := (others => '0');
+      begin
+        if rising_edge(clk) then
+          if rst = '1' or s_clr = '1' then
+            first := true;
+          elsif s_iv = '1' then
+            if first or signed(s_v) > bv then bv := signed(s_v); end if;
+            first := false;
+          end if;
+          smp_best <= std_logic_vector(bv);
+        end if;
+      end process;
+    end generate;
     smp_done  <= dn_p;
     smp_n     <= n_fold;
   end generate;

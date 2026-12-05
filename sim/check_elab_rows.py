@@ -111,7 +111,17 @@ EXEMPT = {
 # A_X_WIDE all true) and the entries are deleted in the same commit: the check
 # REFUSES a TEMP_EXEMPT entry whose row already exists (see stale_temp below),
 # so they cannot be left in place.
-TEMP_EXEMPT = {}
+TEMP_EXEMPT = {
+    # TP phase 3 Task 6 (2026-12-05): llama_top's TP_LINK and the seq_desc_fetch END_HOLD it
+    # drives.  The elaboration row is plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md
+    # Task 10's `d_tp3` (TP2 shape, TP_RES3, TP_LINK, TP_EMU off, at the card's generics; Vivado
+    # lane), which binds TP_LINK on fk33_llama_top and so END_HOLD below it.
+    'TP_LINK': ({'fk33_llama_top'}, 'd_tp3',
+                'phase 3 Task 6 RTL; the elaboration row is Task 10 (Vivado lane, not run by '
+                'the Task 6 agent: no Vivado while the card build holds the slot)'),
+    'END_HOLD': ({'seq_desc_fetch'}, 'd_tp3',
+                 'driven only by llama_top TP_LINK (END_HOLD => TP_LINK); ends with d_tp3'),
+}
 
 # Arms whose non-default value IS bound by a `sim/ooc_*.tcl` or `*_run.sh`
 # harness, read out of a literal in the script text.  Kept as an explicit list
