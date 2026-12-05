@@ -489,6 +489,9 @@ def test_tp_lever_on_binds_both_generics_at_the_half_shape_and_stamps_only_then(
     # the half shape's region size reaches the wrapper (REGMAX 8704 for QWEN38_27B_TP2)
     _, off = _stamped_at(tmp_path, "SWG_REAL=true", **_JC27_N2ON)
     assert off != on
+    # 2026-12-05: the TP program's 612 A jobs per token (A_N_JOBS, default 311), lever on only
+    assert re.search(r"^\s+A_N_JOBS\s+=> 612,$", on, re.M), "A_N_JOBS 612 not bound"
+    assert not re.search(r"^\s+A_N_JOBS\s+=>", off, re.M), "A_N_JOBS bound with the lever off"
 
 
 @pytest.mark.parametrize("kv,msg", [

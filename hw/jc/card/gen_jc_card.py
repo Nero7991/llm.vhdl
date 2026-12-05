@@ -1812,6 +1812,31 @@ def seam_27b_lines(P):
     ]
 
 
+# ---- TP phase 1: the seam's program windows and CAPS bit 8 (2026-12-05) -------------------
+# The TP program is 877 steps on die A and 837 on die B (gen_layer_program --tp-emu over 0:32 /
+# 33:63, MEASURED by hw/jc/card/test_gen_jc_card.py's tp_ tests from build_plan), against the
+# seam's default windows of REL_ENT 576 steps and DESC_WORDS 4608 (= 8 x 576) 64-bit words
+# (rtl/fk33_seam.vhd): the card would refuse GO with EC_NSTEP.  Under JC_TP_LEVERS=1 the seam
+# cell gets 1024 steps (DESC_WORDS 8192, one BRAM-friendly power of two above 877; STEP_W 11
+# allows up to 2047; the d_raddr port is 16 bits) and CAP_TP 1, which a host reads at
+# CAPS_FLAGS bit 8 to refuse a TP program on a card without TP and the reverse
+# (server/pl_backend.c pl_open).  Emitted only under the lever: every other card is unchanged.
+TP_SEAM_STEPS = 1024
+
+
+def seam_tp_lines(P, env=None):
+    if not tp_levers(env):
+        return []
+    want = (("DESC_WORDS", 8 * TP_SEAM_STEPS), ("REL_ENT", TP_SEAM_STEPS), ("CAP_TP", 1))
+    L = ["",
+         "# JC_TP_LEVERS=1: the seam's program windows hold the TP program (%d steps) and"
+         % TP_SEAM_STEPS,
+         "# CAPS_FLAGS bit 8 reports a TP card (gen_jc_card.py seam_tp_lines)."]
+    L += ["set_property CONFIG.%s {%d} [get_bd_cells %s]" % (k, v, P.SEAM_CELL) for k, v in want]
+    L += ["jcc_want %s %s %d" % (P.SEAM_CELL, k, v) for k, v in want]
+    return L
+
+
 def addr_lines(P):
     sp = "%s/%s" % (CTL_CELL, CTL_AXIL_INTF)
     L = [
@@ -1944,6 +1969,7 @@ def render_tcl(P, mhz, env=None):
     body += seam.replace(hook, "                    [get_bd_intf_pins %s/s_host]" % TOK_CELL).split("\n")
     body += link_ctl_lines(P)
     body += seam_27b_lines(P)
+    body += seam_tp_lines(P, env)
     body += card_lines(P, env)
     body += idle_pwr_addr(addr_lines(P), env)
     body += check_lines(P, env)

@@ -968,6 +968,37 @@ int pl_open(const pl_open_opts *o, pl_ctx **out)
                     "  one this bitstream was built for.\n", c->caps);
             }
         }
+        /* THE TP PROGRAM / TP CARD AGREEMENT (2026-12-05, TP phase 1).  A TP
+         * program (tools/gen_layer_program.py --tp-emu) carries FLG_TP (flag
+         * bit 7, word 0 bits 15:8 of a descriptor) on its partials and its
+         * VEC_RES3 steps; a card built without TP_RES3 IGNORES the bit, so it
+         * would run two-operand adds, drop half 1's partial and return a wrong
+         * token with no fault.  The other way round, a PP program on a TP card
+         * runs at the half shape.  The card says which it is: CAPS_FLAGS bit 8
+         * (FK33_CAP_TP, rtl/fk33_seam.vhd CAP_TP).  Both directions refused,
+         * before anything is written. */
+        {
+            int k, tp_prog = 0, tp_step = -1;
+            int tp_card = (c->caps & FK33_CAP_TP) ? 1 : 0;
+            for (k = 0; k < o->tbl_len && 16 * k < o->desc_words; k++)
+                if (o->desc_prog[16 * k] & (0x80u << 8)) {
+                    tp_prog = 1; tp_step = k; break;
+                }
+            if (tp_prog != tp_card) {
+                fprintf(stderr,
+                    "pl_open: REFUSED: the program is %s (%s) but the card's CAPS_FLAGS\n"
+                    "  0x%X %s FK33_CAP_TP (bit 8): this bitstream was built %s.\n"
+                    "  A TP program runs only on a JC_TP_LEVERS=1 card and a PP program\n"
+                    "  only on a card without it; nothing was written to the card.\n",
+                    tp_prog ? "a TP program" : "a PP program",
+                    tp_prog ? "FLG_TP on a descriptor" : "no FLG_TP on any descriptor",
+                    c->caps, tp_card ? "has" : "lacks",
+                    tp_card ? "for TP (TP_RES3, TP_EMU)" : "without TP");
+                if (tp_prog)
+                    fprintf(stderr, "  first FLG_TP descriptor: step %d\n", tp_step);
+                pl_close(c); return -3;
+            }
+        }
         /* The windows are written once per model, not per token. */
         if (wr(c, FK33_SEAM_WIN_SEL, FK33_WIN_DESC)
             || wr(c, FK33_SEAM_WIN_ADDR, 0)) { pl_close(c); return -2; }

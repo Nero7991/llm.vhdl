@@ -39,6 +39,27 @@ set JCC_CONST_ALLOW {
   {tok/m_seam_rresp       0   1 GROUND "fk33_seam's AXI-Lite slave answers every read OKAY: s_axi_rresp <= \"00\" (fk33_seam.vhd:771), wired tok/m_seam -> fk33_seam_0/s_axi (jc_card_bd.tcl:782); jc_seam_mux latches m_rresp (jc_seam_mux.vhd:171), so tok_loop_axm sees SLVERR only from its own timeout (\"11\", tok_loop_axm.vhd:84)"}
 }
 
+# jcc_const_allow_tp: the TP card (JC_TP_LEVERS=1, 2026-12-05) binds A_N_JOBS 612, so the job
+# counter's index uses bit 9 (612 > 511) and only bits 10..31 are constant by design.  Narrows the
+# eng/job_index entry IN PLACE (refused if it is not exactly the 9..31 entry above), so a TP
+# netlist whose bit 9 is grounded is refused rather than allowed by the levers-off reason.
+proc jcc_const_allow_tp {} {
+  global JCC_CONST_ALLOW
+  set out {}; set n 0
+  foreach e $JCC_CONST_ALLOW {
+    lassign $e cp lo hi t why
+    if {$cp eq "eng/job_index"} {
+      if {$lo != 9 || $hi != 31 || $t ne "GROUND"} { error "jcc_const_allow_tp: eng/job_index entry is {$lo $hi $t}, not {9 31 GROUND}" }
+      lappend out [list $cp 10 31 GROUND "a_job_counter n in 0..A_N_JOBS=612 < 1024 (TP card, JC_TP_LEVERS=1; a_job_counter.vhd:133,142)"]
+      incr n
+    } else {
+      lappend out $e
+    }
+  }
+  if {$n != 1} { error "jcc_const_allow_tp: $n eng/job_index entries, want 1" }
+  set JCC_CONST_ALLOW $out
+}
+
 # jcc_const_allowed <pin> <GROUND|POWER>: 1 if <pin> (a full hierarchical pin name
 # ending in <cell>/<port> or <cell>/<port>[n]) is on JCC_CONST_ALLOW with that
 # polarity and inside that bit range, else 0. No wildcards: a scalar entry (-1 -1)

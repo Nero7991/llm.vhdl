@@ -725,9 +725,16 @@ if TP_LEVERS_ENV == "1" and MODEL_NAME != "QWEN38_27B_TP2":
 if TP_LEVERS_ENV != "1" and MODEL_NAME == "QWEN38_27B_TP2":
     sys.exit("FK33_MODEL=QWEN38_27B_TP2 without FK33_TP_LEVERS=1 would build a card that runs "
              "one TP half of every block and nothing else")
+# A_N_JOBS (2026-12-05): A jobs per token on the TP card.  The TP program issues 612 A jobs on
+# die A and 587 on die B (gen_layer_program --tp-emu, blocks 0:32 / 33:63; pinned against
+# build_plan by hw/jc/card/test_gen_jc_card.py) against the card top's default 311, which
+# a_job_counter and a_desc_adapter use ONLY as a bound (the descriptors live in HBM, 512 B each,
+# at the host-written arena base; u_index is 16 bits), so the cost is a 10-bit count.
+TP_A_N_JOBS = 612
 if TP_LEVERS_ENV == "1":
     _i = ARGS.index("B_BG_MOVE=true")
-    ARGS[_i + 1:_i + 1] = ["--generic", "TP_RES3=true", "--generic", "TP_EMU=true"]
+    ARGS[_i + 1:_i + 1] = ["--generic", "TP_RES3=true", "--generic", "TP_EMU=true",
+                           "--generic", "A_N_JOBS=%d" % TP_A_N_JOBS]
 
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on

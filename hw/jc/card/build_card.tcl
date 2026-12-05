@@ -434,6 +434,12 @@ open_run synth_1 -name synth_1
 set EXPECT_CELLS {loader ctl eng fk33_seam_0 card bcgrant tok gtgclk}
 # constant BY DESIGN, per bit and polarity (jccard2 classification, 2026-10-07)
 source $repo/hw/jc/card/jccard_const_allow.tcl
+# the TP card (JC_TP_LEVERS=1 in the BD's GENSTAMP, 2026-12-05): A_N_JOBS 612 uses job_index bit 9
+set _cab [open $here/jc_card_bd.tcl]; set _cabt [read $_cab]; close $_cab
+if {[regexp -line {^#\s+env\s+JC_TP_LEVERS\s*=\s*1$} $_cabt]} {
+  jcc_const_allow_tp
+  puts "JCCARD_CONST_ALLOW_TP eng/job_index 10..31"
+}
 set total_nin 0; set total_bad {}; set total_allowed 0
 foreach cname $EXPECT_CELLS {
   # anchored on the IP REF_NAME: fk33_engine has an inner instance also named `eng`

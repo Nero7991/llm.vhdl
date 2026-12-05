@@ -66,3 +66,21 @@ def test_tok_seam_response_bits_are_allowed_and_nothing_near_them():
            ("u_bd/jcc_i/tok/m_seam_rdata[0]", "GROUND"),
            ("u_bd/jcc_i/fk33_seam_0/m_seam_bresp[0]", "GROUND")]
     assert _check(bad) == [0] * len(bad)
+
+
+def test_tp_card_narrows_job_index_to_bits_10_up():
+    # 2026-12-05: the TP card binds A_N_JOBS 612, so job_index bit 9 carries the count; under
+    # jcc_const_allow_tp bit 9 grounded is refused and 10..31 stay allowed.  Without the call,
+    # bit 9 is allowed (the levers-off reason, 311 < 512): the attribution control.
+    pins = [("u_bd/jcc_i/eng/job_index[%d]" % b, "GROUND") for b in (8, 9, 10, 31)]
+    assert _check(pins) == [0, 1, 1, 1]
+    script = "source {%s}\njcc_const_allow_tp\n" % ALLOW + "".join(
+        "puts [jcc_const_allowed {%s} %s]\n" % (p, t) for p, t in pins)
+    r = subprocess.run(["tclsh"], input=script, capture_output=True, text=True, check=True)
+    assert [int(x) for x in r.stdout.split()] == [0, 0, 1, 1]
+    # every other captured bit is still allowed after narrowing
+    other = [p for p in _captured() if "/eng/job_index" not in p[0]]
+    script = "source {%s}\njcc_const_allow_tp\n" % ALLOW + "".join(
+        "puts [jcc_const_allowed {%s} %s]\n" % (p, t) for p, t in other)
+    r = subprocess.run(["tclsh"], input=script, capture_output=True, text=True, check=True)
+    assert [int(x) for x in r.stdout.split()] == [1] * len(other)

@@ -216,6 +216,12 @@ entity fk33_seam is
     -- natural generics here already.  Defaults to 0, the honest report for a
     -- card without it.
     CAP_NORM_HBM : natural := 0;
+    -- CAPS_FLAGS bit 8 (2026-12-05, TP phase 1): 1 when the card behind the seam is a TP card
+    -- (llama_top TP_RES3 and TP_EMU, the Jungle Cat's JC_TP_LEVERS=1), so a host can refuse to
+    -- send a TP program to a card without VEC_RES3 (it would run two-operand adds and drop
+    -- half 1's partial with no fault) and a PP program to a TP card (half-shape regions).
+    -- Same form as CAP_NORM_HBM: a natural 0/1, OR'd in at the read, default 0.
+    CAP_TP : natural := 0;
     -- Positions this card can be at.  SEQ_POS is checked against the card's
     -- own next position, so a host that loses count is refused rather than
     -- silently attending over the wrong history.
@@ -522,6 +528,7 @@ architecture rtl of fk33_seam is
   -- bit 6 (2026-09-21): A_XEXP_OUT exists.  0x3D -> 0x7D.
   -- bit 7 (2026-09-24): NOT in this constant.  It is the card's NORM_HBM, set
   -- per build through the CAP_NORM_HBM generic and OR'd in at the read.
+  -- bit 8 (2026-12-05): NOT in this constant either.  The TP card (CAP_TP), OR'd in at the read.
   constant CAPS_FLAGS_V : std_logic_vector(31 downto 0) := x"0000007D";
 
   -- seam error codes, `server/fk33_seam.h`
@@ -1103,6 +1110,7 @@ begin
             when A_CAPS_FLAGS =>
               rv := CAPS_FLAGS_V;
               if CAP_NORM_HBM = 1 then rv(7) := '1'; end if;
+              if CAP_TP = 1 then rv(8) := '1'; end if;
             when A_STATUS     =>
               rv(0) := st_done;
               rv(1) := running or d_busy;

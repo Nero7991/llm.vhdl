@@ -106,6 +106,19 @@ def test_committed_tables():
         assert open(out, "rb").read() == open(os.path.join(REPO, rel), "rb").read(), rel
 
 
+def test_committed_tp_card_program():
+    """sim/tb_tp_capacity.vhd loads die A's TP card program (27b_tp2, --tp-emu, blocks 0:32,
+    no lm_head): the D table and the release masks are the generator's output byte for byte
+    (2026-12-05), so the bench's 877 steps are the program the card will run."""
+    d = tempfile.mkdtemp(prefix="tp1_cap_")
+    dt, rl = os.path.join(d, "a.hex"), os.path.join(d, "a.txt")
+    G.main(["--token", "--shape", "27b_tp2", "--tp-emu", "--blocks-range", "0:32", "--no-lmhead",
+            "--no-a", "--d-table", dt, "--rel-file", rl])
+    assert open(dt, "rb").read() == open(os.path.join(REPO, "sim/tp_cap_dtbl_a.hex"), "rb").read()
+    assert open(rl, "rb").read() == open(os.path.join(REPO, "sim/tp_cap_rel_a.txt"), "rb").read()
+    assert len(open(rl).read().split()) == 877
+
+
 def test_cli_refusals():
     for argv in (["--shape", "9b", "--tp-emu", "--no-a"], ["--shape", "27b_tp2", "--no-a"],
                  ["--shape", "sim", "--tp-emu", "--tp-slots", "0,2", "--no-a"]):

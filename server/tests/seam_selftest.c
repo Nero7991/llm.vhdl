@@ -1284,6 +1284,62 @@ static void t17_prefill_overlap(void)
     pl_close(a); pl_close(b); pl_close(c); pl_close(d); pl_close(e);
 }
 
+/* ------------------------------------------------------------------------
+ * T18 (TP phase 1, 2026-12-05): a TP program (FLG_TP = flag bit 7 on a
+ * descriptor's word 0, bits 15:8) is refused on a card whose CAPS_FLAGS lacks
+ * FK33_CAP_TP, and a PP program is refused on a card that has it.  The
+ * oracle is the card's own refusal of GO being unreachable: nothing may be
+ * written, so the open must fail.  The flag is placed on the LAST step of
+ * the table, so a check that read only descriptor 0 would pass it; and bit 7
+ * of the SECOND half of word 0 (dst_off) must not count.
+ * ---------------------------------------------------------------------- */
+static void t18_tp_program_needs_tp_card(void)
+{
+    fk33_sim_opts s;
+    pl_open_opts o;
+    pl_ctx *c = NULL;
+    uint32_t prog[64], rel[8];
+    const uint32_t base_caps = FK33_CAP_WINDOWS | FK33_CAP_SAMPLER | FK33_CAP_LOGITS
+                             | FK33_CAP_ENG_SEQ_RESET | FK33_CAP_ENG_KV_BASE
+                             | FK33_CAP_XEXP_OUT;
+    int rc, i, k;
+    struct { int tp_step; int dstoff_bit; uint32_t caps; int want_ok; const char *what; } cs[] = {
+        { -1, 0, base_caps,               1, "PP program, PP card" },
+        {  3, 0, base_caps,               0, "TP program (FLG_TP on step 3 of 4), PP card" },
+        {  3, 0, base_caps | FK33_CAP_TP, 1, "TP program, TP card" },
+        { -1, 0, base_caps | FK33_CAP_TP, 0, "PP program, TP card" },
+        { -1, 1, base_caps | FK33_CAP_TP, 0, "bit 15 of word 0's HIGH half (dst_off) is not FLG_TP" },
+    };
+
+    printf("T18 a TP program needs a TP card and a PP program a PP card (CAPS_FLAGS bit 8)\n");
+    CK(FK33_CAP_TP == (1u << 8), "FK33_CAP_TP is 0x%X, rtl/fk33_seam.vhd sets bit 8", FK33_CAP_TP);
+    for (k = 0; k < (int)(sizeof cs / sizeof cs[0]); k++) {
+        for (i = 0; i < 64; i++) prog[i] = 0x1000u + (uint32_t)i;
+        for (i = 0; i < 8; i++)  rel[i] = 0x3Fu;
+        /* the base program has no FLG_TP anywhere a descriptor's flags live */
+        for (i = 0; i < 4; i++) CK((prog[16 * i] & 0x8000u) == 0, "base step %d carries bit 15", i);
+        if (cs[k].tp_step >= 0) prog[16 * cs[k].tp_step] |= 0x8000u;
+        if (cs[k].dstoff_bit) prog[16 * 3 + 1] |= 0x8000u;
+        small_opts(&s, &o);
+        s.version = 2;
+        s.caps_flags = cs[k].caps;
+        o.desc_prog = prog; o.desc_words = 64;
+        o.rel_tbl = rel;    o.rel_words = 8;
+        o.tbl_len = 4;
+        o.desc_arena_base = 0x1FFADD000ull;
+        o.gdn_state_base  = 0x10C006000ull;
+        o.kv_base = 0x10D93E000ull;
+        o.kv_bytes_per_token = 17408;
+        c = NULL;
+        rc = pl_open(&o, &c);
+        if (cs[k].want_ok)
+            CK(rc == 0 && c != NULL, "%s: refused (%d), want accepted", cs[k].what, rc);
+        else
+            CK(rc != 0 && c == NULL, "%s: accepted (%d), want refused", cs[k].what, rc);
+        if (c) { pl_close(c); c = NULL; }
+    }
+}
+
 int main(void)
 {
     t1_open_and_caps();
@@ -1303,6 +1359,7 @@ int main(void)
     t15_xout_hop();
     t16_pipeline_matches_single();
     t17_prefill_overlap();
+    t18_tp_program_needs_tp_card();
 
     printf("\nSEAM_SELFTEST %s  (%d checks, %d failed)\n",
            fails ? "FAIL" : "PASS", checks, fails);

@@ -406,6 +406,10 @@ extern "C" {
                                               * row from HBM (hbm.norm_const_*);
                                               * an image without norm rows would
                                               * feed it garbage gains (2026-09-24). */
+#define FK33_CAP_TP               (1u << 8)  /* a TP phase 1 card (llama_top TP_RES3 +
+                                              * TP_EMU, rtl/fk33_seam.vhd CAP_TP): it runs
+                                              * ONLY a TP program (FLG_TP steps) and a
+                                              * card without it runs NONE (2026-12-05). */
 #define FK33_CAP_ENG_KV_BASE      (1u << 5)  /* C's KV base is a register
                                               * (FK33_SEAM_KVK_LO/HI, KVV_LO/HI)
                                               * FK33_SEAM_KV_MAXPOS exists.

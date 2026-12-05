@@ -1973,10 +1973,21 @@ def test_tp_lever_off_identity_teeth_an_unset_stamp_row_moves_every_output(monke
         assert _sha16(t) != _TP_OFF_SHA[("n2on", kind)], kind
 
 
-def test_tp_lever_on_differs_in_the_stamp_and_the_model_package_only():
+# 2026-12-05: the TP card's seam windows and CAPS bit 8 (gen_jc_card.seam_tp_lines), set and
+# read back on the seam cell, under the lever only
+_TP_SEAM = ["set_property CONFIG.DESC_WORDS {8192} [get_bd_cells fk33_seam_0]",
+            "set_property CONFIG.REL_ENT {1024} [get_bd_cells fk33_seam_0]",
+            "set_property CONFIG.CAP_TP {1} [get_bd_cells fk33_seam_0]",
+            "jcc_want fk33_seam_0 DESC_WORDS 8192",
+            "jcc_want fk33_seam_0 REL_ENT 1024",
+            "jcc_want fk33_seam_0 CAP_TP 1"]
+
+
+def test_tp_lever_on_differs_in_the_stamp_the_model_package_and_the_seam_windows_only():
     # TP_RES3 / TP_EMU reach the card top through gen_fk33_card.py (FK33_TP_LEVERS); in
-    # gen_jc_card.py's own outputs the lever is a stamp row plus the BD's model package, which
-    # is the TP die's half shape (model_cfg_pkg_QWEN38_27B_TP2.vhd)
+    # gen_jc_card.py's own outputs the lever is a stamp row, the BD's model package, which
+    # is the TP die's half shape (model_cfg_pkg_QWEN38_27B_TP2.vhd), and the seam's program
+    # windows plus CAP_TP (2026-12-05)
     on, off = _outputs(dict(_N2ON, JC_TP_LEVERS="1")), _outputs(_N2ON)
     for kind in on:
         a, b = off[kind].split("\n"), on[kind].split("\n")
@@ -1984,8 +1995,13 @@ def test_tp_lever_on_differs_in_the_stamp_and_the_model_package_only():
         removed = [l for l in a if l not in b]
         code = [l for l in added + removed if not re.match(r"^(#|--)", l)]
         if kind == "tcl":
-            assert code and all("model_cfg_pkg_QWEN38_27B" in l for l in code), code
+            pkg = [l for l in code if l not in _TP_SEAM]
+            assert pkg and all("model_cfg_pkg_QWEN38_27B" in l for l in pkg), pkg
             assert any("model_cfg_pkg_QWEN38_27B_TP2.vhd" in l for l in added), added
+            assert [l for l in added if l in _TP_SEAM] == _TP_SEAM, added
+            # the read-back follows the seam's creation and the window settings
+            assert b.index(_TP_SEAM[3]) > b.index(_TP_SEAM[0]) > min(
+                i for i, l in enumerate(b) if "create_bd_cell -type module -reference fk33_seam" in l)
         else:
             assert code == [], (kind, code)
         assert any(re.search(r"env\s+JC_TP_LEVERS\s*=\s*1$", l) for l in added), (kind, added)
@@ -2012,3 +2028,43 @@ def test_tp_lever_reaches_jc_card_env_and_pcieep_env_and_needs_bg_levers():
         with pytest.raises(SystemExit) as e:
             G.tp_levers(bad)
         assert msg in str(e.value), (bad, e.value)
+
+
+# ---- 2026-12-05: the TP card's capacities, pinned to the program the generator emits ---------
+def _tp_programs():
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import gen_layer_program as GL
+    s = GL.QWEN38_27B_TP2
+    out = []
+    for rng, lm in (((0, 32), False), ((33, 63), True)):
+        st = GL.build_plan(s, lm_windows=GL.lmhead_windows(s), blocks=rng, lmhead=lm, tp_emu=True)
+        out.append((len(st), sum(1 for x in st if x.opcode == GL.OP_A_JOB)))
+    return out
+
+
+def test_tp_seam_windows_hold_both_dies_tp_programs_and_the_default_does_not():
+    progs = _tp_programs()
+    assert progs == [(877, 612), (837, 587)], progs          # MEASURED 2026-12-05
+    steps = max(n for n, _ in progs)
+    assert steps <= G.TP_SEAM_STEPS < 2 ** 11                # STEP_W 11 (rtl/fk33_seam.vhd)
+    assert 8 * G.TP_SEAM_STEPS * 2 < 2 ** 16                 # WIN_ADDR / d_raddr are 16 bits
+    # the default seam (REL_ENT 576, rtl/fk33_seam.vhd) would refuse the TP program at GO
+    seam = _read(os.path.join(REPO, "rtl", "fk33_seam.vhd"))
+    rel = int(re.search(r"REL_ENT\s*:\s*positive\s*:=\s*(\d+)", seam).group(1))
+    dw = int(re.search(r"DESC_WORDS\s*:\s*positive\s*:=\s*(\d+)", seam).group(1))
+    assert (rel, dw) == (576, 4608) and steps > rel
+
+
+def test_tp_a_n_jobs_covers_the_tp_program_and_the_card_default_does_not():
+    import importlib.util
+    progs = _tp_programs()
+    src = _read(os.path.join(REPO, "hw", "fk33", "gen_fk33_card.py"))
+    n = int(re.search(r"^TP_A_N_JOBS = (\d+)$", src, re.M).group(1))
+    assert n == max(j for _, j in progs) == 612
+    top = _read(os.path.join(REPO, "tools", "gen_cardtop.py"))
+    assert re.search(r"A_N_JOBS : positive := 311;", top)        # the levers-off default
+    assert '"--generic", "A_N_JOBS=%d" % TP_A_N_JOBS' in src
+    # bound only under the lever: the line sits inside the `if TP_LEVERS_ENV == "1":` block
+    blk = src[src.index("TP_A_N_JOBS = 612"):]
+    blk = blk[:blk.index("\n\n")]
+    assert 'if TP_LEVERS_ENV == "1":' in blk and "A_N_JOBS=%d" in blk

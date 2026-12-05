@@ -43,6 +43,7 @@ HDR = os.path.join(REPO, "server", "fk33_seam.h")
 ENG_RTL = os.path.join(REPO, "rtl", "matvec_int4_desc_pkg.vhd")
 CARD_GEN = os.path.join(REPO, "hw", "fk33", "gen_fk33_card.py")
 PCIEEP_GEN = os.path.join(REPO, "hw", "fk33", "gen_pcieep.py")
+JC_GEN = os.path.join(REPO, "hw", "jc", "card", "gen_jc_card.py")
 ENG_HDR = os.path.join(REPO, "hw", "fk33", "host", "fk33_regs.h")
 
 # RTL name -> host name, where the two sides spell the same register differently.
@@ -301,6 +302,30 @@ def main():
         else:
             rows.append(("ok", "CAPS:NORM_HBM",
                          "bit 7 from the CAP_NORM_HBM generic (default 0), set by gen_pcieep from the card"))
+
+    # --- CAPS bit 8, TP (2026-12-05, TP phase 1).  The same form as bit 7: cleared by the
+    # static constant, OR'd in at the read from the CAP_TP generic (default 0), and set only
+    # by hw/jc/card/gen_jc_card.py under JC_TP_LEVERS=1 (the TP card is the Jungle Cat's).
+    if caps is not None and bits:
+        bit = bits.get("TP")
+        seam_src = open(RTL).read() if os.path.exists(RTL) else ""
+        try:
+            jgen = open(JC_GEN).read()
+        except OSError:
+            jgen = ""
+        g_ok = bool(re.search(r"CAP_TP\s*:\s*natural\s*:=\s*0\s*;", seam_src))
+        or_ok = bool(re.search(r"if\s+CAP_TP\s*=\s*1\s+then\s+rv\(8\)\s*:=\s*'1'", seam_src))
+        set_ok = "CAP_TP" in jgen
+        if bit is None:
+            rows.append(("REFUSED", "CAPS:TP", "host defines no FK33_CAP_TP")); fail += 1
+        elif bit != (1 << 8) or (caps & bit) or not (g_ok and or_ok and set_ok):
+            rows.append(("REFUSED", "CAPS:TP",
+                         "host bit %#x (want 0x100), static CAPS_FLAGS_V %s it, seam generic "
+                         "default-0 %s, OR at read %s, gen_jc_card sets it %s"
+                         % (bit, "SETS" if caps & bit else "clears", g_ok, or_ok, set_ok))); fail += 1
+        else:
+            rows.append(("ok", "CAPS:TP",
+                         "bit 8 from the CAP_TP generic (default 0), set by gen_jc_card under JC_TP_LEVERS"))
 
     for verdict, name, why in rows:
         print("  %-8s %-14s %s" % (verdict, name, why))
