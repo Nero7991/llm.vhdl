@@ -5399,12 +5399,13 @@ def n1_levers_teeth():
         e = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
         for k in ("FK33_A_LEVERS", "FK33_B_LEVERS", "FK33_SWG_LEVERS", "FK33_NORM_LEVERS",
                   "FK33_BW_LEVERS", "FK33_CW_LEVERS", "FK33_BG_LEVERS", "FK33_TP_LEVERS",
-                  JC_IMPORT_MARKER):
+                  "FK33_TP_LINK", JC_IMPORT_MARKER):
             e.pop(k, None)
         return e
 
     for lv, gen in (("FK33_BW_LEVERS", "B_GRP_WIDE"), ("FK33_CW_LEVERS", "C_GRP_WIDE"),
-                    ("FK33_BG_LEVERS", "B_BG_MOVE"), ("FK33_TP_LEVERS", "TP_RES3")):
+                    ("FK33_BG_LEVERS", "B_BG_MOVE"), ("FK33_TP_LEVERS", "TP_RES3"),
+                    ("FK33_TP_LINK", "TP_LINK")):
         tmp = tempfile.mkdtemp(prefix="n1leversteeth_")
         r = subprocess.run([sys.executable, me, "--emit-to", tmp],
                            env=dict(_clean(), **{lv: "1"}, **base),
@@ -5424,9 +5425,11 @@ def n1_levers_teeth():
         shutil.copytree(os.path.join(REPO, "hw", "fk33"), os.path.join(root, "hw", "fk33"),
                         ignore=shutil.ignore_patterns("results", "__pycache__"))
         lvs = {"FK33_B_LEVERS": "1", "FK33_SWG_LEVERS": "1", "FK33_NORM_LEVERS": "1", lv: "1"}
-        if lv == "FK33_TP_LEVERS":
+        if lv in ("FK33_TP_LEVERS", "FK33_TP_LINK"):
             # the TP lever is built on the N2 card at the TP die's half shape
             lvs.update(FK33_BG_LEVERS="1", FK33_MODEL="QWEN38_27B_TP2")
+        if lv == "FK33_TP_LINK":
+            lvs.update(FK33_TP_LEVERS="1")        # the phase 3 lever is built on the phase 1 shape
         r = subprocess.run([sys.executable, os.path.join(root, "hw", "fk33", "gen_fk33_card.py")],
                            cwd=root, env=dict(_clean(), **lvs),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
