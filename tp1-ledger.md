@@ -324,3 +324,15 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   v_res3 re-run on the merged tree (last run 2026-12-04 on the pre-merge tree).
   sim/check_elab_rows.py reports one unaccounted arm, HAS_PRB=false on jc_pwr_ctl, which is the
   idle-power track's and identical on jc-card 96714eb8 (not this track's).
+- MEASURED (2026-12-05, GHDL, sim/mutate_tp_link.sh from a git-archive snapshot of 4a0dd775,
+  scratch/tp1/mtl/mutate_20261205_010935_568293): rows=22 mismatches=0 after the 7-lane change
+  and the schematic correction.  C1/C2/C3 PASS (tb_tp_link 106 checks, _2l 46, _full 38);
+  M1, M2a, M2b, M3, M4, M5, M5b, M6, M7 (2l), M8, M9, M10 KILLED; M1_2l and M7_1l SURVIVED as
+  declared; attribution controls A1-A4 SURVIVED and A5 KILLED, as declared.  Closes open item 4.
+- NOT DONE (item 5 second half): the bench that kills P5_no_rx_barrier / P6_free_at_accept.
+  Their survival on tb_llama_top_tp says no TP program can make VEC_RES3 start before the
+  half-1 RX write lands under today's sequencer, so a kill needs a stimulus outside the program:
+  ESTIMATE of the cheapest one, a simulation-only llama_top generic (default 0) delaying
+  rx_valid's set after A's done by N cycles, under which P5 lets VEC_RES3 add a stale slot (the
+  C value check sees it) and P6 frees the slot before done.  It is live in phase 3 (tp_link
+  fills RX asynchronously); left open for that phase.
