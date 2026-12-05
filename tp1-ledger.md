@@ -189,3 +189,7 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   tp F 2 D 0.0399 R 7.228e-03, hard flips 0: GATE_AMENDED_PASS tp (legs a, b; leg c NOT RUN).
   Teeth: tp:pbits12 (F 14, D 0.0804, 2 hard flips) and tp:pbits10 (F 34, D 0.1702, 4 hard flips)
   both GATE_AMENDED_FAIL, so the gate has teeth at this n.
+- Existing rows (Task 10 "every existing row unchanged"; MEASURED, GHDL --jobs 1, snapshot of
+  578708aa, scratch/tp1/chain3): `--only tb_fk33_cardtop` PASS 6 FAIL 0; `--only tb_llama_top`
+  PASS 40 FAIL 0 (every pinned landmark row, plus tb_llama_top_dtbl and tb_llama_top_tp).
+  Earlier on the same day (scratch/tp1/chain2): tb_seq_vec_res* PASS 2, tp_link rows PASS 5.
