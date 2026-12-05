@@ -22,6 +22,13 @@
 --     value comparisons (elements, o_exp, o_shift, o_sat) are skipped and everything else
 --     runs, so a mutant that FAILS with CHECK and PASSES without it was killed by the value
 --     oracle and not by a structural check.
+--   * `SWAP_Y` (default false; TP phase 3 plan 2026-12-05 Task 5, addendum open item 1).  true
+--     loads every THREE-operand case with y0 and y1 exchanged (the e memory gets y1 and
+--     i_exp_e = e1; the y memory gets y0 and i_exp_y = e0) against the SAME golden.  Phase 3's
+--     die 1 adds (X, own = half 1, peer = half 0) where phase 1 added (X, half 0, half 1), so
+--     the bit-for-bit oracle on die 1 needs the RTL to be order-invariant in y0 / y1; the C
+--     reference is (O8), and this is the RTL's check.  Two-operand cases are not swapped
+--     (their y1 line is junk by design).  Gate row: sim/tb_vres3_swapy.vhd.
 --
 -- The vector file is GENERATED (ref/seq_vec_res3_vec.c, file mode; sim/regress.sh builds it
 -- into the row's workdir), never committed.
@@ -62,6 +69,7 @@ entity tb_seq_vec_res3 is
     -- sweep at both signs.
     POISON : integer := 21845;   -- 0x5555, not 0 and not full scale
     CHECK  : boolean := true;    -- false: the attribution control (no value compare)
+    SWAP_Y : boolean := false;   -- true: three-operand cases load y0 <-> y1 (same golden)
     VECS   : string := "seq_vec_res3_vec.txt" );
 end entity;
 
@@ -304,6 +312,13 @@ begin
     variable gv : std_logic_vector(LANES*MANT_W-1 downto 0);
     variable held : boolean;
     variable got  : integer;
+    variable swp  : boolean := false;
+    variable nswap : natural := 0;
+
+    function pick(c : boolean; a, b : integer) return integer is
+    begin
+      if c then return a; else return b; end if;
+    end function;
 
     procedure err_msg(msg : string) is
     begin
@@ -335,6 +350,8 @@ begin
       readline(fh, ln); for i in 0 to cn-1 loop read(ln, iv); vo(i) := iv; end loop;
 
       ng := (cn + LANES - 1) / LANES;
+      swp := SWAP_Y and cthree = 1;
+      if swp then nswap := nswap + 1; end if;
 
       -- ---- host load, LANES at a time.  The padding lanes of the final
       -- partial group get POISON, not zero: a masked lane folded into the
@@ -353,7 +370,7 @@ begin
         for i in 0 to LANES-1 loop
           if g*LANES + i < cn then
             gv((i+1)*MANT_W-1 downto i*MANT_W) :=
-              std_logic_vector(to_signed(ve(g*LANES+i), MANT_W));
+              std_logic_vector(to_signed(pick(swp, vy(g*LANES+i), ve(g*LANES+i)), MANT_W));
           else
             gv((i+1)*MANT_W-1 downto i*MANT_W) :=
               std_logic_vector(to_signed(POISON, MANT_W));
@@ -363,7 +380,7 @@ begin
         for i in 0 to LANES-1 loop
           if g*LANES + i < cn then
             gv((i+1)*MANT_W-1 downto i*MANT_W) :=
-              std_logic_vector(to_signed(vy(g*LANES+i), MANT_W));
+              std_logic_vector(to_signed(pick(swp, ve(g*LANES+i), vy(g*LANES+i)), MANT_W));
           else
             gv((i+1)*MANT_W-1 downto i*MANT_W) :=
               std_logic_vector(to_signed(POISON, MANT_W));
@@ -384,8 +401,8 @@ begin
       n_now   <= cn;
       i_n     <= to_unsigned(cn, ADDR_W);
       i_exp_x <= to_signed(cex, EXP_W);
-      i_exp_e <= to_signed(cee, EXP_W);
-      i_exp_y <= to_signed(cey, EXP_W);
+      i_exp_e <= to_signed(pick(swp, cey, cee), EXP_W);
+      i_exp_y <= to_signed(pick(swp, cee, cey), EXP_W);
       if cthree = 1 then i_three <= '1'; else i_three <= '0'; end if;
       start   <= '1';
       loop
@@ -559,11 +576,17 @@ begin
       err_msg("ZERO PROBE: a zero-length job emitted "
             & integer'image(n_write) & " write beats");
     end if;
+    -- SWAP_Y must actually have swapped something: a run that swapped no case is the
+    -- unswapped row under another name, and it must not pass as the symmetry check.
+    if SWAP_Y and nswap = 0 then
+      err_msg("SWAP_Y: no three-operand case was swapped");
+    end if;
     wait until rising_edge(clk);
 
     wait until rising_edge(clk);
     if fail = 0 then
-      report "tb_seq_vec_res3: PASS -- CHECK=" & boolean'image(CHECK) & ", "
+      report "tb_seq_vec_res3: PASS -- CHECK=" & boolean'image(CHECK) & ", SWAP_Y="
+           & boolean'image(SWAP_Y) & " (" & integer'image(nswap) & " cases swapped), "
            & integer'image(NCASE)
            & " cases bit-exact on every element, on o_exp, o_shift and o_sat, "
            & "with i_taken pulsing at every accept and the job ports poisoned "

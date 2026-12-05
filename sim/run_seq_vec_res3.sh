@@ -45,4 +45,7 @@ run "out of place, ack lagged"                      -gIN_PLACE=false -gACK_LAG=2
 run "padding poison NEGATIVE"                       -gPOISON=-21846
 run "LANES = 4"                                     -gLANES=4 -gACK_LAG=0
 run "LANES = 16"                                    -gLANES=16 -gACK_LAG=4
+run "SWAP_Y: y0 <-> y1 on every three-operand case" -gSWAP_Y=true
+run "SWAP_Y, out of place, ack lagged"              -gSWAP_Y=true -gIN_PLACE=false -gACK_LAG=20
+run "SWAP_Y, LANES = 4"                             -gSWAP_Y=true -gLANES=4 -gACK_LAG=0
 run "CONTROL: CHECK=false (no value compare)"       -gCHECK=false

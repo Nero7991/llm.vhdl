@@ -405,3 +405,81 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   Both surviving mutants of Task 18 are now killed. P5 is killed by an in-RTL check, not by the
   C oracle; with that check removed (P5b) a second in-RTL check kills it and the C oracle also
   marks every add that ran. Closes open item 6 of tp1-report.md.
+
+## 2026-12-05 (fifth agent): merges, gate rows, phase 3 Tasks 1 and 5
+
+- Merges: tpown (ba897ff9) and jc-card (e2ad1535) into tp1, both with no conflicts. MEASURED
+  after (pytest): hw/jc/card 557 pass, 4 fail (test_exactly_once: test_ooc27_real_run_...,
+  test_card_real_run_..., test_ooc27_passes_an_absolute_vivado_..., test_card_passes_an_absolute_
+  vivado_...; "JCOOC27_FAIL another Vivado is already running", the live card build, PID 666082:
+  environmental); hw/jc/host 93, hw/jc/a450 34, hw/jc/b225 51, tools 938 pass.
+  gen_cardtop --check --bench OK; check_elab_rows ELABROWS PASS.
+- Gate rows on the merged tree (GHDL --jobs 1, git-archive snapshot of e2ad1535,
+  scratch/tp1/gate_e2ad): `--only tb_fk33_cardtop` OVERALL PASS 6 FAIL 0 NOVERDICT 0 TIMEOUT 0
+  BUILD-ERROR 0 NOCHECK 0 SKIPPED 0; `--only tb_llama_top` OVERALL PASS 41 FAIL 0 NOVERDICT 0
+  TIMEOUT 0 BUILD-ERROR 0 NOCHECK 0 SKIPPED 0 (includes tb_llama_top_tp, _dtbl, _rxrace).
+  This covers the regenerated rtl/fk33_llama_top.vhd and sim/tb_fk33_cardtop_ident.vhd.
+- PHASE 3 TASK 1 (generator `--tp-die d`, 913848e9). MEASURED by build_plan on 27b_tp2, all 64
+  blocks: die 0 985 steps, 599 A jobs, 7 LM windows (120,960 rows); die 1 986 steps, 600 A jobs,
+  8 LM windows (127,360 rows); 257 FLG_TP steps each (128 partials + 128 VEC_RES3 + END_TOKEN).
+  The plan's ESTIMATE of ~1,040 steps was wrong: its "tails of 59 / 71" are not phase 1's tails
+  (MEASURED: die A's tail is 1 step, END_TOKEN; die B's is 17: norm, 15 windows, END_TOKEN).
+  976 block steps + 1 + windows + 1 fits REL_ENT 1024 with 38 / 39 to spare, and A jobs fit
+  A_N_JOBS 612.
+- Ruling: phase 3 keeps the phase 1 seam windows (REL_ENT 1024, DESC_WORDS 8192); no 2048 lever.
+  Why: MEASURED 986 <= 1024. Cost if wrong: a program grown by > 38 steps (e.g. X_KEEP does not
+  add steps; pad norms would) is refused at GO with EC_NSTEP, visibly.
+- Ruling: LM split at row 120,960 (die 0 windows 0..6, die 1 windows 7..14), the phase 1 window
+  boundary minimising the larger die's rows (127,360 vs 138,240 for the other inner boundary).
+  A split off a boundary is refused (LayerError / CLI exit). Why: every LM job stays a phase 1 job
+  byte for byte (section O item 1). The sim shape (one window of 128) is re-tiled to two windows
+  of 64 under --tp-die, so the sim tp3 tables' LM jobs are NOT phase 1's sim LM job (RAW out_mode,
+  one exponent: the argmax over the union is unchanged).
+- Ruling: the argmax hold is FLG_TP on END_TOKEN, ordinal 2*blocks (128), until Task 6 names
+  another bit. For Task 6: rtl/sampler_stream.vhd indexes by a running count from 0 per token
+  (`clr`), so die 1's local index must have its row base (120,960) added before the merge; the
+  merge rule is gen_layer_program.tp3_argmax_merge (larger value, tie to the lower global index).
+- Ruling: B / C ordinals on a phase 3 die are g / ao (no doubling); FLG_TP ordinals 2*blk+slot
+  with slots fixed at (0, 1) (tp_slots other than (0, 1) refused under tp_die).
+- ORACLE (ref/tp27b/tp3_interp.py; MEASURED, scratch/tp1/tp3i, seq_dcdc 6 positions, half
+  tensors from the two tp1 die images): blocks 0..63, die 0, die 1 and tp1_interp over phase 1's
+  program all EXACT against model.Stream('tp') after every block (64 of 64, 0 mantissas
+  differing), 128 exchanges, ordinal check and two-token parity clean; LM tail: merged argmax
+  [8678, 198, 2523, 264, 1007, 248046] equal to the whole-row first max at every position (both
+  dies' sides win at least once: 248046 is die 1's). 68 s, 760 MB peak. Note the interpreter's
+  VEC_RES3 on die 1 is the C library's vec_res3(X, y1, y0): this tests the C reference's
+  symmetry; the RTL's is Task 5.
+- Program mutants (tp3_interp --mutate, blocks 0:3 + LM tail): halves_swapped KILLED (B ordinal
+  implies half 0, inputs from half 1's tensors); ord_off_by_block KILLED (exchange 0 stamped 2);
+  odd_xchg KILLED (parity: token 1's first exchange is global 9, slot 0); no_hold KILLED (END_TOKEN
+  without FLG_TP); rx_job KILLED (FLG_TP A job to R_NONE refused); tie_rev SURVIVED on real logits
+  (no tie exists in 6 positions; KILLED by the constructed tie in
+  tools/test_tp_program.py::test_tp3_argmax_merge_tie); LM split off a window boundary refused by
+  the generator (test_tp3_lm_split_refusals). Attribution: ord_off_by_block with
+  --no-ordinal-check SURVIVED (values identical: the ordinal check alone kills it); odd_xchg with
+  --no-parity-check SURVIVED and with --no-ordinal-check KILLED (the parity pass alone kills it;
+  the per-token ordinal check cannot see it). tools pytest 944 pass (6 new tp3 tests).
+- PHASE 3 TASK 5 (VEC_RES3 operand symmetry). sim/tb_seq_vec_res3.vhd generic SWAP_Y (default
+  false): three-operand cases load y1 into the e memory / i_exp_e and y0 into the y memory /
+  i_exp_y against the unswapped golden; refuses a SWAP_Y run that swapped nothing. Gate row
+  sim/tb_vres3_swapy.vhd (wrapper, SWAP_Y true). MEASURED (snapshot of 913848e9 + these files,
+  scratch/tp1/swapy): `--only tb_vres3_swapy` OVERALL PASS 1 (49 cases swapped); `--only
+  tb_seq_vec_res3` OVERALL PASS 1; sim/run_seq_vec_res3.sh 14 of 14 configurations PASS
+  (including SWAP_Y default, out of place ack 20, LANES 4). So the RTL is bit-identical under the
+  swap on every element, o_exp, o_shift and o_sat of the 49 three-operand vectors.
+- SWAP_Y teeth (scratch/tp1/swapy/mut_swapy.sh, each mutant unswapped / SWAP_Y / SWAP_Y with
+  CHECK=false): S0_clean PASS/PASS/PASS; A1_y_clamp_shmax3p1 (the plan's mutant: y shifted
+  SHMAX3+1 when it is the clamped minimum) FAIL/FAIL/PASS, KILLED by both rows, NOT the plan's
+  "passes the unswapped row": vectors 29, 31, 39, 41, 58 already clamp y1 as the minimum;
+  A2_y_left9_as8 PASS/FAIL/PASS and A3_e_left13_as12 PASS/FAIL/PASS: KILLED only by SWAP_Y, by
+  the value oracle. Chosen from the MEASURED coverage asymmetry of the 64-case vector file
+  (left shifts 5, 8, 9 and right 7, 12, 17, 19 reach y0 only; 3, 7, 13 and right 3, 4, 6, 16 y1
+  only): an operand-specific shifter defect at one of those amounts survives the unswapped row.
+- Task 2 input (MEASURED from the tp1 images' tp_halves.json): half d of all 64 blocks is
+  6,938,361,856 B on each die (496 files). Plus die 1's LM rows (127,360 of 248,320 x
+  715,313,152 B = ~366.9 MB DERIVED) and the replicated embedding (715,313,152 B) = ~8.02 GB of
+  8,589,934,592 B before arenas; KV at 16 ordinals x 1,088 B x 16,384 positions = 285 MB DERIVED.
+  ~8.35 GB total, ~0.24 GB slack (ESTIMATE before placement). The spec's 7.13 GB DERIVED figure
+  for weights + embedding is low by ~0.9 GB. The half files can be HARD-LINKED from the tp1 die
+  images (same bytes, already value-checked by tp1_pack_check) instead of re-sliced.
+- NOT DONE: Task 2 (die images and gather placement), Tasks 3, 4, 6-11.
