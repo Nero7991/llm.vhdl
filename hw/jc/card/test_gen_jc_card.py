@@ -2068,3 +2068,87 @@ def test_tp_a_n_jobs_covers_the_tp_program_and_the_card_default_does_not():
     blk = src[src.index("TP_A_N_JOBS = 612"):]
     blk = blk[:blk.index("\n\n")]
     assert 'if TP_LEVERS_ENV == "1":' in blk and "A_N_JOBS=%d" in blk
+
+
+# ---- plan 2026-12-05-jc-tp-phase3 Task 7: JC_TP_LINK -------------------------------------------
+# sha256[:16] of every output of the TP phase 1 card (_N2ON + JC_TP_LEVERS=1) with the phase 3 knob
+# off, from the generator BEFORE this change (tp1 efcabcaf, MEASURED 2026-12-05 in a detached
+# worktree of that commit through its own helpers); with every pin above they pin each
+# JC_TP_LINK-off card.
+_TP1ON = dict(_N2ON, JC_TP_LEVERS="1")
+_TPL_OFF_SHA = {("tp1on", "tcl"): "bdf2376818d71653", ("tp1on", "xdc"): "a136cb8423461fd0",
+                ("tp1on", "top"): "3ac7f5d78d0e2a20"}
+_TPLON = dict(_TP1ON, JC_TP_LINK="1")
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_tp_link_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + list(_SWG_OFF_ENVS.items()) + [("swgon", _SWGON)]
+            + [("normon", _NORMON), ("n1on", _N1ON), ("n2on", _N2ON), ("tp1on", _TP1ON)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, JC_TP_LINK=value)
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA.get((name, kind))
+                    or _N2_OFF_SHA.get((name, kind)) or _TP_OFF_SHA.get((name, kind))
+                    or _TPL_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_tp_link_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs",
+                        lambda env=None: real(env) + [("env", "JC_TP_LINK", None)])
+    for kind, t in _outputs(_TP1ON).items():
+        assert _sha16(t) != _TPL_OFF_SHA[("tp1on", kind)], kind
+
+
+def test_tp_link_reaches_jc_card_env_and_the_stamp_and_needs_tp_levers_and_166_mhz():
+    assert G.tp_link({}) is False and G.tp_link(_TP1ON) is False
+    assert G.tp_link(_TPLON) is True
+    on, off = G.jc_card_env(_TPLON), G.jc_card_env(_TP1ON)
+    assert on.pop("FK33_TP_LINK") == "1" and on == off
+    assert ("env", "JC_TP_LINK", "1") in G.stamp_inputs(_TPLON)
+    assert all(n != "JC_TP_LINK" for _, n, _ in G.stamp_inputs(_TP1ON))
+    assert G.TP_LINK_MIN_MHZ == 166
+    assert G.tp_link(dict(_TPLON, JC_CLK_CORE_MHZ="166")) is True
+    for bad, msg in ((dict(_N2ON, JC_TP_LINK="1"), "JC_TP_LINK=1 needs JC_TP_LEVERS=1"),
+                     ({"JC_TP_LINK": "1"}, "needs"),
+                     (dict(_TPLON, JC_CLK_CORE_MHZ="165"), "JC_TP_LINK=1 needs JC_CLK_CORE_MHZ >= 166"),
+                     (dict(_TPLON, JC_CLK_CORE_MHZ="150"), "got 150"),
+                     (dict(_TP1ON, JC_TP_LINK="2"), "JC_TP_LINK='2'; it is 0 or 1")):
+        with pytest.raises(SystemExit) as e:
+            G.tp_link(bad)
+        assert msg in str(e.value), (bad, e.value)
+
+
+def test_tp_link_seam_lines_add_cap_tp3_only_under_the_knob():
+    on, off = G.seam_tp_lines(P, _TPLON), G.seam_tp_lines(P, _TP1ON)
+    assert [l for l in on if l not in off] == [
+        "# JC_TP_LINK=1: CAPS_FLAGS bit 9 reports a TP phase 3 card (CAP_TP3).",
+        "set_property CONFIG.CAP_TP3 {1} [get_bd_cells fk33_seam_0]",
+        "jcc_want fk33_seam_0 CAP_TP3 1"]
+    assert [l for l in off if l not in on] == []
+    assert all("CAP_TP3" not in l for l in off)
+
+
+def _tp3_programs():
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import gen_layer_program as GL
+    s = GL.QWEN38_27B_TP2
+    out = []
+    for d in (0, 1):
+        st = GL.build_plan(s, lm_windows=GL.lmhead_windows(s), blocks=(0, s.blocks - 1),
+                           lmhead=True, tp_emu=False, tp_die=d)
+        out.append((len(st), sum(1 for x in st if x.opcode == GL.OP_A_JOB)))
+    return out
+
+
+def test_tp_link_seam_windows_hold_both_dies_phase3_programs():
+    # plan Task 7 "the seam windows from Task 1's MEASURED step count": 985 / 986 steps, 599 / 600
+    # A jobs (MEASURED 2026-12-05, tp1-ledger fifth agent); the phase 1 windows (1024) hold them
+    progs = _tp3_programs()
+    assert progs == [(985, 599), (986, 600)], progs
+    assert max(n for n, _ in progs) <= G.TP_SEAM_STEPS
+    src = _read(os.path.join(REPO, "hw", "fk33", "gen_fk33_card.py"))
+    assert max(j for _, j in progs) <= int(re.search(r"^TP_A_N_JOBS = (\d+)$", src, re.M).group(1))

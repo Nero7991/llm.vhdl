@@ -836,3 +836,79 @@ the end is exact.
   emulation plan of the same shape (a die A job with no emulation counterpart is refused).
   Test with teeth: tools/test_tp_program.py::test_tp3_die_tables_stamp_like_phase1 reads the
   committed tables; it failed on the old ones (28 / 35, 35 / 35) and passes on the new.
+
+## 2026-12-05 (ninth agent): phase 3 Task 7, card integration (part 1: knobs, CAPS, host, checks)
+
+- MEASURED (Vivado 2023.2 IP generation only, no hardware; scratch/tp1/t7/ipgen, run while no other
+  Vivado was present): a single-lane TX/RX_Simplex Aurora 64B66B core at the card's configuration on
+  GTYE4_CHANNEL_X0Y2 (the second channel of quad X0Y0), SupportLevel 1 and SupportLevel 0.
+  (1) OPEN ITEM 1 ANSWERED: the core has ONE user clock, `user_clk_out` = its clock module's output
+  from the GT's TXOUTCLK (lane 0's, `aur_*_support.v`: CLOCK_MODULE .CLK(tx_out_clk) -> USER_CLK),
+  used by both the TX and the RX simplex sides (the RX side crosses inside the core, CBCC).  So
+  aur_tx_clk(k) = aur_rx_clk(k) = that core's user_clk_out; it is NOT a recovered clock, and every
+  core's user clock is the same frequency (all QPLLs take the one gtg_clk).  (2) NEW, NOT IN THE PLAN:
+  SupportLevel 1 puts a GTYE4_COMMON (QPLL) inside every core (C_PLL_TYPE LCPLL; 165 GTYE4_COMMON
+  mentions in the SL1 netlist, 0 in the SL0 one).  Channels 0..14 even are TWO cores per quad and a
+  quad has ONE COMMON site, so eight SL1 cores cannot place.  The SL0 core takes the quad's QPLL
+  (`gt_qpllclk_quad1_in`, `gt_qpllrefclk_quad1_in`, `gt_qplllock_quad1_in`, `gt_qpllrefclklost_quad1`,
+  `refclk1_in`) and its clocks (`user_clk`, `sync_clk`, `mmcm_not_locked`) as inputs, which the SL1
+  core of the same quad exports (`gt_qpll*_quad1_out`, `gt_refclk1_out`, `user_clk_out`,
+  `sync_clk_out`, `mmcm_not_locked_out`).  So the card needs, per quad q, an SL1 core on channel 4q
+  and an SL0 core on 4q+2 sharing its COMMON and its user clock: FOUR user clocks, one per quad.
+  (3) aurora_cfg.tcl's C_GT_LOC mapping (`C_GT_LOC_<row+1> = lane+1`) is wrong for a core that does
+  not start at row 0: X0Y4 refused it (IP_Flow 19-3461 "C_GT_LOC_5 valid values 5, X"); X0Y2 took it
+  and read back C_GT_LOC_1=1, C_GT_LOC_3=X while the generated XDC placed the channel at
+  GTYE4_CHANNEL_X0Y2 (from C_START_LANE).  The card's existing X0Y0 core is unaffected.
+- MEASURED (PROVENANCE.txt of jccard_n1a, jccard_n2a, jccard_ip5, jccard_tp1a, jccard_tp1b):
+  EVERY Jungle Cat card is built at clk_core_mhz=125 (A at 400 on aclk_a, B at 200 on bclk), and the
+  phase 1 TP card closed at WNS +0.033 ns on clk_core at 125 MHz.  The plan's D1 floor (clk_core >=
+  166, implemented below as briefed) assumed clk_core 200.  CONSEQUENCE: a JC_TP_LINK card is refused
+  at the card's measured clock, and closing clk_core at 166 is a large unmeasured timing step.  The
+  floor's premise also looks too strong: the RX lane FIFO is fed by the PEER's tp_link, which emits
+  at most one beat per ITS clk_core cycle (the same bitstream, the same nominal clock), so the
+  long-term RX rate is bounded by clk_core, not by the 161.13 MHz user clock; the burst above that is
+  bounded by the peer's TX FIFO depth (a down-time backlog drained at 161.13).  NOT VERIFIED (no bench
+  at clk_core < user clock exists: Task 4's ran clk 200 vs lanes 161.13).  Ruling: the floor stays as
+  briefed (it refuses visibly; removing it could build a card that overflows silently); the question
+  is the main session's before Task 11: either close clk_core >= 166 on the TP2 card, or lower the
+  floor after a tb_tp_card_link case at clk 125 / lanes 161.13 with RX depth >= TX depth + margin
+  passes (and record that ruling here).
+- Knob JC_TP_LINK=1 (gen_jc_card.py tp_link(): needs JC_TP_LEVERS=1, refuses JC_CLK_CORE_MHZ < 166;
+  stamped only when set; jc_card_env adds FK33_TP_LINK=1; load_pcieep passes FK33_TP_LINK through the
+  JC import marker; gen_pcieep.py refuses FK33_TP_LINK outside that import like FK33_TP_LEVERS).
+  gen_fk33_card.py FK33_TP_LINK=1 (needs FK33_TP_LEVERS=1): TP_LINK => true INSTEAD OF TP_EMU,
+  TP_RES3 and A_N_JOBS 612 as phase 1; stamped only when set.
+- Seam: rtl/fk33_seam.vhd CAP_TP3 (natural, default 0) -> CAPS_FLAGS bit 9 OR'd at the read;
+  gen_jc_card seam_tp_lines sets CAP_TP3 1 (and reads it back) under JC_TP_LINK, with phase 1's
+  windows (REL_ENT 1024, DESC_WORDS 8192) and CAP_TP 1 kept: phase 3 programs are 985 / 986 steps and
+  599 / 600 A jobs (MEASURED by build_plan, now pinned by test_tp_link_seam_windows_hold_both_dies_
+  phase3_programs).  server/fk33_seam.h FK33_CAP_TP3; tools/check_seam_regs.py CAPS:TP3 row (its
+  FK33_CAP_ regex now admits digits: it read no TP3 before).
+- Host: server/pl_backend.c pl_open refuses, before writing anything, a phase 3 program (an END_TOKEN,
+  opcode 7, carrying FLG_TP) on a card without CAP_TP3, a program without it on a card with it, and
+  an RX job (opcode 0, FLG_TP, dst 0xFF) on a CAP_TP3 card.  Ruling: the phase 3 marker is the
+  END_TOKEN hold, not the ordinal stamp.  Why: phase 1's FLG_TP jobs carry ordinal stamps too (2g+s
+  at doubled ranges), so an ordinal test cannot tell the phases apart; the END_TOKEN hold exists only
+  in phase 3 (gen_layer_program emits it only under --tp-die).  MEASURED: SEAM_SELFTEST PASS 244
+  checks (T19, 8 cases); mutants (scratch/tp1/t7/srvmut) `off` 4 fails, `norx` 1, `opmask` ((op&7)==7)
+  1, `anydst` (any FLG_TP A job is an RX job) 2: all KILLED.
+- run_card.sh: JCCARD_TP_LINK line, refusals (needs JC_TP_LEVERS, clk >= 166, 0/1), the
+  JCCARD_TP_LINK_PLAN line (replaces phase 1's JCCARD_TP_PLAN under the knob), FK33_TP_LINK=1 into
+  gen_fk33_card, `-u FK33_TP_LINK` on both generator commands, jc_tp_link in PROVENANCE, and the knob
+  in the resume refusal list.
+- build_card.tcl: JC_TP_LINK from the BD GENSTAMP (refused without JC_TP_LEVERS or below 166 MHz),
+  phase 1's TP_EMU row skipped under it, jccard_levers.tcl jccard_tp_link_checks (fk33_llama_top
+  TP_LINK 1 and TP_EMU not 1; tok_loop HAS_LINK 0 in every elaboration, at least one; tp_card_link
+  NCORE 8, N_TX 4, N_RX 4, CYC_PER_US = clk_core; off: TP_LINK not 1, no HAS_LINK 0, no tp_card_link)
+  before the levers refusal, JCCARD_TP_LINK_LOG_OK.  Tests on REAL traces (the phase 1 top and
+  jccard_tp1b's jcc_tok_0.vds, new fixture testdata/vds_jccard_tp1b_tok.txt) with each bind its own
+  check, and the unanchored-module-regex mutant refused (control passes).
+- Identity pins (MEASURED in a detached worktree of efcabcaf through its own helpers): the phase 1
+  card wrapper jc27_tp 64930de9394fc6df; the phase 1 BD outputs tcl bdf2376818d71653, xdc
+  a136cb8423461fd0, top 3ac7f5d78d0e2a20; every earlier pin still passes with JC_TP_LINK unset or 0.
+- Tests (MEASURED): hw/jc/card + hw/fk33/test_gen_fk33_card.py 666 pass, 4 fail (test_exactly_once:
+  "another Vivado is already running", PID 2619405 = the Task 8 OOC run; environmental).
+  check_seam_regs 0 refused.  Dry run (JC_TP_LEVERS=1 JC_TP_LINK=1 on the N2 knob set, --clk-mhz
+  default 200): rc 0, `JCCARD_TP_LINK JC_TP_LINK=1`, `JCCARD_TP_LINK_PLAN model=QWEN38_27B_TP2
+  generics=TP_RES3:1,TP_LINK:1,TP_EMU:absent,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1,
+  CAP_TP3:1 aurora=8 channels=0,2,4,6,8,10,12,14 tok=HAS_LINK:false check=every_occurrence(refuse)`.

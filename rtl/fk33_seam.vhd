@@ -222,6 +222,12 @@ entity fk33_seam is
     -- half 1's partial with no fault) and a PP program to a TP card (half-shape regions).
     -- Same form as CAP_NORM_HBM: a natural 0/1, OR'd in at the read, default 0.
     CAP_TP : natural := 0;
+    -- CAPS_FLAGS bit 9 (2026-12-05, TP phase 3): 1 when the card is a phase 3 TP card (llama_top
+    -- TP_LINK: tp_link over the Aurora lanes, no TP_EMU; the Jungle Cat's JC_TP_LINK=1), so a host
+    -- refuses a phase 3 program (an END_TOKEN carrying FLG_TP, the argmax hold) on any other card,
+    -- and a program without it, or with an RX job, on this one.  A phase 3 card also reports
+    -- CAP_TP.  Same form as CAP_TP: a natural 0/1, OR'd in at the read, default 0.
+    CAP_TP3 : natural := 0;
     -- Positions this card can be at.  SEQ_POS is checked against the card's
     -- own next position, so a host that loses count is refused rather than
     -- silently attending over the wrong history.
@@ -529,6 +535,7 @@ architecture rtl of fk33_seam is
   -- bit 7 (2026-09-24): NOT in this constant.  It is the card's NORM_HBM, set
   -- per build through the CAP_NORM_HBM generic and OR'd in at the read.
   -- bit 8 (2026-12-05): NOT in this constant either.  The TP card (CAP_TP), OR'd in at the read.
+  -- bit 9 (2026-12-05): NOT in this constant either.  The phase 3 TP card (CAP_TP3), the same way.
   constant CAPS_FLAGS_V : std_logic_vector(31 downto 0) := x"0000007D";
 
   -- seam error codes, `server/fk33_seam.h`
@@ -1111,6 +1118,7 @@ begin
               rv := CAPS_FLAGS_V;
               if CAP_NORM_HBM = 1 then rv(7) := '1'; end if;
               if CAP_TP = 1 then rv(8) := '1'; end if;
+              if CAP_TP3 = 1 then rv(9) := '1'; end if;
             when A_STATUS     =>
               rv(0) := st_done;
               rv(1) := running or d_busy;

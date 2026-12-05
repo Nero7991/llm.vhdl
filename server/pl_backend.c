@@ -999,6 +999,43 @@ int pl_open(const pl_open_opts *o, pl_ctx **out)
                 pl_close(c); return -3;
             }
         }
+        /* THE PHASE 3 PROGRAM / PHASE 3 CARD AGREEMENT (2026-12-05, TP phase 3,
+         * plan 2026-12-05-jc-tp-phase3 Task 7).  A phase 3 program
+         * (tools/gen_layer_program.py --tp-die d) holds its END_TOKEN for the
+         * peer's argmax: that END_TOKEN (opcode 7) carries FLG_TP.  It has no RX
+         * job (an A job, opcode 0, with FLG_TP and dst R_NONE 0xFF: phase 1's
+         * stand-in for the link), and its FLG_TP jobs carry the ordinal stamp
+         * 2*blk + slot that tp_link checks.  A phase 1 card would run it with no
+         * peer (VEC_RES3 waits on an RX slot no job fills) and a phase 3 card
+         * runs a phase 1 program's RX jobs into err_tp.  The card says which it
+         * is: CAPS_FLAGS bit 9 (FK33_CAP_TP3).  Both directions refused, before
+         * anything is written; on a phase 3 card an RX job is refused too. */
+        {
+            int k, tp3_prog = 0, tp3_step = -1, rx_step = -1;
+            int tp3_card = (c->caps & FK33_CAP_TP3) ? 1 : 0;
+            for (k = 0; k < o->tbl_len && 16 * k < o->desc_words; k++) {
+                uint32_t w0 = o->desc_prog[16 * k];
+                uint32_t op = w0 & 0xFFu, fl = (w0 >> 8) & 0xFFu, dst = (w0 >> 24) & 0xFFu;
+                if (op == 7u && (fl & 0x80u) && tp3_step < 0) { tp3_prog = 1; tp3_step = k; }
+                if (op == 0u && (fl & 0x80u) && dst == 0xFFu && rx_step < 0) rx_step = k;
+            }
+            if (tp3_prog != tp3_card || (tp3_card && rx_step >= 0)) {
+                fprintf(stderr,
+                    "pl_open: REFUSED: the program is %s (%s) but the card's CAPS_FLAGS\n"
+                    "  0x%X %s FK33_CAP_TP3 (bit 9): this bitstream was built %s.\n"
+                    "  A phase 3 program runs only on a JC_TP_LINK=1 card and every other\n"
+                    "  program only on a card without it; nothing was written to the card.\n",
+                    tp3_prog ? "a TP phase 3 program" : "not a TP phase 3 program",
+                    tp3_prog ? "END_TOKEN with FLG_TP" : "no END_TOKEN with FLG_TP",
+                    c->caps, tp3_card ? "has" : "lacks",
+                    tp3_card ? "for TP phase 3 (TP_LINK)" : "without TP phase 3");
+                if (tp3_prog)
+                    fprintf(stderr, "  END_TOKEN with FLG_TP: step %d\n", tp3_step);
+                if (rx_step >= 0)
+                    fprintf(stderr, "  RX job (FLG_TP A job to R_NONE): step %d\n", rx_step);
+                pl_close(c); return -3;
+            }
+        }
         /* The windows are written once per model, not per token. */
         if (wr(c, FK33_SEAM_WIN_SEL, FK33_WIN_DESC)
             || wr(c, FK33_SEAM_WIN_ADDR, 0)) { pl_close(c); return -2; }

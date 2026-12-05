@@ -1381,7 +1381,9 @@ def _refuse_card_levers_mismatch(env=None):
                      ("FK33_CW_LEVERS", "unit C's adapter on the group ports (C_GRP_WIDE)"),
                      ("FK33_BG_LEVERS", "unit B's background state movers (B_BG_MOVE)"),
                      # plan 2026-12-03-jc-tp-phase1 Task 12: the TP phase 1 lever the same way
-                     ("FK33_TP_LEVERS", "TP phase 1, single-die emulation (TP_RES3, TP_EMU)")):
+                     ("FK33_TP_LEVERS", "TP phase 1, single-die emulation (TP_RES3, TP_EMU)"),
+                     # plan 2026-12-05-jc-tp-phase3 Task 7: the TP phase 3 lever the same way
+                     ("FK33_TP_LINK", "TP phase 3, the card link (TP_LINK)")):
         card_v = genstamp.value(rows, "env", lv, default=None)
         env_v = env.get(lv) or None
         if "1" in (card_v, env_v) and (env.get(JC_IMPORT_MARKER) or None) != "1":

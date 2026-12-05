@@ -731,10 +731,25 @@ if TP_LEVERS_ENV != "1" and MODEL_NAME == "QWEN38_27B_TP2":
 # a_job_counter and a_desc_adapter use ONLY as a bound (the descriptors live in HBM, 512 B each,
 # at the host-written arena base; u_index is 16 bits), so the cost is a 10-bit count.
 TP_A_N_JOBS = 612
+# THE TP PHASE 3 LEVER (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 7):
+# FK33_TP_LINK=1, on top of FK33_TP_LEVERS=1 (the half shape, TP_RES3, A_N_JOBS 612), binds
+# TP_LINK => true INSTEAD OF TP_EMU (each die runs B and C once per block at its own ordinal;
+# llama_top refuses TP_LINK with TP_EMU).  The card link wrapper's face (llama_top's tp_* and tpl_*
+# ports, internal on the levers-off card top) becomes ports of the wrapper only under this lever
+# (TP_FACE_OMIT below).  The Jungle Cat card only (gen_jc_card.py JC_TP_LINK).  STAMPED ONLY WHEN
+# SET, for FK33_SWG_LEVERS's reason.
+TP_LINK_ENV = os.environ.get("FK33_TP_LINK") or None
+if TP_LINK_ENV not in (None, "1"):
+    sys.exit("FK33_TP_LINK must be unset or 1, got %r" % TP_LINK_ENV)
+if TP_LINK_ENV == "1" and TP_LEVERS_ENV != "1":
+    sys.exit("FK33_TP_LINK=1 needs FK33_TP_LEVERS=1: the phase 3 card is the TP die's half shape "
+             "with TP_RES3 (JC_TP_LINK needs JC_TP_LEVERS=1)")
 if TP_LEVERS_ENV == "1":
     _i = ARGS.index("B_BG_MOVE=true")
-    ARGS[_i + 1:_i + 1] = ["--generic", "TP_RES3=true", "--generic", "TP_EMU=true",
-                           "--generic", "A_N_JOBS=%d" % TP_A_N_JOBS]
+    ARGS[_i + 1:_i + 1] = (["--generic", "TP_RES3=true"]
+                           + (["--generic", "TP_LINK=true"] if TP_LINK_ENV == "1"
+                              else ["--generic", "TP_EMU=true"])
+                           + ["--generic", "A_N_JOBS=%d" % TP_A_N_JOBS])
 
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
@@ -766,6 +781,8 @@ if BG_LEVERS_ENV == "1":                      # stamped only when set: see the N
     STAMP_INPUTS.append(("env", "FK33_BG_LEVERS", BG_LEVERS_ENV))
 if TP_LEVERS_ENV == "1":                      # stamped only when set: see the TP lever
     STAMP_INPUTS.append(("env", "FK33_TP_LEVERS", TP_LEVERS_ENV))
+if TP_LINK_ENV == "1":                        # stamped only when set: see the TP phase 3 lever
+    STAMP_INPUTS.append(("env", "FK33_TP_LINK", TP_LINK_ENV))
 
 
 def stamp_cmd(inputs):

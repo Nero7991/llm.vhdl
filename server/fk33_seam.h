@@ -410,6 +410,12 @@ extern "C" {
                                               * TP_EMU, rtl/fk33_seam.vhd CAP_TP): it runs
                                               * ONLY a TP program (FLG_TP steps) and a
                                               * card without it runs NONE (2026-12-05). */
+#define FK33_CAP_TP3              (1u << 9)  /* a TP phase 3 card (llama_top TP_LINK,
+                                              * rtl/fk33_seam.vhd CAP_TP3; it also reports
+                                              * FK33_CAP_TP): it runs ONLY a phase 3 program
+                                              * (an END_TOKEN with FLG_TP, the argmax hold,
+                                              * and no RX job) and a card without it runs
+                                              * none (2026-12-05). */
 #define FK33_CAP_ENG_KV_BASE      (1u << 5)  /* C's KV base is a register
                                               * (FK33_SEAM_KVK_LO/HI, KVV_LO/HI)
                                               * FK33_SEAM_KV_MAXPOS exists.

@@ -1,0 +1,16 @@
+INFO: [Synth 8-638] synthesizing module 'jc_tok_top' [SRC/rtl/jc_tok_top.vhd:114]
+	Parameter N_EMBD bound to: 5120 - type: integer 
+	Parameter NLANES bound to: 1 - type: integer 
+	Parameter HAS_GATHER bound to: 1 - type: bool 
+	Parameter TXPOL_MASK bound to: 0 - type: integer 
+	Parameter TOK_CONTINUE bound to: 0 - type: bool 
+	Parameter HAS_SYSMON bound to: 1 - type: bool 
+	Parameter SM_CLK_MHZ bound to: 125 - type: integer 
+	Parameter SM_POR_WAIT bound to: 1048576 - type: integer 
+INFO: [Synth 8-638] synthesizing module 'tok_loop' [SRC/rtl/tok_loop.vhd:96]
+	Parameter N_EMBD bound to: 5120 - type: integer 
+	Parameter HAS_GATHER bound to: 1 - type: bool 
+	Parameter HAS_LINK bound to: 1 - type: bool 
+	Parameter NLANES bound to: 1 - type: integer 
+	Parameter CONTINUE bound to: 0 - type: bool 
+INFO: [Synth 8-256] done synthesizing module 'tok_loop' (0#1) [SRC/rtl/tok_loop.vhd:96]

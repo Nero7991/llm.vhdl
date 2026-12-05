@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TP_LINK JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -394,7 +394,22 @@ if [ "${JC_TP_LEVERS:-0}" = 1 ]; then
   # the die images exist (pack_model_fk33.py --tp-emu-from, tp_pack.py --gdn-const; the
   # program from gen_layer_program.py --shape 27b_tp2 --tp-emu with the TP manifest).
   FK33_MODEL_EFF=QWEN38_27B_TP2
-  echo "JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1 check=every_occurrence(refuse) seq_vec_res=RES3:1"
+  if [ "${JC_TP_LINK:-0}" != 1 ]; then
+    echo "JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1 check=every_occurrence(refuse) seq_vec_res=RES3:1"
+  fi
+fi
+# plan 2026-12-05-jc-tp-phase3 Task 7: TP phase 3, the card link (FK33_TP_LINK=1: TP_LINK=true
+# INSTEAD OF TP_EMU on the half shape; eight Aurora 64B66B cores on GT channels 0..14 even, the
+# card link wrapper rtl/tp_card_link.vhd; tok_loop without its link).  Needs JC_TP_LEVERS=1 and
+# clk_core >= 166 MHz (the Aurora RX side has no tready: a tp_link slower than the 161.13 MHz user
+# clock overflows the lane FIFO).  A phase 3 card runs ONLY a phase 3 program
+# (gen_layer_program --tp-die d; pl_open refuses the rest by CAPS_FLAGS bit 9).
+[ "$RESUME" = 1 ] || echo "JCCARD_TP_LINK JC_TP_LINK=${JC_TP_LINK:-(unset)}"
+case "${JC_TP_LINK:-0}" in 0|1) ;; *) jccard_fail "JC_TP_LINK=${JC_TP_LINK} is 0 or 1" ;; esac
+if [ "${JC_TP_LINK:-0}" = 1 ]; then
+  [ "${JC_TP_LEVERS:-0}" = 1 ] || jccard_fail "JC_TP_LINK=1 needs JC_TP_LEVERS=1 (the phase 3 card is the TP die's half shape with TP_RES3)"
+  [ "$CLK_CORE_MHZ" -ge 166 ] || jccard_fail "JC_TP_LINK=1 needs clk_core >= 166 MHz (got $CLK_CORE_MHZ): the Aurora RX side has no tready, a slower tp_link overflows the lane FIFO"
+  echo "JCCARD_TP_LINK_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_LINK:1,TP_EMU:absent,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1,CAP_TP3:1 aurora=8 channels=0,2,4,6,8,10,12,14 tok=HAS_LINK:false check=every_occurrence(refuse)"
 fi
 # 2026-12-03 (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md): the token loop's
 # CONTINUE mode (tok_loop VERSION 2: START_POS, CTRL bit 5, RUN_COUNT; the prompt cache), the
@@ -541,6 +556,7 @@ else
     echo "jc_ah_levers=${JC_AH_LEVERS:-(unset)}"
     echo "jc_bg_levers=${JC_BG_LEVERS:-(unset)}"
     echo "jc_tp_levers=${JC_TP_LEVERS:-(unset)}"
+    echo "jc_tp_link=${JC_TP_LINK:-(unset)}"
     echo "jc_tok_cont=${JC_TOK_CONT:-(unset)}"
     echo "jc_sysmon=${JC_SYSMON:-(unset)}"
     echo "jc_idle_pwr=${JC_IDLE_PWR:-(unset)}"
@@ -585,11 +601,13 @@ FK33_N1_LEVERS_SET=()
 [ "${JC_BG_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_BG_LEVERS=1)
 # JC_TP_LEVERS=1 adds FK33_TP_LEVERS=1 and the half-shape model (plan 2026-12-03-jc-tp-phase1)
 [ "${JC_TP_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_TP_LEVERS=1)
+# JC_TP_LINK=1 adds FK33_TP_LINK=1 (plan 2026-12-05-jc-tp-phase3 Task 7)
+[ "${JC_TP_LINK:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_TP_LINK=1)
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
   -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG \
   -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS \
-  -u FK33_TP_LEVERS \
+  -u FK33_TP_LEVERS -u FK33_TP_LINK \
   FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=$FK33_MODEL_EFF "${FK33_A_LEVERS_SET[@]}" \
   "${FK33_B_LEVERS_SET[@]}" "${FK33_SWG_LEVERS_SET[@]}" "${FK33_NORM_LEVERS_SET[@]}" \
   "${FK33_N1_LEVERS_SET[@]}" \
@@ -598,7 +616,7 @@ GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS \
   -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
   -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS \
-  -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS -u FK33_TP_LEVERS \
+  -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS -u FK33_TP_LEVERS -u FK33_TP_LINK \
   JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"

@@ -1541,3 +1541,72 @@ def test_tp_lever_real_build_is_no_longer_refused_and_names_the_capacities():
     assert 'jccard_fail "JC_TP_LEVERS=1: the TP image plumbing' not in t
     assert ("JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1,A_N_JOBS:612 "
             "seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1") in t
+
+
+# ---- plan 2026-12-05-jc-tp-phase3 Task 7: JC_TP_LINK ------------------------------------------
+_TP1_ON = dict(_N2_ON, JC_TP_LEVERS="1")
+
+
+def _dry_tpl(root, env, flags=()):
+    e = dict(env)
+    for k in ("JC_SWG_LEVERS", "JC_NORM_LEVERS", "JC_BG_LEVERS", "JC_TP_LEVERS", "JC_TP_LINK") + _N1_KNOBS:
+        e.setdefault(k, "")
+    return _dry_env(root, e, flags)
+
+
+def test_tp_link_reaches_the_generators_with_its_plan_line(tmp_path):
+    r = _dry_tpl(str(tmp_path / "a"), dict(_TP1_ON, JC_TP_LINK="1"), flags=("--clk-mhz", "200"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_TP_LINK JC_TP_LINK=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_TP_LINK_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_LINK:1,"
+                     r"TP_EMU:absent,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1,CAP_TP3:1 "
+                     r"aurora=8 channels=0,2,4,6,8,10,12,14 tok=HAS_LINK:false "
+                     r"check=every_occurrence\(refuse\)$", r.stdout, re.M), r.stdout
+    # phase 1's plan line (TP_EMU:1) is not printed for a phase 3 card
+    assert "JCCARD_TP_PLAN " not in r.stdout
+    assert re.search(r"FK33_MODEL=QWEN38_27B_TP2 .*FK33_TP_LEVERS=1 FK33_TP_LINK=1 "
+                     r"python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+
+
+def test_tp_link_off_keeps_phase1s_plan_line(tmp_path):
+    r = _dry_tpl(str(tmp_path / "c"), _TP1_ON)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_TP_LINK JC_TP_LINK=\(unset\)$", r.stdout, re.M)
+    assert "JCCARD_TP_LINK_PLAN" not in r.stdout and "FK33_TP_LINK=1" not in r.stdout
+    assert re.search(r"^JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1", r.stdout, re.M)
+
+
+def test_tp_link_refusals(tmp_path):
+    for n, (env, flags, msg) in enumerate((
+            (dict(_N2_ON, JC_TP_LINK="1"), ("--clk-mhz", "200"), "JC_TP_LINK=1 needs JC_TP_LEVERS=1"),
+            (dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "165"), "JC_TP_LINK=1 needs clk_core >= 166 MHz (got 165)"),
+            (dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "125"), "JC_TP_LINK=1 needs clk_core >= 166 MHz (got 125)"),
+            (dict(_TP1_ON, JC_TP_LINK="2"), ("--clk-mhz", "200"), "JC_TP_LINK=2 is 0 or 1"))):
+        r = _dry_tpl(str(tmp_path / ("r%d" % n)), env, flags)
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout,
+                                               re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    # control: 166 is accepted
+    r = _dry_tpl(str(tmp_path / "ok"), dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "166"))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_tp_link_unset_in_both_generator_commands_and_recorded(tmp_path):
+    r = _dry_tpl(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_TP_LINK\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert re.search(r"-u FK33_TP_LINK\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout)
+    t = _run_card_text()
+    assert 'echo "jc_tp_link=${JC_TP_LINK:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_TP_LINK\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t)
+
+
+def test_tp_link_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    i = t.index("foreach chk [jccard_tp_link_checks $_tpl $clk_mhz $logtxt] {")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_TP_LINK_LOG_OK JC_TP_LINK=$_tpl')
+    # phase 1's TP_EMU row is skipped only under the phase 3 stamp
+    assert 'if {$_tpl && $g eq "fk33_llama_top.TP_EMU"} { continue }' in t
+    assert 'if {$_tpl && $clk_mhz < 166} { jcc_fail' in t

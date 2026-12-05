@@ -113,7 +113,7 @@ def read_caps(path=RTL):
 
 def read_cap_bits(path=HDR):
     return {m.group(1): 1 << int(m.group(2))
-            for m in re.finditer(r"^\s*#define\s+FK33_CAP_([A-Z_]+)\s+\(1u\s*<<\s*(\d+)\)",
+            for m in re.finditer(r"^\s*#define\s+FK33_CAP_([A-Z0-9_]+)\s+\(1u\s*<<\s*(\d+)\)",
                                  open(path).read(), re.M)}
 
 
@@ -326,6 +326,30 @@ def main():
         else:
             rows.append(("ok", "CAPS:TP",
                          "bit 8 from the CAP_TP generic (default 0), set by gen_jc_card under JC_TP_LEVERS"))
+
+    # --- CAPS bit 9, TP phase 3 (2026-12-05).  The same form as bit 8: cleared by the static
+    # constant, OR'd in at the read from the CAP_TP3 generic (default 0), set only by
+    # hw/jc/card/gen_jc_card.py under JC_TP_LINK=1.
+    if caps is not None and bits:
+        bit = bits.get("TP3")
+        seam_src = open(RTL).read() if os.path.exists(RTL) else ""
+        try:
+            jgen = open(JC_GEN).read()
+        except OSError:
+            jgen = ""
+        g_ok = bool(re.search(r"CAP_TP3\s*:\s*natural\s*:=\s*0\s*;", seam_src))
+        or_ok = bool(re.search(r"if\s+CAP_TP3\s*=\s*1\s+then\s+rv\(9\)\s*:=\s*'1'", seam_src))
+        set_ok = "CAP_TP3" in jgen
+        if bit is None:
+            rows.append(("REFUSED", "CAPS:TP3", "host defines no FK33_CAP_TP3")); fail += 1
+        elif bit != (1 << 9) or (caps & bit) or not (g_ok and or_ok and set_ok):
+            rows.append(("REFUSED", "CAPS:TP3",
+                         "host bit %#x (want 0x200), static CAPS_FLAGS_V %s it, seam generic "
+                         "default-0 %s, OR at read %s, gen_jc_card sets it %s"
+                         % (bit, "SETS" if caps & bit else "clears", g_ok, or_ok, set_ok))); fail += 1
+        else:
+            rows.append(("ok", "CAPS:TP3",
+                         "bit 9 from the CAP_TP3 generic (default 0), set by gen_jc_card under JC_TP_LINK"))
 
     for verdict, name, why in rows:
         print("  %-8s %-14s %s" % (verdict, name, why))

@@ -513,3 +513,57 @@ def test_tp_lever_attribution_control_renders():
     r = _gen("--check", **_JC27_TP)
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- plan 2026-12-05-jc-tp-phase3 Task 7: FK33_TP_LINK ----------------------------------------
+# The phase 3 lever sits on top of FK33_TP_LEVERS (the half shape).  Identity pins: every TP-off
+# render above plus the TP phase 1 card itself (FK33_TP_LEVERS=1, FK33_TP_LINK unset), hashed from
+# the generator BEFORE this change (tp1 efcabcaf, a detached worktree of that commit, through its
+# own helper; MEASURED 2026-12-05: jc27_tp 64930de9394fc6df).
+_TPL_OFF_SHA = dict(_TP_OFF_SHA, jc27_tp=("64930de9394fc6df", _JC27_TP))
+_JC27_TPL = dict(_JC27_TP, FK33_TP_LINK="1")
+
+
+@pytest.mark.parametrize("name", sorted(_TPL_OFF_SHA))
+def test_tp_link_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _TPL_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "TP_LINK" not in text and "tpl_" not in text and "tp_tx_" not in text
+
+
+def test_tp_link_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path):
+    # attribution control: the phase 1 render with TP_LINK planted fails the jc27_tp pin
+    got, text = _stamped_at(tmp_path, "TP_RES3=true", extra=["--generic", "TP_LINK=true"],
+                            **_JC27_TP)
+    assert got != _TPL_OFF_SHA["jc27_tp"][0]
+    assert re.search(r"^\s+TP_LINK\s+=> true,$", text, re.M)
+
+
+def test_tp_link_on_binds_tp_link_instead_of_tp_emu_and_stamps_only_then(tmp_path):
+    (tmp_path / "on").mkdir()
+    _, on = _stamped_at(tmp_path / "on", "SWG_REAL=true", **_JC27_TPL)
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **_JC27_TP)
+    assert re.search(r"^\s+TP_LINK\s+=> true,$", on, re.M)
+    assert re.search(r"^\s+TP_RES3\s+=> true,$", on, re.M)
+    assert not re.search(r"^\s+TP_EMU\s+=>", on, re.M), "TP_EMU bound under TP_LINK"
+    assert re.search(r"^\s+A_N_JOBS\s+=> 612,$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_TP_LINK\s*=\s*1$", on, re.M)
+    assert not re.search(r"FK33_TP_LINK", off)
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(FK33_TP_LINK="1"), "FK33_TP_LINK=1 needs FK33_TP_LEVERS=1"),
+    (dict(_JC27_N2ON, FK33_TP_LINK="1"), "FK33_TP_LINK=1 needs FK33_TP_LEVERS=1"),
+    (dict(_JC27_TP, FK33_TP_LINK="0"), "FK33_TP_LINK must be unset or 1"),
+], ids=["alone", "without_tp_levers", "value_0"])
+def test_tp_link_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_tp_link_attribution_control_renders():
+    r = _gen("--check", **_JC27_TPL)
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

@@ -673,9 +673,22 @@ if {[regexp -line "^#\\s+env\\s+JC_TP_LEVERS\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
 }
 puts "JCCARD_TP_LEVERS_STAMP $_tp"
 if {$_tp && !$_n2bg} { jcc_fail "JC_TP_LEVERS=1 on a BD without JC_BG_LEVERS=1: the TP phase 1 lever is built on top of the N2 card" }
+# plan 2026-12-05-jc-tp-phase3 Task 7: JC_TP_LINK, read from the same GENSTAMP, stamped only when
+# set, needing JC_TP_LEVERS and clk_core >= 166 MHz (gen_jc_card.py TP_LINK_MIN_MHZ).  Under it
+# phase 1's TP_EMU row is replaced by jccard_tp_link_checks' (TP_EMU not 1, TP_LINK 1, tok_loop
+# HAS_LINK 0, tp_card_link NCORE 8 / N_TX 4 / N_RX 4 / CYC_PER_US = clk_core).
+set _tpl 0
+if {[regexp -line "^#\\s+env\\s+JC_TP_LINK\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
+  if {$_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_TP_LINK='$_t', not 0/1" }
+  set _tpl [expr {$_t eq "1"}]
+}
+puts "JCCARD_TP_LINK_STAMP $_tpl"
+if {$_tpl && !$_tp} { jcc_fail "JC_TP_LINK=1 on a BD without JC_TP_LEVERS=1: the phase 3 card is the TP die's half shape" }
+if {$_tpl && $clk_mhz < 166} { jcc_fail "JC_TP_LINK=1 at clk_core $clk_mhz MHz: below 166 the lane FIFOs overflow (no RX tready)" }
 set tp_ok {}
 foreach chk [jccard_tp_lever_checks $_tp $logtxt] {
   lassign $chk g v ok det
+  if {$_tpl && $g eq "fk33_llama_top.TP_EMU"} { continue }
   if {$ok} {
     puts "JCCARD_LEVER $g $v ($det)"
     lappend tp_ok "$g=$v"
@@ -703,6 +716,16 @@ foreach chk [jccard_tc_lever_checks $_tc $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+set tpl_ok {}
+foreach chk [jccard_tp_link_checks $_tpl $clk_mhz $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend tpl_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
@@ -710,6 +733,7 @@ puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
 puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
 puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp [join $tp_ok { }]"
+puts "JCCARD_TP_LINK_LOG_OK JC_TP_LINK=$_tpl [join $tpl_ok { }]"
 puts "JCCARD_TOK_CONT_OK JC_TOK_CONT=$_tc [join $tc_ok { }]"
 # the fabric SYSMON readout (JC_SYSMON, read from the same GENSTAMP): the netlist's SYSMONE4 census
 if {[catch {jccard_sysmon_stamp $_bdlev} _smw]} { jcc_fail $_smw }

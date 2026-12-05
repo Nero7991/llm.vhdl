@@ -761,3 +761,101 @@ def test_tp_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path
     mut.write_text(src.replace(anchor, "{synthesizing module '([^']+)'}"))
     c = _tp(tmp_path, 1, _real_tp(open(_REAL_TP_OFF).read()), tcl=str(mut))
     assert not c["seq_vec_res.RES3"][1], c
+
+
+# ---- plan 2026-12-05-jc-tp-phase3 Task 7: JCCARD_TP_LINK_OK's synthesis-log checks -------------
+# Real traces: the phase 1 card's top (vds_jccard_n2a_tp_off.txt + _real_tp) and its token loop
+# (vds_jccard_tp1b_tok.txt: jccard_tp1b's jcc_tok_0.vds, jc_tok_top and tok_loop with HAS_LINK 1,
+# MEASURED 2026-12-05, paths shortened to SRC).  The phase 3 shape is built from them by the binds
+# the phase 3 generators make: TP_LINK under fk33_llama_top (no TP_EMU), HAS_LINK 0 under tok_loop,
+# and a tp_card_link elaboration in the shape Vivado prints a module's binds.
+_REAL_TOK = os.path.join(DATA, "vds_jccard_tp1b_tok.txt")
+_TPL_ON_NAMES = {"fk33_llama_top.TP_LINK", "fk33_llama_top.TP_EMU", "tok_loop.HAS_LINK",
+                 "tp_card_link.NCORE", "tp_card_link.N_TX", "tp_card_link.N_RX",
+                 "tp_card_link.CYC_PER_US"}
+_TPL_OFF_NAMES = {"fk33_llama_top.TP_LINK", "tok_loop.HAS_LINK", "tp_card_link.count"}
+_TCL_ELAB = ("INFO: [Synth 8-638] synthesizing module 'tp_card_link' [SRC/rtl/tp_card_link.vhd:80]\n"
+             "\tParameter N_TX bound to: 4 - type: integer \n"
+             "\tParameter N_RX bound to: 4 - type: integer \n"
+             "\tParameter NCORE bound to: 8 - type: integer \n"
+             "\tParameter TPNG bound to: 640 - type: integer \n"
+             "\tParameter CYC_PER_US bound to: %d - type: integer \n"
+             "INFO: [Synth 8-638] synthesizing module 'tp_link' [SRC/rtl/tp_link.vhd:60]\n"
+             "\tParameter N_TX bound to: 4 - type: integer \n"
+             "INFO: [Synth 8-256] done synthesizing module 'tp_card_link' (0#1) [SRC/rtl/tp_card_link.vhd:80]\n")
+
+
+def _tpl(tmp_path, tpl, mhz, text, tcl=None):
+    f = tmp_path / "tpl.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", tcl or TCL, "tp_link_checks", str(tpl), str(mhz), str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == (_TPL_ON_NAMES if tpl else _TPL_OFF_NAMES), out
+    return out
+
+
+def _tp3_trace(mhz=200, link=True, tok_link="0", emu=None, tcl=True):
+    top = _real_tp(open(_REAL_TP_OFF).read())
+    top = top.replace("\tParameter TP_EMU bound to: 1 - type: bool \n",
+                      "" if emu is None else "\tParameter TP_EMU bound to: %s - type: bool \n" % emu)
+    if link:
+        top = top.replace("\tParameter TP_RES3 bound to: 1 - type: bool \n",
+                          "\tParameter TP_RES3 bound to: 1 - type: bool \n"
+                          "\tParameter TP_LINK bound to: 1 - type: bool \n")
+    tok = open(_REAL_TOK).read().replace("\tParameter HAS_LINK bound to: 1 - type: bool \n",
+                                         "\tParameter HAS_LINK bound to: %s - type: bool \n" % tok_link)
+    return top + tok + ((_TCL_ELAB % mhz) if tcl else "")
+
+
+def test_tp_link_real_phase1_traces_pass_off_and_are_refused_on(tmp_path):
+    text = _real_tp(open(_REAL_TP_OFF).read()) + open(_REAL_TOK).read()
+    c = _tpl(tmp_path, 0, 125, text)
+    assert all(v[1] for v in c.values()), c
+    c = _tpl(tmp_path, 1, 200, text)
+    assert not c["fk33_llama_top.TP_LINK"][1] and not c["tok_loop.HAS_LINK"][1], c
+    assert not c["tp_card_link.NCORE"][1] and not c["fk33_llama_top.TP_EMU"][1], c
+
+
+def test_tp_link_shaped_on_trace_passes_on_and_is_refused_off(tmp_path):
+    on = _tp3_trace()
+    c = _tpl(tmp_path, 1, 200, on)
+    assert all(v[1] for v in c.values()), c
+    c = _tpl(tmp_path, 0, 200, on)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_tp_link_each_bind_is_its_own_check(tmp_path):
+    for kw, name in ((dict(tok_link="1"), "tok_loop.HAS_LINK"),
+                     (dict(emu="1"), "fk33_llama_top.TP_EMU"),
+                     (dict(link=False), "fk33_llama_top.TP_LINK")):
+        c = _tpl(tmp_path, 1, 200, _tp3_trace(**kw))
+        assert [n for n, v in c.items() if not v[1]] == [name], (kw, c)
+    # clk_core: CYC_PER_US must be the card's clk_core MHz
+    c = _tpl(tmp_path, 1, 166, _tp3_trace(mhz=200))
+    assert [n for n, v in c.items() if not v[1]] == ["tp_card_link.CYC_PER_US"], c
+    # no tp_card_link at all: every wrapper check refuses (an absence proves nothing)
+    c = _tpl(tmp_path, 1, 200, _tp3_trace(tcl=False))
+    assert sorted(n for n, v in c.items() if not v[1]) == sorted(
+        n for n in _TPL_ON_NAMES if n.startswith("tp_card_link.")), c
+    # TP_EMU bound to 0 is allowed (absent is the wrapper's form)
+    assert all(v[1] for v in _tpl(tmp_path, 1, 200, _tp3_trace(emu="0")).values())
+
+
+def test_tp_link_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path):
+    # attribution control: with the `] synthesizing module` anchor dropped, tp_card_link's done
+    # line opens a second (empty) elaboration and the lever-on check must refuse it; and tok_loop's
+    # done line one with HAS_LINK missing
+    src = open(TCL).read()
+    anchor = "{\\] synthesizing module '([^']+)'}"
+    assert src.count(anchor) == 1
+    mut = tmp_path / "mut.tcl"
+    mut.write_text(src.replace(anchor, "{synthesizing module '([^']+)'}"))
+    c = _tpl(tmp_path, 1, 200, _tp3_trace(), tcl=str(mut))
+    assert not c["tp_card_link.NCORE"][1] and not c["tok_loop.HAS_LINK"][1], c
+    # control: the real proc passes the same trace
+    assert all(v[1] for v in _tpl(tmp_path, 1, 200, _tp3_trace()).values())

@@ -345,6 +345,64 @@ proc jccard_tc_lever_checks {tc text} {
     [jccard_n1_mod_check {tok_loop_regs(?:__parameterized[0-9]+)?} CONTINUE $tc $text]]
 }
 
+# ---- plan 2026-12-05-jc-tp-phase3 Task 7: the TP phase 3 lever (JC_TP_LINK) -------------------
+# jccard_mod_int <modre> <gen> <want> <text>: at least one elaboration of the module and EVERY one
+# bound to the integer `want` (a missing bind line is refused: an absence proves nothing).
+proc jccard_mod_int {modre gen want text} {
+  set mods [jccard_module_params $modre $text]
+  set vals {}
+  set bad [expr {[llength $mods] == 0}]
+  foreach d $mods {
+    set v [expr {[dict exists $d $gen] ? [lindex [dict get $d $gen] 0] : "(missing)"}]
+    lappend vals $v
+    if {![string is integer -strict $v] || $v != $want} { set bad 1 }
+  }
+  set name [lindex [split $modre "("] 0]
+  return [list "$name.$gen" $want [expr {!$bad}] "$name x[llength $mods]: {[join $vals { }]}"]
+}
+
+# jccard_tp_link_checks <tpl> <mhz> <text>: JC_TP_LINK.  Under the lever: fk33_llama_top's TP_LINK
+# 1 and TP_EMU not 1 (llama_top refuses the pair; the wrapper does not bind TP_EMU), tok_loop's
+# HAS_LINK 0 in every elaboration (at least one: the GT channel 0 belongs to the TP wrapper), and
+# tp_card_link elaborated with NCORE 8, N_TX 4, N_RX 4 and CYC_PER_US = clk_core MHz.  Off:
+# TP_LINK not 1, no tok_loop bound HAS_LINK 0, and NO tp_card_link elaboration.  Module regexes are
+# anchored on `] synthesizing module` (jccard_module_params).
+proc jccard_tp_link_checks {tpl mhz text} {
+  set top {fk33_llama_top(?:__parameterized[0-9]+)?}
+  set tok {tok_loop(?:__parameterized[0-9]+)?}
+  set tcl {tp_card_link(?:__parameterized[0-9]+)?}
+  set out [list [jccard_n1_mod_check $top TP_LINK $tpl $text]]
+  if {$tpl} {
+    lappend out [jccard_n1_mod_check $top TP_EMU 0 $text]
+    # inverted: want every HAS_LINK 0 with at least one elaboration
+    set mods [jccard_module_params $tok $text]
+    set vals {}
+    set bad [expr {[llength $mods] == 0}]
+    foreach d $mods {
+      set v [expr {[dict exists $d HAS_LINK] ? [lindex [dict get $d HAS_LINK] 0] : "(missing)"}]
+      lappend vals $v
+      if {[jccard_lever_bool $v] != 0} { set bad 1 }
+    }
+    lappend out [list "tok_loop.HAS_LINK" 0 [expr {!$bad}] "tok_loop x[llength $mods]: {[join $vals { }]}"]
+    foreach {g w} [list NCORE 8 N_TX 4 N_RX 4 CYC_PER_US $mhz] {
+      lappend out [jccard_mod_int $tcl $g $w $text]
+    }
+  } else {
+    set mods [jccard_module_params $tok $text]
+    set vals {}
+    set bad 0
+    foreach d $mods {
+      set v [expr {[dict exists $d HAS_LINK] ? [lindex [dict get $d HAS_LINK] 0] : "(missing)"}]
+      lappend vals $v
+      if {$v ne "(missing)" && [jccard_lever_bool $v] == 0} { set bad 1 }
+    }
+    lappend out [list "tok_loop.HAS_LINK" 1 [expr {!$bad}] "tok_loop x[llength $mods]: {[join $vals { }]}"]
+    set n [llength [jccard_module_params $tcl $text]]
+    lappend out [list "tp_card_link.count" 0 [expr {$n == 0}] "tp_card_link x$n"]
+  }
+  return $out
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -360,6 +418,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
   }
   # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
   # `tclsh jccard_levers.tcl n1_checks <bw> <cw> <ah> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl tp_link_checks <tpl> <mhz> <file>`: one CHECK line per check
+  if {[llength $argv] == 4 && [lindex $argv 0] eq "tp_link_checks"} {
+    lassign $argv - tpl mhz f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_tp_link_checks $tpl $mhz $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
   # `tclsh jccard_levers.tcl tp_checks <tp> <file>`: one CHECK line per check
   if {[llength $argv] == 3 && [lindex $argv 0] eq "tp_checks"} {
     lassign $argv - tp f

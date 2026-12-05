@@ -1340,6 +1340,74 @@ static void t18_tp_program_needs_tp_card(void)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * T19 (TP phase 3, 2026-12-05): a phase 3 program (an END_TOKEN, opcode 7,
+ * carrying FLG_TP: the argmax hold) runs only on a card with FK33_CAP_TP3
+ * (CAPS_FLAGS bit 9), every other program only on a card without it, and an
+ * RX job (an A job, opcode 0, with FLG_TP and dst R_NONE 0xFF) is refused on a
+ * phase 3 card.  Word 0 of each step is written whole (opcode, flags, src,
+ * dst), so the opcode and dst compares are exact: an opcode 0x17 or a dst 0xFE
+ * must not count.
+ * ---------------------------------------------------------------------- */
+static void t19_tp3_program_needs_tp3_card(void)
+{
+    fk33_sim_opts s;
+    pl_open_opts o;
+    pl_ctx *c = NULL;
+    uint32_t prog[64], rel[8];
+    const uint32_t base_caps = FK33_CAP_WINDOWS | FK33_CAP_SAMPLER | FK33_CAP_LOGITS
+                             | FK33_CAP_ENG_SEQ_RESET | FK33_CAP_ENG_KV_BASE
+                             | FK33_CAP_XEXP_OUT;
+    const uint32_t tp1 = base_caps | FK33_CAP_TP, tp3 = base_caps | FK33_CAP_TP | FK33_CAP_TP3;
+#define W0(op, fl, dst) ((uint32_t)(op) | ((uint32_t)(fl) << 8) | (0x01u << 16) | ((uint32_t)(dst) << 24))
+    /* four steps: word 0 of steps 0..3; the last is the token end */
+    struct { uint32_t w[4]; uint32_t caps; int want_ok; const char *what; } cs[] = {
+        { { W0(0, 0x80, 2), W0(5, 0x80, 0), W0(0, 0x00, 1), W0(7, 0x80, 0xFF) }, tp3, 1,
+          "phase 3 program, phase 3 card" },
+        { { W0(0, 0x80, 2), W0(5, 0x80, 0), W0(0, 0x00, 1), W0(7, 0x80, 0xFF) }, tp1, 0,
+          "phase 3 program, phase 1 card" },
+        { { W0(0, 0x80, 2), W0(0, 0x80, 0xFF), W0(5, 0x80, 0), W0(7, 0x00, 0xFF) }, tp3, 0,
+          "phase 1 program (RX job, plain END_TOKEN), phase 3 card" },
+        { { W0(0, 0x80, 2), W0(0, 0x80, 0xFF), W0(5, 0x80, 0), W0(7, 0x00, 0xFF) }, tp1, 1,
+          "phase 1 program, phase 1 card (control)" },
+        { { W0(0, 0x80, 2), W0(0, 0x80, 0xFF), W0(5, 0x80, 0), W0(7, 0x80, 0xFF) }, tp3, 0,
+          "phase 3 program with an RX job, phase 3 card" },
+        { { W0(0, 0x80, 2), W0(0, 0x80, 0xFE), W0(5, 0x80, 0), W0(7, 0x80, 0xFF) }, tp3, 1,
+          "an FLG_TP A job to dst 0xFE is not an RX job" },
+        { { W0(0, 0x80, 2), W0(5, 0x80, 0), W0(0x17, 0x80, 0), W0(7, 0x00, 0xFF) }, tp3, 0,
+          "FLG_TP on opcode 0x17 is not an END_TOKEN hold" },
+        { { W0(0, 0x00, 2), W0(5, 0x00, 0), W0(0, 0x00, 1), W0(7, 0x00, 0xFF) }, tp3, 0,
+          "PP program, phase 3 card" },
+    };
+#undef W0
+    int rc, i, k;
+
+    printf("T19 a phase 3 program needs a phase 3 card and the reverse (CAPS_FLAGS bit 9)\n");
+    CK(FK33_CAP_TP3 == (1u << 9), "FK33_CAP_TP3 is 0x%X, rtl/fk33_seam.vhd sets bit 9", FK33_CAP_TP3);
+    for (k = 0; k < (int)(sizeof cs / sizeof cs[0]); k++) {
+        for (i = 0; i < 64; i++) prog[i] = 0x1000u + (uint32_t)i;
+        for (i = 0; i < 4; i++) prog[16 * i] = cs[k].w[i];
+        for (i = 0; i < 8; i++)  rel[i] = 0x3Fu;
+        small_opts(&s, &o);
+        s.version = 2;
+        s.caps_flags = cs[k].caps;
+        o.desc_prog = prog; o.desc_words = 64;
+        o.rel_tbl = rel;    o.rel_words = 8;
+        o.tbl_len = 4;
+        o.desc_arena_base = 0x1FFADD000ull;
+        o.gdn_state_base  = 0x10C006000ull;
+        o.kv_base = 0x10D93E000ull;
+        o.kv_bytes_per_token = 17408;
+        c = NULL;
+        rc = pl_open(&o, &c);
+        if (cs[k].want_ok)
+            CK(rc == 0 && c != NULL, "%s: refused (%d), want accepted", cs[k].what, rc);
+        else
+            CK(rc != 0 && c == NULL, "%s: accepted (%d), want refused", cs[k].what, rc);
+        if (c) { pl_close(c); c = NULL; }
+    }
+}
+
 int main(void)
 {
     t1_open_and_caps();
@@ -1360,6 +1428,7 @@ int main(void)
     t16_pipeline_matches_single();
     t17_prefill_overlap();
     t18_tp_program_needs_tp_card();
+    t19_tp3_program_needs_tp3_card();
 
     printf("\nSEAM_SELFTEST %s  (%d checks, %d failed)\n",
            fails ? "FAIL" : "PASS", checks, fails);

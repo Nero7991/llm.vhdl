@@ -159,6 +159,8 @@ def stamp_inputs(env=None):
     swg += [("env", BG_LEVERS_ENV, "1")] if bg_levers(env) else []
     # the TP phase 1 knob the same way (plan 2026-12-03-jc-tp-phase1 Task 13)
     swg += [("env", TP_LEVERS_ENV, "1")] if tp_levers(env) else []
+    # the TP phase 3 knob the same way (plan 2026-12-05-jc-tp-phase3 Task 7)
+    swg += [("env", TP_LINK_ENV, "1")] if tp_link(env) else []
     # the token loop's CONTINUE mode the same way (2026-12-03, prompt cache)
     swg += [("env", TOK_CONT_ENV, "1")] if tok_cont(env) else []
     # the fabric SYSMON readout the same way (2026-12-03): stamped only when set
@@ -552,6 +554,31 @@ def tp_levers(env=None):
     if lv and not bg_levers(env):
         sys.exit("ABORT: %s=1 needs %s=1: the TP phase 1 lever is built on top of the N2 card"
                  % (TP_LEVERS_ENV, BG_LEVERS_ENV))
+    return lv
+
+
+# ---- TP phase 3: the card link (plan 2026-12-05-jc-tp-phase3 Task 7) ----------------------------
+# JC_TP_LINK=1, on top of JC_TP_LEVERS=1 (the half shape, TP_RES3, A_N_JOBS 612, the seam's 1024-step
+# windows): FK33_TP_LINK=1 for gen_fk33_card.py (llama_top TP_LINK instead of TP_EMU), the seam's
+# CAP_TP3 (CAPS_FLAGS bit 9), and clk_core of at least TP_LINK_MIN_MHZ: the Aurora RX side has no
+# tready, so a tp_link slower than the 161.13 MHz user clock overflows the lane FIFO (plan D1; the
+# floor 166 leaves ~3% over 161.13).  0/1, stamped only when set.
+TP_LINK_ENV = "JC_TP_LINK"
+TP_LINK_MIN_MHZ = 166
+
+
+def tp_link(env=None):
+    """JC_TP_LINK=1: TP phase 3 (two dies, tp_link over the measured lanes).  Needs JC_TP_LEVERS=1
+    and JC_CLK_CORE_MHZ >= TP_LINK_MIN_MHZ."""
+    env = os.environ if env is None else env
+    lv = _flag(env, TP_LINK_ENV)
+    if lv and not tp_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the phase 3 card is the TP die's half shape with TP_RES3"
+                 % (TP_LINK_ENV, TP_LEVERS_ENV))
+    if lv and clk_core_mhz(env) < TP_LINK_MIN_MHZ:
+        sys.exit("ABORT: %s=1 needs %s >= %d (got %d): the Aurora RX side has no tready, so a "
+                 "tp_link slower than the 161.13 MHz user clock overflows the lane FIFO (plan D1)"
+                 % (TP_LINK_ENV, CLK_CORE_ENV, TP_LINK_MIN_MHZ, clk_core_mhz(env)))
     return lv
 
 
@@ -982,6 +1009,8 @@ def jc_card_env(env=None):
     if tp_levers(env):
         want["FK33_TP_LEVERS"] = "1"
         want["FK33_MODEL"] = model_name(env)
+    if tp_link(env):
+        want["FK33_TP_LINK"] = "1"
     return want
 
 
@@ -1828,10 +1857,16 @@ def seam_tp_lines(P, env=None):
     if not tp_levers(env):
         return []
     want = (("DESC_WORDS", 8 * TP_SEAM_STEPS), ("REL_ENT", TP_SEAM_STEPS), ("CAP_TP", 1))
+    # JC_TP_LINK=1 (TP phase 3): the same windows (phase 3 programs are 985 / 986 steps on dies
+    # 0 / 1, MEASURED by build_plan, pinned in test_gen_jc_card.py) and CAPS_FLAGS bit 9 (CAP_TP3)
+    if tp_link(env):
+        want += (("CAP_TP3", 1),)
     L = ["",
          "# JC_TP_LEVERS=1: the seam's program windows hold the TP program (%d steps) and"
          % TP_SEAM_STEPS,
          "# CAPS_FLAGS bit 8 reports a TP card (gen_jc_card.py seam_tp_lines)."]
+    if tp_link(env):
+        L += ["# JC_TP_LINK=1: CAPS_FLAGS bit 9 reports a TP phase 3 card (CAP_TP3)."]
     L += ["set_property CONFIG.%s {%d} [get_bd_cells %s]" % (k, v, P.SEAM_CELL) for k, v in want]
     L += ["jcc_want %s %s %d" % (P.SEAM_CELL, k, v) for k, v in want]
     return L
@@ -2163,7 +2198,8 @@ def load_pcieep(mhz):
                      ("FK33_SWG_LEVERS", swg_levers()),
                      ("FK33_NORM_LEVERS", norm_levers()),
                      ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers()),
-                     ("FK33_BG_LEVERS", bg_levers()), ("FK33_TP_LEVERS", tp_levers())):
+                     ("FK33_BG_LEVERS", bg_levers()), ("FK33_TP_LEVERS", tp_levers()),
+                     ("FK33_TP_LINK", tp_link())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"
