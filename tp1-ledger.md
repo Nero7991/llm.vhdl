@@ -1278,3 +1278,14 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   KILLED_GATE+CRC+REF_V1 (VALUE FAIL); T4ra_no_rx_refusal_at_all KILLED_GATE+CRC+NOREF (VALUE
   FAIL).  Note the probes ran from working-tree copies, so the table run below is the measurement of
   record, from a git-archive snapshot of the commit.
+- MEASURED (git-archive snapshot of eb6a9a1a at /mnt/storage/fk33_builds/scratch/tp1/t6fu/snap_eb6a9a1a,
+  GHDL --jobs 1, one process at a time, MemAvailable 12-17 GiB): `sim/mutate_tp1.sh --part3`, run dir
+  /mnt/storage/fk33_builds/scratch/tp1/t6fu/mutate_tp1/p3/20261205_111419, log t6fu/table.log:
+  `MUTATE_TP1 part3 rows 15 mismatches 0`.  The 12 old rows match their (corrected) declarations,
+  and all three T4r rows match too: T4r_clean REFUSED_V0; T4r_rx_job_accepted
+  KILLED_GATE+CRC+REF_V1 (GATE FAIL, VALUE FAIL); T4ra_no_rx_refusal_at_all KILLED_GATE+CRC+NOREF
+  (GATE FAIL, VALUE FAIL), first error in both the residual CRC divergence latch.
+  `regress.sh --only tb_llama_top_tp`: OVERALL PASS 1 FAIL 0.  `run_tp1_rows.sh --pair`:
+  PAIR3_GATE PASS, RES3_CHECK_PASS die 0 and die 1 (16 adds each, 0 wrong), flipped-capture control
+  FAILS, TP1_PAIR_PASS.
+- OPEN: P6 / T1 remain SURVIVED under the main session's ruling (revisit under Task 8 / S2).
