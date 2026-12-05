@@ -193,3 +193,15 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   578708aa, scratch/tp1/chain3): `--only tb_fk33_cardtop` PASS 6 FAIL 0; `--only tb_llama_top`
   PASS 40 FAIL 0 (every pinned landmark row, plus tb_llama_top_dtbl and tb_llama_top_tp).
   Earlier on the same day (scratch/tp1/chain2): tb_seq_vec_res* PASS 2, tp_link rows PASS 5.
+- Task 18 part 2 mutants (MEASURED, GHDL, sim/mutate_tp1.sh --part2 from snapshots of 578708aa,
+  scratch/tp1/mutate_tp1/p2/20261204_220618 and 20261205_002944): P0_clean GATE PASS VALUE PASS
+  (control). KILLED_VALUE (row passes, the C oracle kills): P1_rx_slot_ignored, P2_rx_exp_zero,
+  P3_rx_read_slot0, P9_rx_wrong_lane, P10_ey_slot0. KILLED_GATE: P4_never_three,
+  P8_tx_tap_drops_elements, P7_rx_steer_off (its anchor was stale in the first run and is fixed
+  here; re-run alone). SURVIVED: P5_no_rx_barrier (VEC_RES3 start not gated by rx_valid) and
+  P6_free_at_accept (slot freed at the accept instead of at done). Both are ORDERING guards that
+  this row never exercises. ESTIMATE, not measured: in phase 1 the half-1 RX job always finishes
+  before its VEC_RES3 starts, and the next write into the same slot comes a whole exchange later,
+  so neither race can occur under today's sequencer. They become live in phase 3, when tp_link
+  fills the RX buffer asynchronously. Open: a bench stimulus that delays the RX job's drain past
+  VEC_RES3's issue (and an early re-fill of the slot) is needed to kill them.
