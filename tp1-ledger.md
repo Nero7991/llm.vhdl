@@ -815,3 +815,7 @@ the end is exact.
 - Python (MEASURED, this tree): tools 957 pass; hw/fk33/test_gen_fk33_card.py + hw/jc/card 637
   pass, 4 fail (the same four test_exactly_once rows as the fifth agent's run: "another Vivado is
   already running", the live card build; environmental).
+- PAIR FIRST RUN, the captures it flushed before the kill (MEASURED, ref/seq_vec_res3_vec.c
+  --check on scratch/tp1/t6_pair1/cap_d{0,1}.txt): 5 three-operand adds per die (token 0,
+  exchanges 0-4), 0 wrong on either die (RES3_CHECK_FAIL only for "too few three-operand cases",
+  the cut-short run).  Not a verdict: no R_X / id comparison was reached.
