@@ -998,3 +998,39 @@ the end is exact.
   the Task 8 Vivado; environmental).  Six test_jccard_post rows first failed on `$::tplink` in the
   post-route section (their tclsh stubs run that section without the head): the post-route reads
   are now `[info exists ::tplink] && $::tplink`, and the OK line names no full-flow-only variable.
+
+## 2026-12-05 (ninth agent): phase 3 Task 7, part 4: gate rows, the 125 MHz link bench, what remains
+
+- Gate rows (GHDL --jobs 1, git-archive snapshots): `--only tb_fk33_cardtop` OVERALL PASS 6 (the
+  regenerated card top with the TP face as ports; scratch/tp1/t7/gate_ct, gen_fk33_card --check OK
+  in the snapshot); `--only tb_jc_tok_top` PASS 2 (HAS_LINK generic, default true); `--only
+  tb_jc_tp_top` PASS 1 after dropping jc_tp_top's unused `use work.tp_link_pkg.all` (the module-
+  reference top is compiled as plain VHDL in the card build; it now names no VHDL-2008 package);
+  seam rows earlier (`--only tb_tp_capacity` PASS 2, `--only tb_fk33_seam` PASS 1).
+- MEASURED, the floor question (scratch/tp1/t7/tcl125: tb_tp_card_link copied with BOTH dies'
+  clk_core at 125 MHz (+-100 ppm) and CPU 125, the lanes still 161.13 MHz +-100 ppm, LFIFO_DEPTH 64,
+  NOT committed): 122 of 123 checks pass, including every value oracle, the rxm-write checks, SOAK
+  and the per-case "no fatal / abort / protocol / wrapper error" check, whose wrapper-error bit 6 is
+  the RX lane FIFO overflow.  The one failure is C2's counter expectation on die 1
+  (`c_argx_tx 5 = 4`: one ARGX resend under C2's injected drops, an exact count the 200 MHz run
+  happened to meet), not an overflow.  This supports the rate argument in part 1 (the peer's
+  tp_link, at the same clk_core, cannot feed a lane faster than it drains) but at the bench's small
+  shape (CHUNK_BEATS 16, TPNG 32), not the card's 256-beat chunks.  The floor stays (part 1's
+  ruling); the main session's options before Task 11 are unchanged, with this as evidence.
+- NOT DONE (exactly):
+  (1) Open item 1's remaining IP checks: Aurora cores generated with jc_tp_aurora_config (no
+      C_GT_LOC) on X0Y4 (SL1, quad 1), X0Y10 and X0Y14 (SL0), to read their generated LOCs and the
+      SL0 pin names in quads 1-3.  Script ready: scratch/tp1/t7/ipgen2/run.sh (IP generation only,
+      ~10 min, < 4 GB).  NOT RUN: the Task 8 OOC Vivado (PID 2619405) held the lane for the rest of
+      this session; never two.
+  (2) Nothing in the BD, ECO, timing or netlist checks has met Vivado: the first real test is a
+      BD-only build or Task 11.  Known unknowns: GTYE4_COMMON site names (ESTIMATE X0Y<q>),
+      whether `make_bd_intf_pins_external` names the second core's ports GT_SERIAL_TX_0 again
+      (each core's port is renamed right after it is made, so it should), whether the SL0 core's
+      `gt_qpllrefclklost_quad*` pin glob matches exactly one pin, and the module reference's
+      inferred interface names m_axis_tx<k> / s_axis_rx<k> / s_ctl.
+  (3) The clk_core >= 166 floor against the card's 125 MHz (part 1): main session's decision.
+  (4) A tb_tp_card_link case at the card's shape (CHUNK_BEATS 256, TPNG 640) at clk 125 / lanes
+      161.13, if the floor is to be lowered.
+  (5) Task 10's elaboration rows (d_tp3 etc.) and the TEMP_EXEMPTs; Task 9's host use of the tpl
+      register page (offsets in rtl/jc_tp_top.vhd's header, base 0x30000).

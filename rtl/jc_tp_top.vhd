@@ -43,7 +43,6 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
-use work.tp_link_pkg.all;
 
 entity jc_tp_top is
   generic(
