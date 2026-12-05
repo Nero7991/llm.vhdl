@@ -1644,3 +1644,134 @@ def test_24cf_teeth_core_tok_moved_into_the_full_flow(tmp_path):
     assert miss_full == [] and miss_res == ["CORE_TOK"], (miss_full, miss_res)
     r, proj = _dry_resume(tmp_path, mut)
     assert r.returncode != 0 and 'can\'t read "CORE_TOK"' in r.stdout, r.stdout
+
+
+# ---- 2026-12-05: the CATTRIP halt's report_cdc rows (jccard_ip5) -----------------------
+CDC_IP5_CATTRIP = os.path.join(REPO, "hw", "jc", "card", "testdata", "cdc_ip5_cattrip.txt")
+_CT_SRC_RE = r"^u_bd/jcc_i/hbm/inst/\S+/HBM_SNGLBLI_INTF_APB_INST/PCLK$"
+
+
+def _cattrip_run(tmp_path, rows, dst):
+    script = (_post_prelude(tmp_path) +
+              "set rows [split [string trimright %s \\n] \\n]\n" % _tcl_file(tmp_path, rows) +
+              "lassign [jccard_cattrip_cdc_split $rows {%s} [list %s]] ok un\n"
+              % (_CT_SRC_RE, " ".join(_tcl_brace(d) for d in dst)) +
+              'puts "CT [llength $ok] [llength $un]"\n'
+              'foreach l $un { puts "UN $l" }\n')
+    r = _tclsh(script, tmp_path)
+    m = re.search(r"^CT (\d+) (\d+)$", r.stdout, re.M)
+    assert m, r.stdout + r.stderr
+    return int(m.group(1)), int(m.group(2)), r.stdout
+
+
+def test_cattrip_cdc_split_allows_ip5_rows_and_refuses_near_misses(tmp_path):
+    """The 6 Critical CATTRIP rows of jccard_ip5's real report_cdc are allowed when their
+    destination is a halt_or endpoint; teeth: the same rows are unknown when the endpoint set
+    lacks them, when the exception is not False Path, when the id is CDC-10, and when the
+    source is not the HBM APB PCLK."""
+    crit = [l for l in _read(CDC_IP5_CATTRIP).splitlines() if " Critical " in l]
+    assert len(crit) == 6
+    dst = [l.split()[-1] for l in crit]
+    rows = "\n".join(crit) + "\n"
+    assert _cattrip_run(tmp_path, rows, dst)[:2] == (6, 0)
+    # teeth 1: destination not among the halt's endpoints
+    assert _cattrip_run(tmp_path, rows, dst[1:])[:2] == (5, 1)
+    # teeth 2: a timed (max delay) row is not the false-pathed halt
+    md = crit[0].replace("  False Path  ", "  Max Delay Datapath Only  ")
+    assert md != crit[0]
+    assert _cattrip_run(tmp_path, md + "\n", dst)[:2] == (0, 1)
+    # teeth 3: CDC-10 (logic before a synchroniser) is never the halt's kind
+    c10 = crit[0].replace(" CDC-1   ", " CDC-10  ")
+    assert c10 != crit[0]
+    assert _cattrip_run(tmp_path, c10 + "\n", dst)[:2] == (0, 1)
+    # teeth 4: a different source clock pin
+    oth = crit[0].replace("HBM_SNGLBLI_INTF_APB_INST/PCLK", "HBM_SNGLBLI_INTF_AXI_INST/ACLK")
+    assert oth != crit[0]
+    assert _cattrip_run(tmp_path, oth + "\n", dst)[:2] == (0, 1)
+
+
+def test_build_card_cattrip_rows_checked_before_unknown_refusal():
+    """Static: build_card.tcl runs the CATTRIP check on crit_unknown before printing and
+    refusing the unknown rows."""
+    code = "\n".join(_code_lines(_build()))
+    a = code.index("lassign [jccard_cattrip_cdc_check $crit_unknown] ct_ok ct_dst crit_unknown")
+    b = code.index('foreach l $crit_unknown { puts "JCCARD_CDC_REPORT_UNKNOWN $l" }')
+    c = code.index("set crit_bad [llength $crit_unknown]")
+    assert a < b < c
+
+
+_CT_STUBS = r"""
+proc jcc_fail {msg} { puts "JCCARD_FAIL $msg" }
+proc get_cells {args} { return [list u_bd/jcc_i/halt_or] }
+proc get_pins {args} {
+  if {[lsearch -exact $args -of_objects] >= 0} { return [list {u_bd/jcc_i/halt_or/Res[0]}] }
+  return [list [lindex $args end]]
+}
+proc all_fanout {args} { return $::CT_FANOUT }
+proc get_property {name obj} {
+  if {$name eq "NAME"} { return $obj }
+  if {$name eq "EXCEPTION"} { return $::CT_EXC }
+}
+proc get_timing_paths {args} { return $::CT_PATHS }
+"""
+
+
+def _cattrip_check_run(tmp_path, rows, fanout, exc="False Path", paths="p1"):
+    seg = _seg(_build(), "lassign [jccard_cattrip_cdc_check", "foreach l $crit_unknown")
+    script = (_post_prelude(tmp_path) + _CT_STUBS +
+              "set ::CT_FANOUT [list %s]\nset ::CT_EXC {%s}\nset ::CT_PATHS {%s}\n"
+              % (" ".join(_tcl_brace(d) for d in fanout), exc, paths) +
+              "set crit_unknown [split [string trimright %s \\n] \\n]\n" % _tcl_file(tmp_path, rows) +
+              seg + '\nputs "LEFT [llength $crit_unknown]"\n')
+    r = _tclsh(script, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def test_cattrip_cdc_check_executes_on_ip5_rows(tmp_path):
+    """build_card.tcl's own lines, executed under stubbed Vivado queries on jccard_ip5's six
+    real Critical rows plus one unrelated row: 6 allowed, the other left. Teeth: a path that
+    is not False Path, or no path through halt_or, is a JCCARD_FAIL; rows with no APB PCLK
+    source make no Vivado query at all (get_cells stub would be needed otherwise)."""
+    crit = [l for l in _read(CDC_IP5_CATTRIP).splitlines() if " Critical " in l]
+    dst = [l.split()[-1] for l in crit]
+    other = ("  9  CDC-1   Critical  1-bit unknown CDC circuitry  0  False Path  "
+             "u_bd/jcc_i/x/a_reg/C  u_bd/jcc_i/y/b_reg/D")
+    rows = "\n".join(crit + [other]) + "\n"
+    out = _cattrip_check_run(tmp_path, rows, dst)
+    assert re.search(r"^JCCARD_CDC_CATTRIP_ALLOWED 6 endpoints=6$", out, re.M), out
+    assert re.search(r"^LEFT 1$", out, re.M) and "JCCARD_FAIL" not in out, out
+    out = _cattrip_check_run(tmp_path, rows, dst, exc="Max Delay Datapath Only")
+    assert "JCCARD_FAIL cattrip cdc: path not false-pathed" in out, out
+    out = _cattrip_check_run(tmp_path, rows, dst, paths="")
+    assert "JCCARD_FAIL cattrip cdc: no setup path" in out, out
+    script = (_post_prelude(tmp_path) +
+              "lassign [jccard_cattrip_cdc_check [list {%s}]] a d u\n" % other.strip() +
+              'puts "NOQ [llength $a] [llength $u]"\n')
+    r = _tclsh(script, tmp_path)
+    assert re.search(r"^NOQ 0 1$", r.stdout, re.M), r.stdout + r.stderr
+
+
+# ---- 2026-12-05: the 27B package check names the TP package on a TP card (jccard_tp1a) ---
+def _pkg_check_run(tmp_path, stamp_tp, files):
+    seg = _seg(_build(), "set _pkt [open $here/jc_card_bd.tcl]", 'puts "JCCARD_27B package $pkgf"')
+    (tmp_path / "jc_card_bd.tcl").write_text(
+        "# GENSTAMP\n#     env  JC_TP_LEVERS    = %s\n" % ("1" if stamp_tp else "(unset)"))
+    script = ('proc jcc_fail {msg} { puts "JCCARD_FAIL $msg"; exit 1 }\n'
+              "proc get_files {args} { set g [lindex $args end]; set r {}\n"
+              "  foreach f [list %s] { if {[string match $g $f]} { lappend r $f } }; return $r }\n"
+              % " ".join("{%s}" % f for f in files) +
+              "set here {%s}\n" % tmp_path + seg + '\nputs "PKG_OK [file tail $pkgf]"\n')
+    return _tclsh(script, tmp_path).stdout
+
+
+def test_27b_package_check_follows_the_tp_stamp(tmp_path):
+    base = "/s/hw/fk33/gen/model_cfg_pkg_QWEN38_27B.vhd"
+    tp = "/s/hw/fk33/gen/model_cfg_pkg_QWEN38_27B_TP2.vhd"
+    assert "PKG_OK model_cfg_pkg_QWEN38_27B.vhd" in _pkg_check_run(tmp_path, False, [base])
+    assert "PKG_OK model_cfg_pkg_QWEN38_27B_TP2.vhd" in _pkg_check_run(tmp_path, True, [tp])
+    # teeth: the wrong package for the stamp, both packages, none
+    assert "the BD stamp wants model_cfg_pkg_QWEN38_27B_TP2.vhd" in _pkg_check_run(tmp_path, True, [base])
+    assert "the BD stamp wants model_cfg_pkg_QWEN38_27B.vhd" in _pkg_check_run(tmp_path, False, [tp])
+    assert "got 2" in _pkg_check_run(tmp_path, True, [base, tp])
+    assert "got 0" in _pkg_check_run(tmp_path, True, [])

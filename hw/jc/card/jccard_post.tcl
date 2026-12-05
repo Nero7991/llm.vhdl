@@ -153,6 +153,57 @@ proc jccard_a450_cdc_split {rows rules {refuse_ids {CDC-10}}} {
   return [list $hits $refused $unknown]
 }
 
+# ---- the CATTRIP halt's report_cdc rows (2026-12-05, jccard_ip5) -------------------------
+# CATTRIP -> halt_or -> eng/compute_halt is RULED asynchronous and false-pathed -through the
+# halt_or output (build_card.tcl, JCCARD_CATTRIP_FALSE_PATH). jccard_n1a/n2a's report_cdc
+# listed none of its 13 paths; jccard_ip5 (idle power, the engine on the gated clk_core
+# twin) listed all 13, 6 of them Critical CDC-1, and the scan refused them.
+# jccard_cattrip_cdc_split <rows> <src_re> <dst_pins>: a row is the halt's when its source
+# matches src_re (the HBM APB PCLK, anchored), its exception column is "False Path", its id
+# is CDC-1 (a single-bit level; a CDC-10 or any other kind stays unknown) and its
+# destination is exactly one of dst_pins (the halt output's timing endpoints). Returns
+# {allowed unknown}: the matched lines and the rest. build_card.tcl also requires each
+# allowed row to have a setup path from its source through the halt_or output.
+proc jccard_cattrip_cdc_split {rows src_re dst_pins} {
+  set ok {}; set unknown {}
+  foreach l $rows {
+    set f [regexp -all -inline {\S+(?: \S+)*} [string trim $l]]
+    set id [lindex $f 1]
+    set src [lindex $f end-1]; set dst [lindex $f end]
+    if {$id eq "CDC-1" && [lsearch -exact $f "False Path"] >= 0
+        && [regexp -- $src_re $src] && [lsearch -exact $dst_pins $dst] >= 0} {
+      lappend ok $l
+    } else { lappend unknown $l }
+  }
+  return [list $ok $unknown]
+}
+
+# jccard_cattrip_cdc_check <rows>: build_card.tcl's use of the split on the open design. Only
+# when a row starts at an HBM APB PCLK (no Vivado query otherwise): finds halt_or's one output
+# pin and its timing endpoints, splits, and requires each allowed row to have a setup path
+# from its source through that pin with EXCEPTION False Path (jcc_fail otherwise).
+# Returns {allowed endpoints unknown}.
+proc jccard_cattrip_cdc_check {rows} {
+  if {[llength [lsearch -all -regexp $rows {/HBM_SNGLBLI_INTF_APB_INST/PCLK\s}]] == 0} {
+    return [list {} {} $rows]
+  }
+  set c [get_cells -quiet -hierarchical -filter {NAME =~ "*/jcc_i/halt_or" && IS_PRIMITIVE == 0}]
+  if {[llength $c] != 1} { jcc_fail "cattrip cdc: expected one halt_or cell, got [llength $c]"; return [list {} {} $rows] }
+  set o [get_pins -quiet -of_objects $c -filter {DIRECTION == OUT}]
+  if {[llength $o] != 1} { jcc_fail "cattrip cdc: expected one halt_or output pin, got [llength $o]"; return [list {} {} $rows] }
+  set dst [lsort -unique [get_property NAME [all_fanout -quiet -flat -endpoints_only $o]]]
+  set bd [regsub -all {[\[\].*+?^$(){}|\\]} [file dirname [get_property NAME $c]] {\\&}]
+  lassign [jccard_cattrip_cdc_split $rows "^$bd/hbm/inst/\\S+/HBM_SNGLBLI_INTF_APB_INST/PCLK\$" $dst] ok un
+  foreach l $ok {
+    set f [regexp -all -inline {\S+(?: \S+)*} [string trim $l]]
+    set p [get_timing_paths -quiet -setup -from [get_pins -quiet [lindex $f end-1]] -through $o -to [get_pins -quiet [lindex $f end]]]
+    if {[llength $p] == 0} { jcc_fail "cattrip cdc: no setup path through $o for: $l"; continue }
+    set ex [get_property EXCEPTION $p]
+    if {$ex ne "False Path"} { jcc_fail "cattrip cdc: path not false-pathed ($ex): $l" }
+  }
+  return [list $ok $dst $un]
+}
+
 # ---- plan 2026-11-23-b-lanes-nwide Task 21: the B levers card's report_cdc scan ----------
 # The allowed list is the B gate's own (hw/jc/b225/b225_cdc.tcl b225_cdc_rules, sourced, not
 # copied), called with the card's cells.  The card and the gate share B's cell shape

@@ -86,3 +86,88 @@ always-on. Memory: each run peaked at 19.4-19.8 GB resident under the 24G cap, s
 - Whether every other always-on <-> gated crossing is covered: the family bounds cover
   clk_core/aclk_a/bclk; any crossing between a twin and a clock outside those three families
   (user_clk, init_clk, the HBM APB clock) still relies on the existing audits.
+
+## Addendum 2026-12-05: ip5 routed, then a fifth refusal at report_cdc
+
+jccard_ip5 routed (`Post Routing Timing Summary | WNS=-0.024 | TNS=-0.649 | WHS=0.007`, with
+the over-constraint still applied) and was refused after route:
+
+```
+JCCARD_CDC_REPORT_CRITICAL summary=187 rows=187 unknown=6 named=0 named_refused=0
+JCCARD_FAIL report_cdc: 6 critical crossing(s) whose destination is not a named synchroniser
+```
+
+All six are CDC-1 from `.../HBM_ONE_STACK_INTF<1>_INST/HBM_SNGLBLI_INTF_APB_INST/PCLK`, exception
+`False Path`, into `card/inst/u/ga_desc.u_ad/st_reg[0..2]/CE`, `eng/inst/eng/done_l_reg/D`,
+`eng/inst/eng/go_p_reg/D` and `eng/inst/go_blocked_reg/D`. They are the CATTRIP thermal halt
+(hbm DRAM_x_STAT_CATTRIP -> halt_or -> eng/compute_halt -> the masked GO), already RULED
+asynchronous and false-pathed `-through` halt_or's output (`JCCARD_CATTRIP_PATHS through=13
+false_path=13 other=0` in ip5, n1a and n2a alike). The report holds 13 rows from that source
+(6 Critical, 7 CDC-15 Warning); jccard_n1a's and jccard_n2a's cdc.rpt hold none
+(`grep -c APB_INST/PCLK` = 0), with the same 13 false-pathed paths present.
+
+Fix (ee766376): `jccard_cattrip_cdc_split` allows a Critical row only when it is CDC-1, its
+exception is False Path, its source is an HBM APB PCLK under the card's bd, and its destination
+is exactly one of halt_or's output's timing endpoints (all_fanout -endpoints_only); build_card
+then requires each allowed row to have a setup path from that source through halt_or with
+EXCEPTION False Path. Tests on ip5's real rows with four near-miss mutants (endpoint missing,
+Max Delay, CDC-10, other source pin). The routed checkpoint was finished with
+`run_card.sh --resume-routed` (timing exceptions and checks only; no netlist change).
+
+Open: why report_cdc lists the halt's rows in the idle-power card and not before. Hypothesis
+NOT TESTED: the engine's clock is now the gated BUFGCE twin (clk_out4) instead of clk_out3,
+which changes how report_cdc classifies the clk_out1 -> engine pair.
+
+Trap hit (mine, same day): the first resume died at `couldn't compile regular expression
+pattern: brackets [] not balanced` on `regsub -all {[][.*+?^$(){}|\\]} ...`. The POSIX
+`[]...]` idiom is not valid in Tcl's ARE; a450_re_quote's `{[\[\].*+?^$(){}|\\]}` is. The
+stubbed report tests never executed the block (it ran only when an APB PCLK row was present),
+so 544 passing tests said nothing about it. f06f869e moves the Vivado-side check into
+`jccard_cattrip_cdc_check` and executes build_card's own lines under stubbed queries on ip5's
+rows; the old quote is the test's mutant and fails it. Second resume launched from f06f869e.
+
+## Addendum 2026-12-05: ip5 at real periods, aclk_a -0.024 on its own BUFGCE CE
+
+The second resume (f06f869e) passed report_cdc (`JCCARD_CDC_CATTRIP_ALLOWED 6 endpoints=13`,
+`JCCARD_CDC_REPORT_CRITICAL summary=187 rows=187 unknown=0`) and was refused on timing:
+
+```
+JCCARD_WNS -0.024
+JCCARD_WHS 0.007
+JCCARD_WNS_CLK clk_core 0.037
+JCCARD_WNS_CLK aclk_a -0.024
+JCCARD_WNS_CLK bclk 0.082
+JCCARD_FAIL timing per clock: aclk_a -0.024 < 0
+```
+
+The one failing setup path in the design (report_timing on the routed dcp, diag/aclk_neg.rpt):
+`pwr/inst/ctl/ce_a_r_reg/C` (SLICE_X118Y29) -> `clk_wiz_a/inst/clkout3_buf/CE` (BUFGCE_X0Y14),
+data 0.435 ns (0 levels, route 0.356), clock path skew -1.856 ns. The other two CE paths
+meet with margin (MEASURED, diag/eco.log): clkout4_buf (clk_core gated) setup 4.166 / hold
+1.562, clk_wiz_a clkout4_buf (bclk gated) 1.872 / 1.176. Each other group's worst path is
+ordinary logic, not a CE path (clk_core gated 0.114, clk_core 0.037, bclk 0.082).
+
+Fable ruling (consulted 2026-12-05): try one single-cell ECO; if it does not close, write the
+bitstream with allow_neg for NEVER_SLEEP tests only. A static CE (held 1) never presents a
+transition to the SYNC BUFGCE, so the violation cannot act; sleep/wake tests on this image are
+exploratory, not acceptance (a runt on the 400 MHz tree would be unattributable). Structural
+fix for the next build: launch the three ce_*_r FFs from a dedicated early-phase MMCM output
+(about 1 ns ahead) with the FFs beside their BUFGCEs; LOC alone gives a thin margin at best.
+
+## Measured and REJECTED (do not retry): moving ce_a_r_reg toward the BUFGCE
+
+diag/eco.tcl: unroute its nets, LOC the FF on the four nearest free slices (by tile
+row/column distance to BUFGCE_X0Y14's CMT tile), route those nets, re-time:
+
+```
+ECO_TRY SLICE_X125Y0 ce=-1.351/1.557
+ECO_TRY SLICE_X126Y0 ce=-0.549/1.139
+ECO_TRY SLICE_X125Y9 ce=-0.495/1.111
+ECO_TRY SLICE_X127Y6 ce=-0.638/1.188
+ECO_NO_CLOSE
+```
+
+Every "nearer" site is worse than the placer's own SLICE_X118Y29 (-0.024): tile distance to
+the CMT is not routing distance to the BUFGCE's CE pin, and the skew term dominates anyway.
+No checkpoint was written. The routed ip5 dcp is unchanged; its bitstream is produced with
+allow_neg (third resume, chained after the TP elaboration rows), for NEVER_SLEEP use only.

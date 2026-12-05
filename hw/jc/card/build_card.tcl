@@ -392,8 +392,15 @@ if {$bdonly} {
 }
 
 # -- the 27B model package must have landed as part of sourcing the BD above.
-set pkgf [get_files -quiet "*model_cfg_pkg_QWEN38_27B.vhd"]
-if {[llength $pkgf] != 1} { jcc_fail "27b package: expected one model_cfg_pkg_QWEN38_27B.vhd in sources_1, got [llength $pkgf]" }
+# The TP card (JC_TP_LEVERS=1 in the BD's GENSTAMP) compiles the TP die's half-shape package
+# model_cfg_pkg_QWEN38_27B_TP2.vhd instead (gen_jc_card.py pkg_rel); exactly one 27B package of
+# either name may be in the project, and it must be the one the stamp names (2026-12-05,
+# jccard_tp1a refused here: the check named only the non-TP file).
+set _pkt [open $here/jc_card_bd.tcl]; set _pkst [read $_pkt]; close $_pkt
+set _pkwant [expr {[regexp -line {^#\s+env\s+JC_TP_LEVERS\s*=\s*1$} $_pkst] ? "model_cfg_pkg_QWEN38_27B_TP2.vhd" : "model_cfg_pkg_QWEN38_27B.vhd"}]
+set pkgf [get_files -quiet "*model_cfg_pkg_QWEN38_27B*.vhd"]
+if {[llength $pkgf] != 1} { jcc_fail "27b package: expected one model_cfg_pkg_QWEN38_27B*.vhd in sources_1, got [llength $pkgf]" }
+if {[file tail $pkgf] ne $_pkwant} { jcc_fail "27b package: [file tail $pkgf] in sources_1, the BD stamp wants $_pkwant" }
 puts "JCCARD_27B package $pkgf"
 
 generate_target all [get_files jcc.bd]
@@ -1305,6 +1312,12 @@ if {[info exists ::a450_split] && $::a450_split} {
   puts "JCCARD_CDC_A450 allowed $a4n refused [llength $a4ref] unknown [llength $crit_unknown]"
   if {[llength $a4ref] > 0} { jcc_fail "report_cdc: [llength $a4ref] critical crossing(s) of a refused kind (CDC-10) in the split-on design (JCCARD_CDC_A450_REFUSED)" }
 }
+# the CATTRIP halt's rows (jccard_cattrip_cdc_split, 2026-12-05): from the HBM APB PCLK,
+# False Path, CDC-1, into one of the halt_or output's endpoints, and each with a setup path
+# from that source through the halt_or output. Re-found here so the resume has it too.
+lassign [jccard_cattrip_cdc_check $crit_unknown] ct_ok ct_dst crit_unknown
+foreach l $ct_ok { puts "JCCARD_CDC_CATTRIP $l" }
+puts "JCCARD_CDC_CATTRIP_ALLOWED [llength $ct_ok] endpoints=[llength $ct_dst]"
 foreach l $crit_unknown { puts "JCCARD_CDC_REPORT_UNKNOWN $l" }
 # the B scan (Task 21): every Critical AND Warning row of report_cdc that starts or ends on B
 # (the split B, gnmx, the grant, C's converters) must be on the B gate's allowed list
