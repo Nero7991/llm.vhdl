@@ -112,6 +112,17 @@ package llama_map_pkg is
   constant FLG_X_KEEP   : natural := 16;
   constant FLG_Y_NARROW : natural := 32;
   constant FLG_X_NARROW : natural := 64;
+  -- TP phase 1 (plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md; spec
+  -- docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md 4.1, 5.3).  THE LAST FREE
+  -- FLAG BIT.  Read only by llama_top built with TP_RES3; a card built without it ignores the
+  -- bit, so a TP program on such a card silently runs two-operand adds (an open host check).
+  --   A job, dst = R_NONE (with FLG_TO_E, which seq_desc_fetch needs for a no-region job):
+  --       the partial drains into the TP RX buffer, slot `ordinal(0)` (phase 1: written
+  --       locally; phase 3: tp_link's RX write port)
+  --   A job, dst = R_ER: the partial is ALSO presented on the TX tap, slot `ordinal(0)`
+  --   OP_VEC_RES: VEC_RES3, the third operand is RX slot `ordinal(0)`
+  --   anything else carrying the bit is refused (the A job errs)
+  constant FLG_TP       : natural := 128;
 
   -- ======================================================================
   -- THE SHAPE
@@ -178,6 +189,12 @@ package llama_map_pkg is
   constant NSTEP_GDN_N1  : natural := 16;
   constant NSTEP_ATTN_N1 : natural := 13;
   function n_steps(s : shape_t) return natural;
+
+  -- TP phase 1, single-die emulation (llama_top generic TP_EMU): the shape units B and C are
+  -- elaborated with.  Each block calls B (or C) once per half at ordinal 2*ord + h, so their
+  -- per-kind ordinal ranges -- state, KV and constant arenas -- are DOUBLED; nothing else in
+  -- the shape moves.  `blocks` doubled at the same attn_interval doubles both counts exactly.
+  function tp_bc_shape(s : shape_t; emu : boolean) return shape_t;
 
 end package;
 
@@ -390,6 +407,13 @@ package body llama_map_pkg is
   function n_gdn_blocks(s : shape_t) return natural is
   begin
     return s.blocks - n_attn_blocks(s);
+  end function;
+
+  function tp_bc_shape(s : shape_t; emu : boolean) return shape_t is
+    variable r : shape_t := s;
+  begin
+    if emu then r.blocks := 2 * s.blocks; end if;
+    return r;
   end function;
 
   function n_steps(s : shape_t) return natural is

@@ -480,8 +480,65 @@ static int main_file(const char *out, int ncase, unsigned seed)
     return 0;
 }
 
+/* CHECK MODE (TP phase 1 Task 10): `seq_vec_res3_vec --check <capture.txt> [min_three]`.
+ * The capture is in the vector-file format above, written by a bench that observed every
+ * residual add of a run (sim/tb_llama_top.vhd TP_CAPTURE): the operands and exponents as the
+ * design saw them, and the design's output and output exponent in the "gold" slot.  sat and
+ * sh are -1 when the bench could not observe them.  Each case is recomputed here (vec_res3
+ * for three = 1, vec_res2 for three = 0) and compared bit for bit.  A capture with fewer than
+ * `min_three` three-operand cases (default 1) FAILS, so an empty or two-operand-only capture
+ * cannot pass as a VEC_RES3 check.  Exit 0 = every case matches. */
+static int main_check(const char *fn, int min_three)
+{
+    FILE *f = fopen(fn, "r");
+    if (!f) { fprintf(stderr, "RES3_CHECK cannot open %s\n", fn); return 2; }
+    int ncase, mw, aw, sm, kp;
+    if (fscanf(f, "%d %d %d %d %d", &ncase, &mw, &aw, &sm, &kp) != 5) {
+        fprintf(stderr, "RES3_CHECK bad header\n"); return 2;
+    }
+    if (mw != MANT_W || aw != ACC_W || sm != SHMAX3 || kp != KEEP) {
+        fprintf(stderr, "RES3_CHECK header %d %d %d %d disagrees with this build %d %d %d %d\n",
+                mw, aw, sm, kp, MANT_W, ACC_W, SHMAX3, KEEP);
+        return 2;
+    }
+    static int16_t v[3][NMAX], got[NMAX], want[NMAX];
+    int nbad = 0, n3 = 0, n2 = 0;
+    for (int k = 0; k < ncase; k++) {
+        int c, three, n, e0, e1, e2, oexp, sat, sh;
+        if (fscanf(f, "%d %d %d %d %d %d %d %d %d", &c, &three, &n, &e0, &e1, &e2, &oexp,
+                   &sat, &sh) != 9 || n < 1 || n > NMAX) {
+            fprintf(stderr, "RES3_CHECK case %d: bad record\n", k); fclose(f); return 2;
+        }
+        for (int o = 0; o < 3; o++)
+            for (int i = 0; i < n; i++) { int t; if (fscanf(f, "%d", &t) != 1) return 2; v[o][i] = (int16_t)t; }
+        for (int i = 0; i < n; i++) { int t; if (fscanf(f, "%d", &t) != 1) return 2; got[i] = (int16_t)t; }
+        int woexp = 0, wsat = 0, rc;
+        if (three) { rc = vec_res3(n, v[0], e0, v[1], e1, v[2], e2, want, &woexp, &wsat); n3++; }
+        else       { rc = vec_res2(n, v[0], e0, v[1], e1, want, &woexp, &wsat); n2++; }
+        int nd = 0, first = -1;
+        for (int i = 0; i < n; i++) if (got[i] != want[i]) { if (first < 0) first = i; nd++; }
+        int bad = rc || nd || woexp != oexp || (sat >= 0 && sat != wsat);
+        if (bad) {
+            nbad++;
+            if (nbad <= 20)
+                fprintf(stderr, "RES3_CHECK case %d (tag %d, three %d, n %d, e %d %d %d): oexp %d want %d, "
+                        "%d elements differ (first %d: %d want %d), rc %d\n", k, c, three, n, e0, e1, e2,
+                        oexp, woexp, nd, first, first >= 0 ? got[first] : 0,
+                        first >= 0 ? want[first] : 0, rc);
+        }
+    }
+    fclose(f);
+    int ok = (nbad == 0 && n3 >= min_three);
+    printf("RES3_CHECK_%s %d cases (%d three-operand, %d two-operand), %d wrong%s\n",
+           ok ? "PASS" : "FAIL", ncase, n3, n2, nbad,
+           n3 < min_three ? ", too few three-operand cases" : "");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 2 && strcmp(argv[1], "--check") == 0)
+        return main_check(argv[2], argc > 3 ? atoi(argv[3]) : 1);
     /* A first argument that is not a plain number is the vector file (file mode). */
     if (argc > 1 && strspn(argv[1], "0123456789") != strlen(argv[1]))
         return main_file(argv[1], argc > 2 ? atoi(argv[2]) : 64,

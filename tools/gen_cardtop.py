@@ -285,12 +285,44 @@ def generate_rtl(src_text):
     # -- an anchor that is unique going in and ambiguous coming out is only
     # safe from one end.
     t = sub_once(t, D12_PORT_OLD, D12_PORT_NEW, "D1/D2 card A ports")
+    t = strip_tp_ports(t)
     check_ga_desc_xerr(D12_GA_NEW)
     check_ga_desc_flags(D12_GA_NEW, src_text)
     t = sub_once(t, D12_GA_OLD, D12_GA_NEW, "D1/D2 ga_desc branch")
     t = sub_once(t, D12_TIE_OLD, D12_TIE_NEW,
                  "D1/D2 weight-master tie-off")
     return BANNER + t
+
+
+# TP PHASE 1 (plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md Task 9): llama_top's
+# TP_RES3 ports (the TX tap, the RX observation, err_tp) are bench ports in phase 1 and open on
+# every card.  A port on the card top is a port on the generated card wrapper
+# (hw/fk33/gen_fk33_card.py wraps every port), so keeping them would move the levers-off
+# wrapper's bytes and its hash pins.  The card top therefore declares them as INTERNAL
+# signals: the same drivers, no port.  Phase 3 wires tp_link to them inside the card.
+TP_PORTS_START = "    -- TP_RES3's TX TAP (phase 3's hook for tp_link's TX buffer"
+TP_PORTS_END = "    err_tp        : out std_logic;\n"
+TP_SIG_ANCHOR = "  constant SHAPE_BC : shape_t := tp_bc_shape(SHAPE, TP_EMU);\n"
+
+
+def strip_tp_ports(t):
+    import re
+    if t.count(TP_PORTS_START) != 1 or t.count(TP_PORTS_END) != 1:
+        sys.stderr.write("gen_cardtop: ANCHOR TP ports (start %d, end %d), expected 1 and 1\n"
+                         % (t.count(TP_PORTS_START), t.count(TP_PORTS_END)))
+        sys.exit(2)
+    i = t.index(TP_PORTS_START)
+    j = t.index(TP_PORTS_END) + len(TP_PORTS_END)
+    block = t[i:j]
+    sigs = re.findall(r"^\s+((?:tp_\w+)|err_tp)\s*: out (.+);$", block, re.M)
+    if len(sigs) != 14:
+        sys.stderr.write("gen_cardtop: the TP port block has %d ports, expected 14\n" % len(sigs))
+        sys.exit(2)
+    decl = ("  -- llama_top's TP_RES3 ports, internal on the card top (tools/gen_cardtop.py "
+            "strip_tp_ports)\n"
+            + "".join("  signal %s : %s;\n" % (n, ty.strip()) for n, ty in sigs))
+    t = t[:i] + t[j:]
+    return sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP signal declarations")
 
 
 D12_PORT_OLD = """    err_e_coll    : out std_logic    -- OP_E_COLL issued at NCARDS=1
@@ -652,6 +684,16 @@ def inject_identity_pin(t):
     return sub_once(t, PIN_ANCHOR, pin + PIN_ANCHOR, "identity pin site")
 
 
+TB_TP_MAP_OLD = """      tp_tx_we => tp_tx_we, tp_tx_slot => tp_tx_slot, tp_tx_gaddr => tp_tx_gaddr,
+      tp_tx_be => tp_tx_be, tp_tx_data => tp_tx_data, tp_tx_done => tp_tx_done,
+      tp_tx_exp => tp_tx_exp,
+      tp_rx_we => tp_rx_we, tp_rx_gaddr => tp_rx_gaddr, tp_rx_be => tp_rx_be,
+      tp_rx_data => tp_rx_data, tp_rx_done => tp_rx_done, tp_rx_exp => tp_rx_exp,
+      err_tp => err_tp,
+"""
+TB_TP_MAP_NEW = ""
+
+
 def generate_bench(src_text):
     """The identity bench: llama_top's own bench, pointed at the card top.
 
@@ -683,6 +725,9 @@ def generate_bench(src_text):
     # anchors are unique in tb_llama_top.vhd (verified: 1 and 1).
     t = sub_once(t, D12_TB_GEN_OLD, D12_TB_GEN_NEW, "bench A_DESC generic")
     t = sub_once(t, D12_TB_MAP_OLD, D12_TB_MAP_NEW, "bench A_DESC generic map")
+    # TP phase 1: the card top has no TP ports (strip_tp_ports), so its DUT map drops them;
+    # the bench's TP checks see constant zeros there, which is exactly the levers-off case.
+    t = sub_once(t, TB_TP_MAP_OLD, TB_TP_MAP_NEW, "bench TP port map")
     # the verdict strings, so the row is attributed to THIS bench
     n = t.count('"tb_llama_top RESULT:')
     if n < 1:

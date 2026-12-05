@@ -109,7 +109,7 @@
     -- `jc_err` is sticky in a_job_counter and means the token issued more A
     -- jobs than the arena was sized for.  That is a descriptor-plane fault and
     -- it must reach D, not just a status register nobody polls.
-    u_err(U_A)   <= uerr or jc_err;
+    u_err(U_A)   <= uerr or jc_err or tp_a_err;   -- tp_a_err: llama_top's TP_RES3 refusal
     u_done_epoch((U_A+1)*EPOCH_W-1 downto U_A*EPOCH_W) <= std_logic_vector(ep);
     u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W) <= std_logic_vector(yexp);
 
@@ -203,6 +203,10 @@
       type st_t is (S_IDLE, S_XRD, S_GO, S_RUN, S_SDRAIN, S_DRAIN, S_DONE);
       variable st : st_t := S_IDLE;
       variable j_dst : natural := 0;
+      -- TP_RES3 (plan 2026-12-03-jc-tp-phase1): this job drains into the RX buffer.  The same
+      -- predicate llama_top's `gtp` latches as tp_a_rx (FLG_TP on a no-region job); here it
+      -- only keeps the drain, whose writes name region 127 and are steered there.
+      variable j_rx  : boolean := false;
       -- the beat index of `a_y_addr`, for the past-the-buffer check
       variable w     : natural;
     begin
@@ -235,7 +239,8 @@
             aj_xkeep <= job_flags(clog2(FLG_X_KEEP));
             aj_ynar  <= job_flags(clog2(FLG_Y_NARROW));
             aj_xnar  <= job_flags(clog2(FLG_X_NARROW));
-            if j_dst < NREGION then aj_dst_ok <= '1'; else aj_dst_ok <= '0'; end if;
+            j_rx    := TP_RES3 and job_flags(clog2(FLG_TP)) = '1' and job_dst = x"FF";
+            if j_dst < NREGION or j_rx then aj_dst_ok <= '1'; else aj_dst_ok <= '0'; end if;
             ep     <= job_epoch;
             rdy    <= '0';
             io_xgo <= '1';
@@ -359,7 +364,7 @@
                   -- window boundary -- the placement `ga_real` states.
                   smp_base <= smp_base + aj_rows;
                   st := S_SDRAIN;
-                elsif j_dst < NREGION then
+                elsif j_dst < NREGION or j_rx then
                   io_dgo <= '1'; st := S_DRAIN;
                 else
                   st := S_DONE;

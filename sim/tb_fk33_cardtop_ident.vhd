@@ -320,6 +320,7 @@ use work.model_cfg_pkg.all;
 use work.llama_map_pkg.all;
 use work.llama_sched_pkg.all;
 use work.seq_tbl_pkg;
+use work.util_pkg.clog2;
 
 entity tb_fk33_cardtop_ident is
   generic(
@@ -759,17 +760,61 @@ entity tb_fk33_cardtop_ident is
     -- exactly today's bug, at the engine side.  With this FALSE the ports
     -- are driven with the same values the generics carry, which is the same
     -- thing as leaving them at their defaults, so nothing else changes.
-    KV_PORT_BASES : boolean := false
+    KV_PORT_BASES : boolean := false;
+    -- ==================================================================
+    -- TP PHASE 1 (2026-12-03, plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md Task 10).
+    --
+    -- DTBL_FILE: the descriptor table comes from `tools/gen_layer_program.py --shape sim
+    -- --token --stamp sched [--tp-emu] --d-table FILE` instead of `llama_sched_pkg
+    -- .build_table`, and the plan P1 checks issues against is DECODED from that table
+    -- (`plan_of_table`), so P1 then says "the machine ran this table", not "this table is
+    -- the schedule".  DTBL_CHECK_PLAN (the control row): the decoded plan must equal
+    -- `build_plan(SHAPE)` in every field and the table must equal `build_table(SHAPE)` word
+    -- for word, which ties the generator's levers-off table to this bench's own.
+    --
+    -- TP_RES3 / TP_EMU: passed to the DUT.  With TP_RES3 the bench also folds `err_tp`
+    -- into the verdict, shadows the TX tap and the RX observation, and at EVERY residual
+    -- add's completion snapshots R_X (the output) and R_ER (y0), checks the TX shadow of
+    -- that slot against R_ER and its exponent (the tap must carry exactly what the region
+    -- file holds), and with TP_CAPTURE writes the add's operands as the design saw them
+    -- (x = the previous R_X snapshot or the embedding, y0 = R_ER, y1 = the RX shadow) with
+    -- its output, in ref/seq_vec_res3_vec.c's vector format, for `--check` to recompute
+    -- (run 0 only).  TP_MIN_RES3: the number of three-operand adds run 0 must have seen.
+    -- ==================================================================
+    DTBL_FILE       : string  := "";
+    DTBL_CHECK_PLAN : boolean := false;
+    TP_RES3         : boolean := false;
+    TP_EMU          : boolean := false;
+    TP_CAPTURE      : string  := "";
+    TP_MIN_RES3     : natural := 0
   );
 end entity;
 
 architecture tb of tb_fk33_cardtop_ident is
 
   constant SHAPE  : shape_t := mk_shape_scaled(BLOCKS, ATTN_INT, ATTN_HD);
-  constant NSTEP  : natural := n_steps(SHAPE);
-  constant TBL    : sched_tbl_t := build_table(SHAPE, NORM_ROW_REV);
-  constant PLAN   : plan_t := build_plan(SHAPE);
+  -- DTBL_FILE (TP phase 1): the table from the host generator, its plan decoded from it.
+  impure function nstep_init return natural is
+  begin
+    if DTBL_FILE = "" then return n_steps(SHAPE); end if;
+    return table_steps(DTBL_FILE);
+  end function;
+  impure function tbl_init return sched_tbl_t is
+  begin
+    if DTBL_FILE = "" then return build_table(SHAPE, NORM_ROW_REV); end if;
+    return load_table(DTBL_FILE);
+  end function;
+  constant NSTEP  : natural := nstep_init;
+  constant TBL    : sched_tbl_t := tbl_init;
+  impure function plan_init return plan_t is
+  begin
+    if DTBL_FILE = "" then return build_plan(SHAPE); end if;
+    return plan_of_table(TBL, NSTEP, SHAPE);
+  end function;
+  constant PLAN   : plan_t := plan_init;
   constant REGMAX : positive := region_max(SHAPE);
+  -- the DUT's default VN_W (rtl/llama_top.vhd), for the TP tap port widths
+  constant TB_GA_W : positive := maximum(13, clog2(REGMAX + 1)) - clog2(8);
 
   -- ======================================================================
   -- THE SEAM NAME OF A STEP.  Not a table typed out by hand: it walks the
@@ -1123,6 +1168,19 @@ architecture tb of tb_fk33_cardtop_ident is
   -- this file would be a second, unchecked reader.
   signal cap_lastx : res_t := (others => 0);
   signal cap_nrec  : natural := 0;
+  -- TP phase 1: the DUT's TX tap and RX observation, and this bench's TP check counters
+  signal tp_tx_we, tp_tx_slot, tp_tx_done, tp_rx_we, tp_rx_done, err_tp : std_logic;
+  signal tp_tx_gaddr, tp_rx_gaddr : unsigned(TB_GA_W-1 downto 0);
+  signal tp_tx_be, tp_rx_be : std_logic_vector(7 downto 0);
+  signal tp_tx_data, tp_rx_data : std_logic_vector(8*16-1 downto 0);
+  signal tp_tx_exp, tp_rx_exp : signed(15 downto 0);
+  signal tp_own   : std_logic := '0';
+  signal tp_hreg  : natural range 0 to NREGION-1 := 0;
+  signal tp_haddr : natural range 0 to REGMAX-1 := 0;
+  signal n_tp_res3, n_tp_res2, n_tp_bad, n_tp_rec : natural := 0;
+  signal tp_rx_pend : std_logic := '0';
+  signal tp_rx_lastexp : integer := 0;
+  signal n_tp_part_gap : natural := 0;
   signal n_bad_cap : natural := 0;
 
   -- ---- the logits egress seam --------------------------------------------
@@ -1188,7 +1246,10 @@ architecture tb of tb_fk33_cardtop_ident is
   begin
     if n = 0 then return 1; else return n; end if;
   end function;
-  constant KV_LAY    : positive := nlay_f(SHAPE);
+  -- TP_EMU: C runs every attention layer once per half at ordinal 2a+h, so its KV arena has
+  -- twice the layers (rtl/llama_top.vhd's C_LAY = nlay(SHAPE_BC)); `cur_lay` below counts C
+  -- issues in the token, which under the TP program IS 2a+h, an independent derivation.
+  constant KV_LAY    : positive := nlay_f(tp_bc_shape(SHAPE, TP_EMU));
   -- Slot index: ((region*LAY + layer)*NKVH + head)*MAXPOS + pos
   constant KV_NSLOT  : natural  := 2*KV_LAY*KV_NKVH*MAXPOS;
   constant KV_RGN_B  : natural  := KV_LAY*KV_NKVH*MAXPOS*KV_REC_B;
@@ -1282,7 +1343,7 @@ architecture tb of tb_fk33_cardtop_ident is
   constant BST_VH     : natural := SHAPE.val_heads;
   constant BST_DM     : natural := SHAPE.head_dim;
   constant BST_KC     : natural := SHAPE.conv_kernel;
-  constant BST_NLY    : natural := n_gdn_blocks(SHAPE);
+  constant BST_NLY    : natural := n_gdn_blocks(tp_bc_shape(SHAPE, TP_EMU));
   constant BST_QKVN   : natural := qkv_dim(SHAPE);
   constant BST_MANT   : natural := BST_VH*BST_DM*BST_DM*2;
   constant BST_EXP    : natural := BST_VH*BST_DM;
@@ -1420,6 +1481,7 @@ architecture tb of tb_fk33_cardtop_ident is
   -- release faults and the B job account's fault
   signal bst_owed : natural := 0;
   signal n_bad_axs, n_bad_rel, n_bad_bg : natural := 0;
+  signal n_bad_dtbl : natural := 0;   -- DTBL_CHECK_PLAN disagreements (TP phase 1)
   signal n_bg_fast : natural := 0;
   -- BST_JIT is the split slave's latency branch only
   constant bad_bst_jit_needs_split_lat : natural
@@ -1661,6 +1723,7 @@ begin
       A_MEM_BASE => A_MEM_BASE_C, A_JOB_STRIDE => A_JOB_STRIDE_C,
       A_DRAIN_WIDE => A_DRAIN_WIDE,
       SMP_EN => SMP_EN, SMP_FIFO => SMP_FIFO,
+      TP_RES3 => TP_RES3, TP_EMU => TP_EMU,
       SHOUT => true)
     port map(
       clk => clk, rst => rst, b_aclk => b_aclk, b_bclk => b_bclk, seq_rst => tb_seq_rst,
@@ -1698,7 +1761,8 @@ begin
       kv_bresp => kv_bresp, kv_err => kv_err, obs_tok_pos => obs_tok_pos,
       smp_valid => smp_valid, smp_v => smp_v, smp_idx => smp_idx,
       smp_exp => smp_exp, smp_token => smp_token, smp_done => smp_done,
-      smp_n => smp_n, err_smp_ovf => err_smp_ovf,
+      smp_n => smp_n,
+      err_smp_ovf => err_smp_ovf,
       err_lost_beat => err_lost_beat, err_gate_drop => err_gate_drop,
       err_unit_stub => err_unit_stub, err_e_coll => err_e_coll,
       bst_state_base => bst_state_base,
@@ -2957,12 +3021,43 @@ begin
   -- change while region R_X's did not, which is a much more roundabout
   -- instrument than this one.
   -- ======================================================================
+  -- TP PHASE 1 (2026-12-04): A THREE-OPERAND ADD'S MIXER OUTPUT IS y0 + y1, so its scale is the
+  -- COARSER partial's (the smaller exponent: an exponent counts fractional bits).  P6 then
+  -- compares x with min(e_y0, e_y1), not with e_y0 alone: one die's half can legitimately be
+  -- small (MEASURED in tb_llama_top_tp's first runs: x -10, y0 7, y1 3 at block 2's mixer, the
+  -- add's output equal to x within 2 LSB and bit-exact to the C reference; the PP-shaped check
+  -- flagged y0 alone).  The y1 exponent is the RX observation's at the last RX job's done;
+  -- an RX job not yet consumed by an add marks the next add as three-operand (the TP program
+  -- puts half 1's RX job immediately before its VEC_RES3).  Half partials beyond the gap are
+  -- COUNTED and printed (n_tp_part_gap), not failed.  Without TP_RES3 nothing here changes.
+  tp_rx_track : process(clk) is
+  begin
+    if rising_edge(clk) then
+      if rst = '0' and tb_reset = '0' and TP_RES3 then
+        if tp_rx_done = '1' then
+          tp_rx_pend  <= '1';
+          tp_rx_lastexp <= to_integer(tp_rx_exp);
+        elsif obs_res_take = '1' then
+          tp_rx_pend <= '0';
+        end if;
+      end if;
+    end if;
+  end process;
+
   resexp : process(clk) is
-    variable d : integer;
+    variable d, eyb, np : integer;
   begin
     if rising_edge(clk) then
       if rst = '0' and tb_reset = '0' and obs_res_take = '1' then
-        d := to_integer(obs_res_ea) - to_integer(obs_res_eb);
+        eyb := to_integer(obs_res_eb);
+        if TP_RES3 and tp_rx_pend = '1' then
+          np := 0;
+          if abs(to_integer(obs_res_ea) - eyb) > MANT_W-2 then np := np + 1; end if;
+          if abs(to_integer(obs_res_ea) - tp_rx_lastexp) > MANT_W-2 then np := np + 1; end if;
+          n_tp_part_gap <= n_tp_part_gap + np;
+          if tp_rx_lastexp < eyb then eyb := tp_rx_lastexp; end if;
+        end if;
+        d := to_integer(obs_res_ea) - eyb;
         if d < 0 then d := -d; end if;
         -- THE GAP AT EVERY RESIDUAL, NOT ONLY THE ONES THAT FAIL.  The
         -- failing ones say a residual discarded an operand; the whole series
@@ -2980,7 +3075,7 @@ begin
           n_bad_res <= n_bad_res + 1;
           report "tb_llama_top: the residual at step " & integer'image(n_issue)
                & " has operand exponents " & integer'image(to_integer(obs_res_ea))
-               & " and " & integer'image(to_integer(obs_res_eb))
+               & " and " & integer'image(eyb)
                & ", " & integer'image(d) & " apart against a "
                & integer'image(MANT_W) & "-bit mantissa.  One operand shifts "
                & "out ENTIRELY: this add ignores half its input."
@@ -3792,8 +3887,23 @@ begin
           + bst_bad
           -- N2 (Task 7): the AXI stability check, the token-release check and the B job
           -- account, folded in for bst_bad's reason
-          + n_bad_axs + n_bad_rel + n_bad_bg;
+          + n_bad_axs + n_bad_rel + n_bad_bg
+          -- TP phase 1: the tap / snapshot disagreements, a sticky err_tp, and too few
+          -- three-operand adds for the row to be a VEC_RES3 row at all
+          + n_tp_bad + boolean'pos(err_tp = '1')
+          + boolean'pos(TP_RES3 and n_tp_res3 < TP_MIN_RES3)
+          + n_bad_dtbl;
     wait for 0 ns;
+    if TP_RES3 then
+      report "tb_llama_top: TP run 0: " & integer'image(n_tp_res3) & " three-operand and "
+           & integer'image(n_tp_res2) & " two-operand residual adds checked, "
+           & integer'image(n_tp_bad) & " tap/snapshot disagreements, err_tp = "
+           & std_logic'image(err_tp) & ", " & integer'image(n_tp_rec)
+           & " records captured (minimum three-operand " & integer'image(TP_MIN_RES3) & "), "
+           & integer'image(n_tp_part_gap) & " half partials beyond the P6 gap (counted, the "
+           & "mixer output's scale is the coarser partial's)"
+        severity note;
+    end if;
 
     -- THE MEASURED LANDMARKS, ALWAYS, PASS OR FAIL.  Printed as a line a
     -- wrapper can be pasted from, because the alternative is transcribing
@@ -3943,8 +4053,8 @@ begin
   -- WHAT IT IS NOT.  It is a CAPTURE, not an oracle.  It makes a comparison
   -- possible; it does not perform one and it does not certify anything.
   -- ======================================================================
-  hr_reg  <= chr_reg  when cap_own = '1' else dhr_reg;
-  hr_addr <= chr_addr when cap_own = '1' else dhr_addr;
+  hr_reg  <= tp_hreg  when tp_own = '1' else chr_reg  when cap_own = '1' else dhr_reg;
+  hr_addr <= tp_haddr when tp_own = '1' else chr_addr when cap_own = '1' else dhr_addr;
 
   cap : process is
     file     fh : text;
@@ -4175,6 +4285,209 @@ begin
               cap_lastx <= rx;
             end if;
           end if;
+        end if;
+      end if;
+    end loop;
+  end process;
+
+  -- ======================================================================
+  -- TP PHASE 1 (2026-12-03): THE TABLE CONTROL AND THE RESIDUAL-ADD CHECK.  See the
+  -- DTBL_FILE / TP_RES3 generics.
+  -- ======================================================================
+  dtblchk : process is
+    constant RP : plan_t      := build_plan(SHAPE);
+    constant RT : sched_tbl_t := build_table(SHAPE, NORM_ROW_REV);
+    variable nd, nw, nord : natural := 0;
+    variable wa, wb : std_logic_vector(63 downto 0);
+    variable op : natural;
+  begin
+    if DTBL_CHECK_PLAN then
+      assert DTBL_FILE /= ""
+        report "tb_llama_top: DTBL_CHECK_PLAN without DTBL_FILE checks nothing" severity failure;
+      if NSTEP /= n_steps(SHAPE) then
+        nd := 1;
+        report "tb_llama_top: the D table file has " & integer'image(NSTEP)
+             & " steps, build_plan has " & integer'image(n_steps(SHAPE)) severity error;
+      else
+        nd := plan_diff(PLAN, RP, NSTEP);
+        for i in 0 to 8*NSTEP-1 loop
+          wa := TBL(i); wb := RT(i);
+          -- THE ORDINAL BYTE OF A STEP THAT IS NEITHER A B NOR A C JOB IS MASKED, AND COUNTED.
+          -- MEASURED 2026-12-03 (this row's first run): the two generators disagree there on 36
+          -- words -- tools/gen_layer_program.py stamps 0, llama_sched_pkg.build_table stamps
+          -- `blk mod 64` -- with every landmark identical, because no RTL reads that byte
+          -- outside a B or C job at levers off (D spec 6.1; the ORD-1 record).  Under TP_RES3
+          -- the byte IS read on FLG_TP jobs (ordinal(0) = the slot), which only the Python
+          -- generator emits; tools/test_tp_program.py pins those.
+          op := to_integer(unsigned(TBL(8*(i/8))(7 downto 0)));
+          if i mod 8 = 3 and op /= OP_B_JOB and op /= OP_C_JOB then
+            if wa(15 downto 8) /= wb(15 downto 8) then nord := nord + 1; end if;
+            wa(15 downto 8) := (others => '0'); wb(15 downto 8) := (others => '0');
+          end if;
+          if wa /= wb then
+            if nw < 8 then
+              report "tb_llama_top: D table word " & integer'image(i) & " (step "
+                   & integer'image(i/8) & ", word " & integer'image(i mod 8)
+                   & ") differs from build_table" severity error;
+            end if;
+            nw := nw + 1;
+          end if;
+        end loop;
+      end if;
+      report "tb_llama_top: DTBL_CHECK_PLAN: " & integer'image(nd)
+           & " decoded steps differ from build_plan, " & integer'image(nw)
+           & " table words differ from build_table, " & integer'image(nord)
+           & " inert ordinal bytes (non-B/C steps) differ and are masked" severity note;
+      n_bad_dtbl <= nd + nw;
+    end if;
+    wait;
+  end process;
+
+  tpchk : process is
+    file     fh : text;
+    variable ok : file_open_status;
+    variable hl : line;
+    type sh_t is array (0 to 1, 0 to REGMAX-1) of integer;
+    variable txs, rxs : sh_t := (others => (others => 0));
+    type e2_t is array (0 to 1) of integer;
+    variable txe, rxe : e2_t := (others => 0);
+    variable txn : e2_t := (others => 0);         -- TX jobs since the slot's last add
+    variable xprev, xo, y0 : res_t := (others => 0);
+    variable exprev : integer := 0;
+    variable ea, eb : integer := 0;
+    variable stp, fl, sl, ga, n : natural;
+    variable three : boolean;
+    variable mism : natural;
+    variable ncase : natural := 0;
+    procedure snapr(reg : natural; nn : natural; variable r : out res_t) is
+    begin
+      tp_own  <= '1';
+      tp_hreg <= reg;
+      for i in 0 to nn-1 loop
+        tp_haddr <= i;
+        wait for 0 ns; wait for 0 ns; wait for 0 ns;
+        r(i) := to_integer(hr_data);
+      end loop;
+      tp_own <= '0';
+      wait for 0 ns;
+    end procedure;
+    procedure wrow(r : res_t; nn : natural) is
+      variable l : line;
+    begin
+      for i in 0 to nn-1 loop
+        write(l, r(i)); write(l, ' ');
+      end loop;
+      writeline(fh, l);
+    end procedure;
+    procedure wrows(slot : natural; nn : natural) is
+      variable l : line;
+    begin
+      for i in 0 to nn-1 loop
+        write(l, rxs(slot, i)); write(l, ' ');
+      end loop;
+      writeline(fh, l);
+    end procedure;
+  begin
+    if not TP_RES3 then wait; end if;
+    assert CAPTURE = ""
+      report "tb_llama_top: TP_RES3's residual check and CAPTURE both snapshot on the host "
+           & "read port at a completion; run them in separate rows" severity failure;
+    if TP_CAPTURE /= "" then
+      file_open(ok, fh, TP_CAPTURE & ".body", write_mode);
+      assert ok = open_ok
+        report "tb_llama_top: cannot open " & TP_CAPTURE & ".body" severity failure;
+    end if;
+    loop
+      wait until rising_edge(clk);
+      if rst = '0' and tb_reset = '0' then
+        -- the shadows: the registered tap outputs of the previous edge
+        if tp_tx_we = '1' or tp_rx_we = '1' then
+          for k in 0 to 7 loop
+            if tp_tx_we = '1' and tp_tx_be(k) = '1' then
+              ga := to_integer(tp_tx_gaddr) * 8 + k;
+              if ga < REGMAX then
+                txs(boolean'pos(tp_tx_slot = '1'), ga)
+                  := to_integer(signed(tp_tx_data((k+1)*16-1 downto k*16)));
+              end if;
+            end if;
+            if tp_rx_we = '1' and tp_rx_be(k) = '1' then
+              ga := to_integer(tp_rx_gaddr) * 8 + k;
+              if ga < REGMAX then
+                rxs(boolean'pos(tp_tx_slot = '1'), ga)
+                  := to_integer(signed(tp_rx_data((k+1)*16-1 downto k*16)));
+              end if;
+            end if;
+          end loop;
+        end if;
+        if tp_tx_done = '1' then
+          txe(boolean'pos(tp_tx_slot = '1')) := to_integer(tp_tx_exp);
+          txn(boolean'pos(tp_tx_slot = '1')) := txn(boolean'pos(tp_tx_slot = '1')) + 1;
+        end if;
+        if tp_rx_done = '1' then
+          rxe(boolean'pos(tp_tx_slot = '1')) := to_integer(tp_rx_exp);
+        end if;
+        if obs_res_take = '1' then
+          ea := to_integer(obs_res_ea);
+          eb := to_integer(obs_res_eb);
+        end if;
+        if go = '1' then
+          -- the embedding: x of the token's first residual add
+          wait for CAP_SETTLE;
+          snapr(R_X, SHAPE.hidden, xprev);
+          exprev := to_integer(host_x_exp);
+        elsif obs_cmp = '1' and to_integer(obs_step) < NSTEP
+              and PLAN(to_integer(obs_step)).opcode = OP_VEC_RES then
+          stp   := to_integer(obs_step);
+          fl    := table_flags(TBL, stp);
+          sl    := table_ordinal(TBL, stp) mod 2;
+          three := (fl / FLG_TP) mod 2 = 1;
+          n     := SHAPE.hidden;
+          wait for CAP_SETTLE;
+          snapr(R_X, n, xo);
+          snapr(R_ER, n, y0);
+          if ea /= exprev then
+            n_tp_bad <= n_tp_bad + 1;
+            report "tb_llama_top: TP check: the residual add at step " & integer'image(stp)
+                 & " took x exponent " & integer'image(ea) & " but the last R_X had "
+                 & integer'image(exprev) severity error;
+          end if;
+          if three then
+            -- the TX tap must carry exactly what R_ER holds, and one TX job per add
+            mism := 0;
+            for i in 0 to n-1 loop
+              if txs(sl, i) /= y0(i) then mism := mism + 1; end if;
+            end loop;
+            if mism /= 0 or txe(sl) /= eb or txn(sl) /= 1 then
+              n_tp_bad <= n_tp_bad + 1;
+              report "tb_llama_top: TP check: at the VEC_RES3 of step " & integer'image(stp)
+                   & " (slot " & integer'image(sl) & ") the TX tap disagrees with R_ER: "
+                   & integer'image(mism) & " elements, exponent " & integer'image(txe(sl))
+                   & " vs " & integer'image(eb) & ", " & integer'image(txn(sl))
+                   & " TX jobs since the slot's last add" severity error;
+            end if;
+            txn(sl) := 0;
+          end if;
+          if cur_run = 0 then
+            if three then n_tp_res3 <= n_tp_res3 + 1; else n_tp_res2 <= n_tp_res2 + 1; end if;
+            if TP_CAPTURE /= "" then
+              write(hl, ncase); write(hl, ' ');
+              write(hl, boolean'pos(three)); write(hl, ' ');
+              write(hl, n); write(hl, ' ');
+              write(hl, ea); write(hl, ' '); write(hl, eb); write(hl, ' ');
+              if three then write(hl, rxe(sl)); else write(hl, eb); end if;
+              write(hl, ' '); write(hl, to_integer(obs_cmp_exp));
+              write(hl, string'(" -1 -1"));
+              writeline(fh, hl);
+              wrow(xprev, n);
+              wrow(y0, n);
+              if three then wrows(sl, n); else wrow(y0, n); end if;
+              wrow(xo, n);
+              ncase := ncase + 1;
+              n_tp_rec <= ncase;
+            end if;
+          end if;
+          xprev  := xo;
+          exprev := to_integer(obs_cmp_exp);
         end if;
       end if;
     end loop;

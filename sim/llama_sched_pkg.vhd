@@ -69,6 +69,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use std.textio.all;
 use work.llama_map_pkg.all;
 use work.seq_tbl_pkg.mk_desc;
 use work.seq_tbl_pkg.desc_t;
@@ -128,6 +129,24 @@ package llama_sched_pkg is
   function build_plan (s : shape_t) return plan_t;
   function build_table(s : shape_t; norm_rev : boolean := false)
     return sched_tbl_t;
+
+  -- A TABLE FROM THE HOST GENERATOR (TP phase 1, 2026-12-03).  `tools/gen_layer_program.py
+  -- --d-table` writes one 64-bit word per line, hex, 8 words per step; `load_table` reads it
+  -- (a file longer than SCHED_MAX_WORDS or not a whole number of steps is refused) and
+  -- `table_steps` counts its steps.  `plan_of_table` DECODES a table back into the plan the
+  -- bench checks issues against, and runs the same liveness pass for the release masks.  A
+  -- decoded plan is a transcription of the table, not an independent plan: a bench that uses
+  -- it checks that the machine ran the table, and the table's agreement with an independent
+  -- plan is checked elsewhere (the control row decodes the generator's PP table and compares
+  -- it with `build_plan`, field by field: `plan_diff`).
+  impure function load_table(fn : string) return sched_tbl_t;
+  impure function table_steps(fn : string) return natural;
+  function plan_of_table(t : sched_tbl_t; nst : natural; s : shape_t) return plan_t;
+  -- the number of steps at which two plans differ in any field (rel included)
+  function plan_diff(a, b : plan_t; nst : natural) return natural;
+  -- the FLAGS byte of step i of a table (the plan has no field for it)
+  function table_flags(t : sched_tbl_t; i : natural) return natural;
+  function table_ordinal(t : sched_tbl_t; i : natural) return natural;
 
 end package;
 
@@ -506,6 +525,105 @@ package body llama_sched_pkg is
         severity failure;
     end loop;
     return t;
+  end function;
+
+  impure function load_table(fn : string) return sched_tbl_t is
+    file     fh : text;
+    variable ok : file_open_status;
+    variable l  : line;
+    variable v  : std_logic_vector(63 downto 0);
+    variable t  : sched_tbl_t := (others => (others => '0'));
+    variable i  : natural := 0;
+  begin
+    file_open(ok, fh, fn, read_mode);
+    assert ok = open_ok
+      report "llama_sched_pkg: cannot open the D table " & fn severity failure;
+    while not endfile(fh) loop
+      readline(fh, l);
+      assert i < SCHED_MAX_WORDS
+        report "llama_sched_pkg: the D table " & fn & " is longer than SCHED_MAX_WORDS ("
+             & integer'image(SCHED_MAX_WORDS) & " words)" severity failure;
+      hread(l, v);
+      t(i) := v;
+      i := i + 1;
+    end loop;
+    file_close(fh);
+    assert i mod 8 = 0
+      report "llama_sched_pkg: the D table " & fn & " has " & integer'image(i)
+           & " words, not a whole number of 8-word steps" severity failure;
+    return t;
+  end function;
+
+  impure function table_steps(fn : string) return natural is
+    file     fh : text;
+    variable ok : file_open_status;
+    variable l  : line;
+    variable i  : natural := 0;
+  begin
+    file_open(ok, fh, fn, read_mode);
+    assert ok = open_ok
+      report "llama_sched_pkg: cannot open the D table " & fn severity failure;
+    while not endfile(fh) loop
+      readline(fh, l);
+      i := i + 1;
+    end loop;
+    file_close(fh);
+    return i / 8;
+  end function;
+
+  function table_flags(t : sched_tbl_t; i : natural) return natural is
+  begin
+    return to_integer(unsigned(t(8*i)(15 downto 8)));
+  end function;
+
+  function table_ordinal(t : sched_tbl_t; i : natural) return natural is
+  begin
+    return to_integer(unsigned(t(8*i+3)(15 downto 8)));
+  end function;
+
+  function plan_of_table(t : sched_tbl_t; nst : natural; s : shape_t) return plan_t is
+    variable p  : plan_t := (others => PLAN_STEP_CLR);
+    variable op, fl, cb : natural;
+  begin
+    for i in 0 to nst-1 loop
+      op := to_integer(unsigned(t(8*i)(7 downto 0)));
+      fl := to_integer(unsigned(t(8*i)(15 downto 8)));
+      cb := to_integer(unsigned(t(8*i+4)(31 downto 0)));
+      p(i).opcode  := op;
+      p(i).unit    := unit_of(op);
+      p(i).src     := to_integer(unsigned(t(8*i)(23 downto 16)));
+      p(i).dst     := to_integer(unsigned(t(8*i)(31 downto 24)));
+      p(i).dst_off := to_integer(unsigned(t(8*i)(63 downto 32)));
+      p(i).n_rows  := to_integer(unsigned(t(8*i+1)(31 downto 0)));
+      p(i).n_cols  := to_integer(unsigned(t(8*i+1)(62 downto 32)));
+      p(i).src2    := to_integer(unsigned(t(8*i+3)(55 downto 48)));
+      -- `blk` is not a descriptor field.  `const_base` carries it on every step of a
+      -- `--stamp sched` table, except a norm (its gain ROW: 2b, 2b+1, 2*blocks), the
+      -- lm_head (FLG_TO_SMP) and END_TOKEN, which `build_plan` parks at `s.blocks`.
+      if op = OP_VEC_NORM then
+        p(i).blk := cb / 2;
+      elsif op = OP_END_TOKEN or (op = OP_A_JOB and (fl / FLG_TO_SMP) mod 2 = 1) then
+        p(i).blk := s.blocks;
+      else
+        p(i).blk := cb;
+      end if;
+    end loop;
+    build_rel(p, nst);
+    return p;
+  end function;
+
+  function plan_diff(a, b : plan_t; nst : natural) return natural is
+    variable n : natural := 0;
+  begin
+    for i in 0 to nst-1 loop
+      if a(i).opcode /= b(i).opcode or a(i).unit /= b(i).unit or a(i).src /= b(i).src
+         or a(i).src2 /= b(i).src2 or a(i).dst /= b(i).dst or a(i).dst_off /= b(i).dst_off
+         or a(i).n_rows /= b(i).n_rows or a(i).n_cols /= b(i).n_cols or a(i).blk /= b(i).blk
+         or a(i).rel /= b(i).rel then
+        n := n + 1;
+      end if;
+    end loop;
+    return n;
   end function;
 
 end package body;

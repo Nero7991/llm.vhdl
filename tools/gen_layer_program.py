@@ -1302,7 +1302,13 @@ def main(argv=None):
                     help="emit the program for this transformer block only")
     ap.add_argument("--token", action="store_true",
                     help="emit the whole token's D table instead of one layer")
-    ap.add_argument("--shape", choices=("9b", "27b", "sim"), default="9b")
+    ap.add_argument("--shape", choices=("9b", "27b", "27b_tp2", "sim"), default="9b")
+    ap.add_argument("--tp-emu", action="store_true",
+                    help="TP phase 1 single-die emulation program (build_plan tp_emu): both "
+                         "halves per block, B/C ordinal 2*ord+h, FLG_TP partials and VEC_RES3. "
+                         "--shape must be 27b_tp2 or sim (the sim shape is then the HALF shape)")
+    ap.add_argument("--tp-slots", default="0,1", metavar="MIXER,FFN",
+                    help="--tp-emu: the RX/TX slot of the mixer and FFN exchanges")
     ap.add_argument("--blocks", type=int, default=4, help="--shape sim only")
     ap.add_argument("--attn-int", type=int, default=4, help="--shape sim only")
     ap.add_argument("--attn-hd", type=int, default=32, help="--shape sim only")
@@ -1459,6 +1465,8 @@ def main(argv=None):
         a.no_a = True
     elif a.shape == "27b":
         s = QWEN38_27B
+    elif a.shape == "27b_tp2":
+        s = QWEN38_27B_TP2
     else:
         s = QWEN35_9B
 
@@ -1470,8 +1478,22 @@ def main(argv=None):
         lo, hi = (int(v) for v in a.block_range.split(":"))
         blocks = (lo, hi)
     lmw = [(0, s.vocab_shard)] if a.one_lmhead_job else lmhead_windows(s)
-    steps = build_plan(s, qkv_fused=a.qkv_fused, lm_windows=lmw,
-                       blocks=blocks, lmhead=not a.no_lmhead, pad_norms=a.pad_norms)
+    if a.tp_emu and a.shape not in ("27b_tp2", "sim"):
+        raise SystemExit("gen_layer_program: --tp-emu needs --shape 27b_tp2 or sim (the TP "
+                         "die's shape), not %s" % a.shape)
+    if a.shape == "27b_tp2" and not a.tp_emu:
+        raise SystemExit("gen_layer_program: --shape 27b_tp2 is the TP die's half shape; "
+                         "without --tp-emu it would run one half of every block")
+    tp_slots = tuple(int(v) for v in a.tp_slots.split(","))
+    if len(tp_slots) != 2 or any(v not in (0, 1) for v in tp_slots):
+        raise SystemExit("gen_layer_program: --tp-slots wants two of 0/1, got %r" % a.tp_slots)
+    if a.tp_emu:
+        steps = build_plan(s, qkv_fused=a.qkv_fused, lm_windows=lmw, blocks=blocks,
+                           lmhead=not a.no_lmhead, pad_norms=a.pad_norms, tp_emu=True,
+                           tp_slots=tp_slots)
+    else:
+        steps = build_plan(s, qkv_fused=a.qkv_fused, lm_windows=lmw,
+                           blocks=blocks, lmhead=not a.no_lmhead, pad_norms=a.pad_norms)
     if a.pad_norms:
         sys.stderr.write("gen_layer_program: PAD NORMS %d: %d throwaway OP_VEC_NORMs precede block %s (norm-gain counter alignment)\n" % (a.pad_norms, a.pad_norms, a.block_range))
 

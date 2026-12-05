@@ -21,6 +21,80 @@ ONLY="${2:-}"
 avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
 [ "$avail" -gt 6 ] || { echo "MemAvailable ${avail} GiB <= 6: refusing to start GHDL"; exit 3; }
 
+# ---------------------------------------------------------------------------------------------
+# Part 2 (Task 10 / 18), `bash sim/mutate_tp1.sh --part2 [NAME]`: the llama_top TP integration
+# (rtl/llama_top.vhd gtp and the A route) on sim/tb_llama_top_tp.vhd.  Each mutant runs in its
+# own snapshot tree (rtl sim tools ref mem tb copied; the live tree is never edited) through
+# sim/run_tp1_rows.sh's two checks: GATE = the row's in-bench checks (schedule, skew, err_tp,
+# TX tap vs R_ER, the three-operand count) and VALUE = ref/seq_vec_res3_vec.c --check over every
+# residual add's captured operands.  KILLED_VALUE = GATE passes and VALUE fails (the C oracle
+# is what kills it: GATE is its attribution control); KILLED_GATE = GATE fails; SURVIVED = both
+# pass.  One GHDL at a time.
+if [ "${1:-}" = "--part2" ]; then
+  ONLY2="${2:-}"
+  read -r -d '' TP_MUTANTS <<'MUT'
+P1_rx_slot_ignored|        sl := slot_i(tp_a_slot) * TPNG;|        sl := 0;
+P2_rx_exp_zero|              rx_exp(s)   <= signed(u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W));|              rx_exp(s)   <= (others => '0');
+P3_rx_read_slot0|          tp_rx_rdata <= rxm(slot_i(tp_v_slot) * TPNG + to_integer(r_addr));|          tp_rx_rdata <= rxm(to_integer(r_addr));
+P4_never_three|              tp_v3 <= '1';|              tp_v3 <= '0';
+P5_no_rx_barrier|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';|    tp_gate  <= '1';
+P6_free_at_accept|          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1';|          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1'; rx_valid(slot_i(tp_v_slot)) <= '0';
+P7_rx_steer_off|    elsif TP_RES3 and tp_el_rx = '1' then|    elsif false then
+P8_tx_tap_drops_elements|            elsif uw_en(U_A) = '1' then\n              tx_we_r <= '1';|            elsif false then\n              tx_we_r <= '1';
+P9_rx_wrong_lane|              if i = wa mod LANES then rx_be(i) <= '1'; else rx_be(i) <= '0'; end if;|              if i = (wa + 1) mod LANES then rx_be(i) <= '1'; else rx_be(i) <= '0'; end if;
+P10_ey_slot0|    tp_ey    <= rx_exp(slot_i(tp_v_slot));|    tp_ey    <= rx_exp(0);
+MUT
+  p2_apply() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+f, a, r = sys.argv[1:4]
+a = a.encode().decode('unicode_escape'); r = r.encode().decode('unicode_escape')
+t = open(f).read()
+n = t.count(a)
+if n != 1:
+    sys.stderr.write("ANCHOR matched %d times: %r\n" % (n, a)); sys.exit(4)
+open(f, 'w').write(t.replace(a, r))
+PY
+  }
+  p2_run() {   # name [anchor repl]
+    # a fresh directory per harness run (P2RUN), never a deletion: nothing here calls rm
+    local d="$S/p2/$P2RUN/$1"
+    [ -e "$d" ] && { echo "MUT $1 HARNESS_ERROR ($d exists)"; return 1; }
+    mkdir -p "$d/tree" "$d/out"
+    for x in rtl sim tools ref mem tb; do cp -r "$REPO/$x" "$d/tree/"; done
+    if [ -n "${2:-}" ]; then
+      p2_apply "$d/tree/rtl/llama_top.vhd" "$2" "$3" || { echo "MUT $1 HARNESS_ERROR (anchor)"; return 1; }
+    fi
+    REGRESS_SCRATCH="$d/out" bash "$d/tree/sim/run_tp1_rows.sh" --tp-only > "$d/rows.log" 2>&1
+    local g v
+    g=$(grep -qE '^TP1_ROW tb_llama_top_tp .*PASS 1 +FAIL 0' "$d/rows.log" && echo PASS || echo FAIL)
+    v=$(grep -qE '^RES3_CHECK_PASS' "$d/rows.log" && echo PASS || echo FAIL)
+    echo "$g $v"
+  }
+  avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
+  [ "$avail" -gt 6 ] || { echo "MemAvailable ${avail} GiB <= 6: refusing to start GHDL"; exit 3; }
+  nk=0; nkg=0; ns=0; bad=0
+  P2RUN=$(date +%Y%m%d_%H%M%S)
+  echo "MUTATE_TP1 part2 run $S/p2/$P2RUN"
+  if [ -z "$ONLY2" ]; then
+    r=$(p2_run P0_clean)
+    echo "MUT P0_clean GATE ${r% *} VALUE ${r#* }"
+    [ "$r" = "PASS PASS" ] || { echo "CONTROL FAILED: the clean tree must pass both"; exit 2; }
+  fi
+  while IFS='|' read -r name anchor repl; do
+    [ -n "$name" ] || continue
+    [ -z "$ONLY2" ] || [ "$ONLY2" = "$name" ] || continue
+    r=$(p2_run "$name" "$anchor" "$repl") || { echo "$r"; bad=$((bad+1)); continue; }
+    g=${r% *}; v=${r#* }
+    if [ "$g" = PASS ] && [ "$v" = PASS ]; then w=SURVIVED; ns=$((ns+1))
+    elif [ "$g" = PASS ]; then w=KILLED_VALUE; nk=$((nk+1))
+    else w=KILLED_GATE; nkg=$((nkg+1)); fi
+    echo "MUT $name GATE $g VALUE $v $w"
+  done <<< "$TP_MUTANTS"
+  echo "MUTATE_TP1 part2: killed_value $nk killed_gate $nkg survived $ns harness_errors $bad"
+  exit 0
+fi
+
 cc -O2 -w -o "$S/seq_vec_res3_vec" "$REPO/ref/seq_vec_res3_vec.c" -lm
 ( cd "$S" && ./seq_vec_res3_vec seq_vec_res3_vec.txt 64 20261203 2>/dev/null ) || { echo "VECTORGEN_FAILED"; exit 2; }
 
@@ -62,7 +136,7 @@ res3_run() {   # dir check -> prints PASS|FAIL
 }
 
 res3_build() {   # dir rtl_file
-  rm -f "$1/work-obj08.cf"
+  ghdl --remove --std=08 --workdir="$1" 2>/dev/null   # fresh library, without rm on a variable path
   for f in util_pkg model_cfg_pkg; do ghdl -a --std=08 -frelaxed --workdir="$1" "$REPO/rtl/$f.vhd" || return 1; done
   ghdl -a --std=08 -frelaxed --workdir="$1" "$2" || return 1
   ghdl -a --std=08 -frelaxed --workdir="$1" "$REPO/sim/tb_seq_vec_res3.vhd" || return 1

@@ -965,6 +965,18 @@ entity fk33_llama_top is
     -- pair to unit C is deferred to N3, ruling N2-R4).  Requires B_CLK_SPLIT
     -- (CHK_B_BG_MOVE).  FALSE elaborates what the file did before it existed.
     B_BG_MOVE     : boolean  := false;
+    -- TP PHASE 1 (spec docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md 4.1,
+    -- 5.3, 8; plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md).  TP_RES3: the TP RX
+    -- buffer (2 slots x hidden int16, outside the region file and the lock), the A route that
+    -- fills it (an A job with FLG_TP, dst = R_NONE and FLG_TO_E), the TX tap on an FLG_TP A
+    -- job into R_ER (the tp_tx_* ports, phase 3's hook for tp_link), and VEC_RES3 (an
+    -- OP_VEC_RES with FLG_TP: seq_vec_res RES3, operand 3 from RX slot ordinal(0), its start
+    -- held until the slot is valid, the slot freed at its done).  TP_EMU: units B and C are
+    -- elaborated at `tp_bc_shape(SHAPE, true)`, doubled ordinal ranges, because the single-die
+    -- emulation calls each once per half at ordinal 2*ord + h.  Both FALSE elaborate what the
+    -- file did before they existed.
+    TP_RES3       : boolean  := false;
+    TP_EMU        : boolean  := false;
 
     -- ---- B's recurrent state: on-chip for all layers, or tiered ----------
     -- FALSE keeps `stmem`/`semem`, which hold EVERY GDN layer's state at
@@ -1303,6 +1315,7 @@ entity fk33_llama_top is
     -- only thing that can tell "the argmax is wrong" from "the argmax is
     -- right over the wrong number of rows".
     smp_n     : out unsigned(31 downto 0);
+
 
     -- Sticky seam-fault counters.  Every one of these is a defect, not a
     -- statistic, and every one is silent in the arithmetic.
@@ -1748,6 +1761,37 @@ architecture rtl of fk33_llama_top is
   signal aw_be   : std_logic_vector(LANES-1 downto 0) := (others => '0');
   signal aw_data : std_logic_vector(LANES*MANT_W-1 downto 0)
                  := (others => '0');
+  -- ---- TP_RES3 / TP_EMU (plan 2026-12-03-jc-tp-phase1) -------------------------------
+  -- The shape B and C are elaborated with (blocks doubled under TP_EMU, else SHAPE).
+  -- llama_top's TP_RES3 ports, internal on the card top (tools/gen_cardtop.py strip_tp_ports)
+  signal tp_tx_we : std_logic;
+  signal tp_tx_slot : std_logic;
+  signal tp_tx_gaddr : unsigned(VN_W - clog2(LANES) - 1 downto 0);
+  signal tp_tx_be : std_logic_vector(LANES-1 downto 0);
+  signal tp_tx_data : std_logic_vector(LANES*MANT_W-1 downto 0);
+  signal tp_tx_done : std_logic;
+  signal tp_tx_exp : signed(EXP_W-1 downto 0);
+  signal tp_rx_we : std_logic;
+  signal tp_rx_gaddr : unsigned(VN_W - clog2(LANES) - 1 downto 0);
+  signal tp_rx_be : std_logic_vector(LANES-1 downto 0);
+  signal tp_rx_data : std_logic_vector(LANES*MANT_W-1 downto 0);
+  signal tp_rx_done : std_logic;
+  signal tp_rx_exp : signed(EXP_W-1 downto 0);
+  signal err_tp : std_logic;
+  constant SHAPE_BC : shape_t := tp_bc_shape(SHAPE, TP_EMU);
+  -- The current A job's TP route, latched at its issue (`gtp`): an RX job (FLG_TP, dst
+  -- R_NONE, FLG_TO_E) or a TX job (FLG_TP, dst R_ER), its slot, and its refusal.  Constant
+  -- '0' without TP_RES3, so every mux below folds to what it was.
+  signal tp_a_rx, tp_a_tx, tp_a_slot, tp_a_err : std_logic := '0';
+  -- The current D-vec job is VEC_RES3 (OP_VEC_RES with FLG_TP) and its slot; the start gate.
+  signal tp_v3, tp_v_slot : std_logic := '0';
+  signal tp_gate          : std_logic := '1';
+  signal tp_ey            : signed(EXP_W-1 downto 0) := (others => '0');
+  signal tp_rx_rdata      : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+  -- A write port's RX steer: the A unit owns the port and its job is an RX job, OR the
+  -- region it names is past the region file (the 127 that dst R_NONE becomes in the A arms'
+  -- 7-bit field), which only an RX job can produce.
+  signal tp_el_rx, tp_g_rx : std_logic := '0';
   -- Unit A's group-READ face, driven by the card's a_io when A_X_WIDE (F3).  Tied off
   -- here, like `aw_*`, so every other configuration presents a constant to `rgmux`.
   signal ar_en   : std_logic := '0';
@@ -2266,7 +2310,7 @@ begin
   -- `seq_vec_res` and `gsr` both write the D-vec DESTINATION region, which
   -- is what `v_reg_d` names.  Only unit A writes a region `v_reg_d` does not
   -- name, which is why TRACK WIDEDRAIN had to introduce `wg_reg` at all.
-  wgmux : process(act_unit, act_vop, aw_we, aw_reg, aw_addr, aw_be, aw_data,
+  wgmux : process(act_unit, act_vop, aw_we, aw_reg, aw_addr, aw_be, aw_data, tp_g_rx,
                   vw_we, vw_addr, vw_be, vw_data, v_reg_d,
                   sw_we, sw_addr, sw_be, sw_data,
                   nrw_we, nrw_addr, nrw_be, nrw_data,
@@ -2274,7 +2318,8 @@ begin
                   cgw_we, cgw_reg, cgw_addr, cgw_be, cgw_data) is
   begin
     if A_DRAIN_WIDE and act_unit = U_A then
-      w_we   <= aw_we;
+      -- TP_RES3: an RX job's group writes go to the RX buffer (`gtp`), not the region file.
+      w_we   <= aw_we and not tp_g_rx;
       wg_reg <= aw_reg;
       w_addr <= aw_addr;
       w_be   <= aw_be;
@@ -2585,7 +2630,8 @@ begin
   end process;
 
   elmux : process(ur_en, ur_reg, ur_addr, uw_en, uw_reg, uw_addr, uw_data,
-                  act_port, hw_we, hw_reg, hw_addr, hw_data, hr_reg, hr_addr) is
+                  act_port, hw_we, hw_reg, hw_addr, hw_data, hr_reg, hr_addr,
+                  tp_el_rx) is
   begin
     -- THE HOST WINDOW RIDES THE ELEMENT READ PORT WHEN NO UNIT WANTS IT.  A
     -- unit's request always wins the cycle; on every other cycle the port
@@ -2610,6 +2656,17 @@ begin
       el_wreg  <= hw_reg;
       el_waddr <= hw_addr;
       el_wdata <= hw_data;
+    elsif TP_RES3 and (tp_el_rx = '1' or uw_reg(act_port) >= NREGION) then
+      -- (the second term is the same steer evaluated HERE: `tp_el_rx` is a concurrent signal
+      -- one delta behind uw_reg, and MEASURED 2026-12-03 that one delta was enough for GHDL to
+      -- stop on el_wreg's range when uw_reg(U_A) became 127)
+      -- TP_RES3: an RX job's element write goes to the RX buffer (`gtp`), never to the
+      -- region file or the lock, and a stale region code past the file (127, held in
+      -- uw_reg after an RX job) must not reach el_wreg's range.
+      el_we    <= '0';
+      el_wreg  <= 0;
+      el_waddr <= uw_addr(act_port);
+      el_wdata <= uw_data(act_port);
     else
       el_we    <= uw_en(act_port);
       el_wreg  <= uw_reg(act_port);
@@ -2983,19 +3040,268 @@ begin
   -- not a model.
   u_vres : entity work.seq_vec_res
     generic map(LANES => LANES, MANT_W => MANT_W, ACC_W => ACC_W,
-                EXP_W => EXP_W, ADDR_W => VN_W, STRICT => true)
+                EXP_W => EXP_W, ADDR_W => VN_W, STRICT => true, RES3 => TP_RES3)
     port map(
       clk => clk, rst => rst,
-      ready => v_ready(V_RES), start => v_start(V_RES), i_n => v_n,
+      -- TP_RES3: a VEC_RES3 start is held (never dropped: `start` is a level) until its RX
+      -- slot is valid -- the exchange point as a local barrier (phase 3: tp_link's msg_done).
+      ready => v_ready(V_RES), start => v_start(V_RES) and tp_gate, i_n => v_n,
       i_exp_x => v_exp_a, i_exp_e => v_exp_b, i_taken => v_taken(V_RES),
+      i_three => tp_v3, i_exp_y => tp_ey,
       r_en => vrd_en, r_addr => vrd_addr,
-      x_rdata => x_rdata, e_rdata => e_rdata,
+      x_rdata => x_rdata, e_rdata => e_rdata, y_rdata => tp_rx_rdata,
       w_we => vw_we, w_addr => vw_addr, w_be => vw_be, w_data => vw_data,
       done => v_done(V_RES), done_ack => v_ack(V_RES),
       o_exp => vres_exp, o_shift => open, o_sat => open,
       err => v_err(V_RES));
 
   v_y_exp((V_RES+1)*EXP_W-1 downto V_RES*EXP_W) <= std_logic_vector(vres_exp);
+
+  -- ======================================================================
+  -- TP PHASE 1 (TP_RES3): THE RX BUFFER, THE TX TAP, VEC_RES3's THIRD OPERAND.
+  -- Spec docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md 4.1 and 5.3;
+  -- plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md Task 9; Fable consult 1 items 2
+  -- and 5 (tp1-ledger.md).
+  --
+  -- THE RX BUFFER is 2 slots x hidden int16 in LANES-wide groups, NOT a region: the lock
+  -- refuses a second producer into R_ER without a consumer, and in phase 3 this buffer is
+  -- written by tp_link, not by the region write port.  Phase 1 writes it LOCALLY: an A job
+  -- with FLG_TP, dst = R_NONE and FLG_TO_E (the "RX job") drains through the A arm's normal
+  -- drain, whose writes name region 127 (R_NONE's 7-bit field) and are steered here and off
+  -- the region file and the lock (`tp_el_rx`, `tp_g_rx`).  Its exponent is latched at the
+  -- A job's done and the slot becomes VALID.
+  --
+  -- VEC_RES3 is OP_VEC_RES with FLG_TP: `tp_v3`/`tp_v_slot` are latched at the D-vec job's
+  -- issue (seq_vec_issue starts the engine only later); the engine's start is HELD until the
+  -- slot is valid (the exchange point as a local barrier; phase 3: tp_link's msg_done); the
+  -- slot's exponent reaches `i_exp_y` by value (latched at the accept, like the region
+  -- exponents); operand 3 is read on the group read port's address with the same one
+  -- registered cycle as x and e; the slot is FREED at the engine's DONE, not at its accept,
+  -- because the unit reads every group twice (Fable item 5).
+  --
+  -- REFUSALS (Fable item 2), each a sticky `err_tp` and the offending A job's error, so D
+  -- stops with ERR_UNIT: FLG_TP on an A job whose dst is neither R_NONE nor R_ER; an RX job
+  -- without FLG_TO_E or with FLG_TO_SMP; an RX job into a slot that is still VALID.
+  -- ======================================================================
+  gtp : if TP_RES3 generate
+    constant TPNG : positive := SHAPE.hidden / LANES;          -- groups per slot
+    -- an out-of-range natural, not an assert, so synthesis refuses it too
+    constant bad_tp_res3_hidden_not_lane_multiple : natural := 0 - (SHAPE.hidden mod LANES);
+    type rxm_t is array (0 to 2*TPNG-1) of std_logic_vector(LANES*MANT_W-1 downto 0);
+    signal rxm : rxm_t := (others => (others => '0'));
+    type exp2_t is array (0 to 1) of signed(EXP_W-1 downto 0);
+    signal rx_exp   : exp2_t := (others => (others => '0'));
+    signal rx_valid : std_logic_vector(1 downto 0) := "00";
+    signal a_pend, v_pend, err_r : std_logic := '0';
+    signal rx_we : std_logic := '0';
+    signal rx_wa : natural range 0 to 2*TPNG-1 := 0;
+    signal rx_be : std_logic_vector(LANES-1 downto 0) := (others => '0');
+    signal rx_wd : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    signal tx_we_r, tx_done_r : std_logic := '0';
+    signal tx_ga_r : unsigned(GA_W-1 downto 0) := (others => '0');
+    signal tx_be_r : std_logic_vector(LANES-1 downto 0) := (others => '0');
+    signal tx_d_r  : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    signal tx_e_r  : signed(EXP_W-1 downto 0) := (others => '0');
+    signal tap_rx  : std_logic := '0';
+    function slot_i(s : std_logic) return natural is
+    begin
+      if s = '1' then return 1; else return 0; end if;
+    end function;
+  begin
+    -- the steer.  `uw_reg(U_A) >= NREGION` also covers the cycles after an RX job, when the
+    -- A arm's registered region field still holds 127 but its write enable is low.
+    -- MEASURED 2026-12-03 (tb_llama_top_tp's first run): keyed on act_unit alone, the steer let
+    -- the stale 127 through once D moved on to VEC_RES3 with the element port still on A, and
+    -- el_wreg's range check stopped the simulation (llama_top.vhd elmux, bound check failure).
+    tp_el_rx <= '1' when act_port = U_A
+                         and ((act_unit = U_A and tp_a_rx = '1') or uw_reg(U_A) >= NREGION)
+                else '0';
+    tp_g_rx  <= '1' when act_unit = U_A and tp_a_rx = '1' else '0';
+    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';
+    tp_ey    <= rx_exp(slot_i(tp_v_slot));
+
+    -- one tap register set serves both views; `tap_rx` says whose it is
+    tp_tx_we    <= tx_we_r and not tap_rx;
+    tp_tx_slot  <= tp_a_slot;
+    tp_tx_gaddr <= tx_ga_r;
+    tp_tx_be    <= tx_be_r;
+    tp_tx_data  <= tx_d_r;
+    tp_tx_done  <= tx_done_r and not tap_rx;
+    tp_tx_exp   <= tx_e_r;
+    tp_rx_we    <= tx_we_r and tap_rx;
+    tp_rx_gaddr <= tx_ga_r;
+    tp_rx_be    <= tx_be_r;
+    tp_rx_data  <= tx_d_r;
+    tp_rx_done  <= tx_done_r and tap_rx;
+    tp_rx_exp   <= tx_e_r;
+    err_tp      <= err_r;
+
+    -- ---- the RX buffer: one write port (an A RX job's group or element write, registered),
+    -- one read port (the group read address), one registered cycle each.
+    rxw : process(clk) is
+      variable wa, sl : natural;
+    begin
+      if rising_edge(clk) then
+        rx_we <= '0';
+        sl := slot_i(tp_a_slot) * TPNG;
+        if act_unit = U_A and tp_a_rx = '1' then
+          if aw_we = '1' then
+            rx_we <= '1';
+            rx_wa <= sl + to_integer(aw_addr);
+            rx_be <= aw_be;
+            rx_wd <= aw_data;
+          elsif uw_en(U_A) = '1' then
+            wa := uw_addr(U_A);
+            rx_we <= '1';
+            rx_wa <= sl + wa / LANES;
+            for i in 0 to LANES-1 loop
+              if i = wa mod LANES then rx_be(i) <= '1'; else rx_be(i) <= '0'; end if;
+              rx_wd((i+1)*MANT_W-1 downto i*MANT_W) <= std_logic_vector(uw_data(U_A));
+            end loop;
+          end if;
+        end if;
+        if rx_we = '1' then
+          for i in 0 to LANES-1 loop
+            if rx_be(i) = '1' then
+              rxm(rx_wa)((i+1)*MANT_W-1 downto i*MANT_W) <= rx_wd((i+1)*MANT_W-1 downto i*MANT_W);
+            end if;
+          end loop;
+        end if;
+        if r_en = '1' and to_integer(r_addr) < TPNG then
+          tp_rx_rdata <= rxm(slot_i(tp_v_slot) * TPNG + to_integer(r_addr));
+        end if;
+      end if;
+    end process;
+
+    -- ---- the job latches, the slot bookkeeping, the TX tap and the refusals.
+    ctl : process(clk) is
+      variable rx, tx, bad : std_logic;
+      variable s : natural;
+    begin
+      if rising_edge(clk) then
+        tx_we_r   <= '0';
+        tx_done_r <= '0';
+        if rst = '1' then
+          tp_a_rx <= '0'; tp_a_tx <= '0'; tp_a_slot <= '0'; tp_a_err <= '0';
+          tp_v3 <= '0'; tp_v_slot <= '0';
+          rx_valid <= "00"; a_pend <= '0'; v_pend <= '0'; err_r <= '0';
+        else
+          -- a new token starts with no exchange in flight (phase 3: the epoch does this)
+          if go = '1' then rx_valid <= "00"; end if;
+
+          if job_issue_oh(U_A) = '1' then
+            rx := '0'; tx := '0'; bad := '0';
+            if job_flags(clog2(FLG_TP)) = '1' then
+              if job_dst = x"FF" then
+                rx := '1';
+                if job_flags(clog2(FLG_TO_E)) = '0' or job_flags(clog2(FLG_TO_SMP)) = '1'
+                   or rx_valid(slot_i(job_ordinal(0))) = '1' then
+                  bad := '1';
+                end if;
+              elsif job_dst = to_unsigned(R_ER, 8) then
+                tx := '1';
+              else
+                bad := '1';
+              end if;
+            end if;
+            tp_a_rx   <= rx;
+            tp_a_tx   <= tx;
+            tp_a_slot <= job_ordinal(0);
+            tp_a_err  <= bad;
+            a_pend    <= rx or tx;
+            if bad = '1' then
+              err_r <= '1';
+              report "llama_top: TP_RES3 refused an FLG_TP A job (dst "
+                   & integer'image(to_integer(job_dst)) & ", flags "
+                   & integer'image(to_integer(unsigned(job_flags))) & ", RX slot valid "
+                   & std_logic'image(rx_valid(slot_i(job_ordinal(0)))) & ")"
+                severity error;
+            end if;
+          end if;
+
+          -- the A job's done: the RX slot becomes valid with the job's exponent; the TX tap
+          -- publishes the exponent.  First cycle of the level only (`a_pend`).
+          if u_done(U_A) = '1' and a_pend = '1' then
+            a_pend <= '0';
+            s := slot_i(tp_a_slot);
+            if tp_a_rx = '1' then
+              rx_exp(s)   <= signed(u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W));
+              rx_valid(s) <= '1';
+            end if;
+            tx_done_r <= '1';
+            tap_rx    <= tp_a_rx;
+            tx_e_r    <= signed(u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W));
+          end if;
+
+          -- the TX tap: every write of a TX job into R_ER, in group form (and the RX
+          -- observation: the same for an RX job, before the RX buffer)
+          if act_unit = U_A and (tp_a_tx = '1' or tp_a_rx = '1') then
+            tap_rx <= tp_a_rx;
+            if aw_we = '1' then
+              tx_we_r <= '1';
+              tx_ga_r <= aw_addr;
+              tx_be_r <= aw_be;
+              tx_d_r  <= aw_data;
+            elsif uw_en(U_A) = '1' then
+              tx_we_r <= '1';
+              tx_ga_r <= to_unsigned(uw_addr(U_A) / LANES, GA_W);
+              for i in 0 to LANES-1 loop
+                if i = uw_addr(U_A) mod LANES then tx_be_r(i) <= '1'; else tx_be_r(i) <= '0'; end if;
+                tx_d_r((i+1)*MANT_W-1 downto i*MANT_W) <= std_logic_vector(uw_data(U_A));
+              end loop;
+            end if;
+          end if;
+
+          -- VEC_RES3: latched at the D-vec job's issue; the slot is freed at the engine's done
+          if job_issue_oh(U_V) = '1' then
+            if to_integer(job_opcode) = OP_VEC_RES and job_flags(clog2(FLG_TP)) = '1' then
+              tp_v3 <= '1';
+            else
+              tp_v3 <= '0';
+            end if;
+            tp_v_slot <= job_ordinal(0);
+          end if;
+          if v_taken(V_RES) = '1' and tp_v3 = '1' then
+            v_pend <= '1';
+            assert rx_valid(slot_i(tp_v_slot)) = '1'
+              report "llama_top: VEC_RES3 was accepted on an RX slot that is not valid; the "
+                   & "start gate did not hold it" severity failure;
+          end if;
+          if v_done(V_RES) = '1' and v_pend = '1' then
+            v_pend <= '0';
+            rx_valid(slot_i(tp_v_slot)) <= '0';
+          end if;
+        end if;
+      end if;
+    end process;
+  end generate;
+
+  gtp_off : if not TP_RES3 generate
+    tp_tx_we    <= '0';
+    tp_tx_slot  <= '0';
+    tp_tx_gaddr <= (others => '0');
+    tp_tx_be    <= (others => '0');
+    tp_tx_data  <= (others => '0');
+    tp_tx_done  <= '0';
+    tp_tx_exp   <= (others => '0');
+    tp_rx_we    <= '0';
+    tp_rx_gaddr <= (others => '0');
+    tp_rx_be    <= (others => '0');
+    tp_rx_data  <= (others => '0');
+    tp_rx_done  <= '0';
+    tp_rx_exp   <= (others => '0');
+    err_tp      <= '0';
+  end generate;
+
+  -- TP_EMU's ordinal ranges, pinned (Fable consult 1 item 1): B and C must see exactly twice
+  -- the per-kind ordinals of the shape.  Out-of-range naturals, so synthesis refuses too.
+  constant_chk_tp_emu : block
+    constant bad_tp_emu_gdn_not_doubled : natural
+      := 0 - boolean'pos(TP_EMU and n_gdn_blocks(SHAPE_BC) /= 2*n_gdn_blocks(SHAPE));
+    constant bad_tp_emu_attn_not_doubled : natural
+      := 0 - boolean'pos(TP_EMU and n_attn_blocks(SHAPE_BC) /= 2*n_attn_blocks(SHAPE));
+  begin
+  end block;
 
   -- ======================================================================
   -- THE TWO D-VEC ENGINES' STAND-INS.
@@ -4491,7 +4797,7 @@ begin
         -- MUST AGREE with tools/hbm_map.py `norm_const_offset`, which is
         -- derived from the same two quantities (the store's CONST_STRIDE is
         -- BST_CNST_B = KC*QKVN*2 + 512 in `gb_real`).
-        constant NORM_OFF : natural := align4k(n_gdn_blocks(SHAPE)
+        constant NORM_OFF : natural := align4k(n_gdn_blocks(SHAPE_BC)
                             * (SHAPE.conv_kernel*qkv_dim(SHAPE)*2 + 512));
         constant bad_norm_hbm_nn_not_16_multiple : natural := 0 - (NN mod 16);
         constant bad_norm_hbm_without_norm_real : natural
@@ -5714,7 +6020,7 @@ begin
     -- `jc_err` is sticky in a_job_counter and means the token issued more A
     -- jobs than the arena was sized for.  That is a descriptor-plane fault and
     -- it must reach D, not just a status register nobody polls.
-    u_err(U_A)   <= uerr or jc_err;
+    u_err(U_A)   <= uerr or jc_err or tp_a_err;   -- tp_a_err: llama_top's TP_RES3 refusal
     u_done_epoch((U_A+1)*EPOCH_W-1 downto U_A*EPOCH_W) <= std_logic_vector(ep);
     u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W) <= std_logic_vector(yexp);
 
@@ -5808,6 +6114,10 @@ begin
       type st_t is (S_IDLE, S_XRD, S_GO, S_RUN, S_SDRAIN, S_DRAIN, S_DONE);
       variable st : st_t := S_IDLE;
       variable j_dst : natural := 0;
+      -- TP_RES3 (plan 2026-12-03-jc-tp-phase1): this job drains into the RX buffer.  The same
+      -- predicate llama_top's `gtp` latches as tp_a_rx (FLG_TP on a no-region job); here it
+      -- only keeps the drain, whose writes name region 127 and are steered there.
+      variable j_rx  : boolean := false;
       -- the beat index of `a_y_addr`, for the past-the-buffer check
       variable w     : natural;
     begin
@@ -5840,7 +6150,8 @@ begin
             aj_xkeep <= job_flags(clog2(FLG_X_KEEP));
             aj_ynar  <= job_flags(clog2(FLG_Y_NARROW));
             aj_xnar  <= job_flags(clog2(FLG_X_NARROW));
-            if j_dst < NREGION then aj_dst_ok <= '1'; else aj_dst_ok <= '0'; end if;
+            j_rx    := TP_RES3 and job_flags(clog2(FLG_TP)) = '1' and job_dst = x"FF";
+            if j_dst < NREGION or j_rx then aj_dst_ok <= '1'; else aj_dst_ok <= '0'; end if;
             ep     <= job_epoch;
             rdy    <= '0';
             io_xgo <= '1';
@@ -5964,7 +6275,7 @@ begin
                   -- window boundary -- the placement `ga_real` states.
                   smp_base <= smp_base + aj_rows;
                   st := S_SDRAIN;
-                elsif j_dst < NREGION then
+                elsif j_dst < NREGION or j_rx then
                   io_dgo <= '1'; st := S_DRAIN;
                 else
                   st := S_DONE;
@@ -6085,6 +6396,8 @@ begin
     -- reading `job_flags` live during a multi-thousand-cycle job would route
     -- the tail of one job by the flags of the next.
     signal j_smp   : std_logic := '0';
+    -- TP_RES3: this job drains into the RX buffer (`tp_a_rx`, latched with the job).
+    signal j_rx    : std_logic := '0';
     -- The vocabulary index of row 0 of THIS job.  Zeroed on `go` and advanced
     -- by `n_rows` per FLG_TO_SMP job, so 15 windows produce one index space.
     signal smp_base : unsigned(31 downto 0) := (others => '0');
@@ -6139,7 +6452,7 @@ begin
   begin
     u_ready(U_A) <= rdy;
     u_done(U_A)  <= dn;
-    u_err(U_A)   <= uerr;
+    u_err(U_A)   <= uerr or tp_a_err;
     u_done_epoch((U_A+1)*EPOCH_W-1 downto U_A*EPOCH_W) <= std_logic_vector(ep);
     u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W) <= std_logic_vector(yexp);
 
@@ -6234,6 +6547,13 @@ begin
             else
               j_smp <= '0';
             end if;
+            -- TP_RES3: FLG_TP on a no-region job is the RX route (`gtp` decides the same
+            -- predicate for the steer and the refusal; here it only keeps the drain).
+            if TP_RES3 and job_flags(clog2(FLG_TP)) = '1' and job_dst = x"FF" then
+              j_rx <= '1';
+            else
+              j_rx <= '0';
+            end if;
           end if;
 
           -- ---- the un-refusable y sink.  Outside the FSM on purpose: a
@@ -6269,7 +6589,7 @@ begin
             -- tile's BASE row and always a multiple of A_ROWS_IF, so the beat
             -- index is an exact division.  See `ybw`'s block comment.
             w := to_integer(unsigned(y_addr)) / A_ROWS_IF;
-            if j_dst < NREGION then
+            if j_dst < NREGION or j_rx = '1' then
               if w < A_YWORDS then
                 for rr in 0 to A_ROWS_IF-1 loop
                   ywstg((rr+1)*MANT_W-1 downto rr*MANT_W)
@@ -6388,7 +6708,7 @@ begin
                   -- renumber a window boundary
                   smp_base <= smp_base + j_rows;
                   st := S_SDRAIN;
-                elsif j_dst < NREGION then
+                elsif j_dst < NREGION or j_rx = '1' then
                   st := S_DRAIN;
                 else
                   st := S_DONE;
@@ -6667,7 +6987,7 @@ begin
     constant VH  : positive := SHAPE.val_heads;
     constant DM  : positive := SHAPE.head_dim;
     constant KC  : positive := SHAPE.conv_kernel;
-    constant NLY : positive := n_gdn_blocks(SHAPE);
+    constant NLY : positive := n_gdn_blocks(SHAPE_BC);   -- TP_EMU: doubled ordinals
     constant NBR : positive := DM / B_RECUR_LANES;
 
     signal rdy  : std_logic := '1';
@@ -7766,7 +8086,7 @@ begin
 
     u_bsplit : entity work.gdn_bsplit
       generic map(
-        SHAPE => SHAPE, MANT_W => MANT_W, EXP_W => EXP_W, EPOCH_W => EPOCH_W,
+        SHAPE => SHAPE_BC, MANT_W => MANT_W, EXP_W => EXP_W, EPOCH_W => EPOCH_W,
         NVOP => NVOP, C_MAXPOS => C_MAXPOS, STRICT => STRICT, B_BEHAV => B_BEHAV,
         B_SRC_REAL => B_SRC_REAL, B_STATE_AXI => B_STATE_AXI, B_CONST_HBM => B_CONST_HBM,
         B_CONV_LANES => B_CONV_LANES, B_RECUR_LANES => B_RECUR_LANES,
@@ -7987,7 +8307,7 @@ begin
     constant C_NQH  : positive := SHAPE.attn_q_heads;
     constant C_NKVH : positive := SHAPE.attn_kv_heads;
     constant C_NBLK : positive := C_HD / C_KV_BLOCK;
-    constant C_LAY  : positive := nlay(SHAPE);
+    constant C_LAY  : positive := nlay(SHAPE_BC);   -- TP_EMU: doubled ordinals
     constant QGN    : positive := att_qg(SHAPE);   -- 2*HEAD_DIM*N_QH
     constant KVN    : positive := att_kv(SHAPE);   -- HEAD_DIM*N_KVH
     constant YN     : positive := att_q(SHAPE);    -- HEAD_DIM*N_QH
@@ -8679,9 +8999,15 @@ begin
       qn_sel <= QN_CONST;
       kn_sel <= KN_CONST;
     end generate;
-    gqkn_img : if C_QKN_IMAGE /= "" generate
+    gqkn_img : if C_QKN_IMAGE /= "" and not TP_EMU generate
       qn_sel <= QKN_TBL(2*c_layer);
       kn_sel <= QKN_TBL(2*c_layer + 1);
+    end generate;
+    -- TP_EMU: ordinal 2a+h is half h of attention layer a, and both halves use layer a's
+    -- QK-norm gains (one head_dim vector shared by every head), so the table is the model's.
+    gqkn_tpe : if C_QKN_IMAGE /= "" and TP_EMU generate
+      qn_sel <= QKN_TBL(2*(c_layer/2));
+      kn_sel <= QKN_TBL(2*(c_layer/2) + 1);
     end generate;
 
     u_attn : entity work.attn_block

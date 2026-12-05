@@ -87,6 +87,36 @@ def test_tp_slot_policy_parameter():
     assert res == [1, 0, 1, 0]
 
 
+REPO = os.path.normpath(os.path.join(HERE, ".."))
+TABLES = {
+    "sim/llama_top_dtbl_pp_b4a4.hex": ["--blocks", "4", "--attn-int", "4"],
+    "sim/llama_top_dtbl_tp_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd", "64",
+                                          "--tp-emu"],
+}
+
+
+def test_committed_tables():
+    """The D tables sim/tb_llama_top_dtbl.vhd and sim/tb_llama_top_tp.vhd load are the
+    generator's output, byte for byte (Task 10)."""
+    d = tempfile.mkdtemp(prefix="tp1_dtbl_")
+    for rel, extra in TABLES.items():
+        out = os.path.join(d, os.path.basename(rel))
+        hd = [] if "--attn-hd" in extra else ["--attn-hd", "16"]
+        G.main(["--shape", "sim", "--token", "--stamp", "sched", "--d-table", out] + hd + extra)
+        assert open(out, "rb").read() == open(os.path.join(REPO, rel), "rb").read(), rel
+
+
+def test_cli_refusals():
+    for argv in (["--shape", "9b", "--tp-emu", "--no-a"], ["--shape", "27b_tp2", "--no-a"],
+                 ["--shape", "sim", "--tp-emu", "--tp-slots", "0,2", "--no-a"]):
+        try:
+            G.main(argv + ["--token"])
+        except SystemExit as e:
+            assert e.code not in (0, None), argv
+        else:
+            raise AssertionError("not refused: %r" % argv)
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):
