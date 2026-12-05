@@ -696,7 +696,8 @@ if {[regexp -line "^#\\s+env\\s+JC_TP_LEVERS\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
 puts "JCCARD_TP_LEVERS_STAMP $_tp"
 if {$_tp && !$_n2bg} { jcc_fail "JC_TP_LEVERS=1 on a BD without JC_BG_LEVERS=1: the TP phase 1 lever is built on top of the N2 card" }
 # plan 2026-12-05-jc-tp-phase3 Task 7: JC_TP_LINK, read from the same GENSTAMP, stamped only when
-# set, needing JC_TP_LEVERS and clk_core >= 166 MHz (gen_jc_card.py TP_LINK_MIN_MHZ).  Under it
+# set, needing JC_TP_LEVERS and clk_core >= 50 MHz (gen_jc_card.py TP_LINK_MIN_MHZ; 2026-12-05 floor
+# ruling, was 166: the RX lane FIFO depth guarantee is rtl/tp_card_link.vhd's CHK_RX).  Under it
 # phase 1's TP_EMU row is replaced by jccard_tp_link_checks' (TP_EMU not 1, TP_LINK 1, tok_loop
 # HAS_LINK 0, tp_card_link NCORE 8 / N_TX 4 / N_RX 4 / CYC_PER_US = clk_core).
 set _tpl 0
@@ -706,7 +707,7 @@ if {[regexp -line "^#\\s+env\\s+JC_TP_LINK\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
 }
 puts "JCCARD_TP_LINK_STAMP $_tpl"
 if {$_tpl && !$_tp} { jcc_fail "JC_TP_LINK=1 on a BD without JC_TP_LEVERS=1: the phase 3 card is the TP die's half shape" }
-if {$_tpl && $clk_mhz < 166} { jcc_fail "JC_TP_LINK=1 at clk_core $clk_mhz MHz: below 166 the lane FIFOs overflow (no RX tready)" }
+if {$_tpl && $clk_mhz < 50} { jcc_fail "JC_TP_LINK=1 at clk_core $clk_mhz MHz: below 50, the lowest clock the RX lane FIFO backlog bench measured" }
 set tp_ok {}
 foreach chk [jccard_tp_lever_checks $_tp $logtxt] {
   lassign $chk g v ok det

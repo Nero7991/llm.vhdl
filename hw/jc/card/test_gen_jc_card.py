@@ -2103,23 +2103,32 @@ def test_tp_link_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkey
         assert _sha16(t) != _TPL_OFF_SHA[("tp1on", kind)], kind
 
 
-def test_tp_link_reaches_jc_card_env_and_the_stamp_and_needs_tp_levers_and_166_mhz():
+def test_tp_link_reaches_jc_card_env_and_the_stamp_and_needs_tp_levers_and_50_mhz(monkeypatch):
     assert G.tp_link({}) is False and G.tp_link(_TP1ON) is False
     assert G.tp_link(_TPLON) is True
     on, off = G.jc_card_env(_TPLON), G.jc_card_env(_TP1ON)
     assert on.pop("FK33_TP_LINK") == "1" and on == off
     assert ("env", "JC_TP_LINK", "1") in G.stamp_inputs(_TPLON)
     assert all(n != "JC_TP_LINK" for _, n, _ in G.stamp_inputs(_TP1ON))
-    assert G.TP_LINK_MIN_MHZ == 166
-    assert G.tp_link(dict(_TPLON, JC_CLK_CORE_MHZ="166")) is True
+    # 2026-12-05 floor ruling: 50 MHz (the lowest clock the RX backlog bench measured; the card's
+    # 125 MHz passes; below 50 the clock range itself refuses)
+    assert G.TP_LINK_MIN_MHZ == 50
+    for ok in ("50", "125", "166", "200"):
+        assert G.tp_link(dict(_TPLON, JC_CLK_CORE_MHZ=ok)) is True, ok
     for bad, msg in ((dict(_N2ON, JC_TP_LINK="1"), "JC_TP_LINK=1 needs JC_TP_LEVERS=1"),
                      ({"JC_TP_LINK": "1"}, "needs"),
-                     (dict(_TPLON, JC_CLK_CORE_MHZ="165"), "JC_TP_LINK=1 needs JC_CLK_CORE_MHZ >= 166"),
-                     (dict(_TPLON, JC_CLK_CORE_MHZ="150"), "got 150"),
+                     (dict(_TPLON, JC_CLK_CORE_MHZ="49"), "JC_CLK_CORE_MHZ=49 is outside 50..250"),
                      (dict(_TP1ON, JC_TP_LINK="2"), "JC_TP_LINK='2'; it is 0 or 1")):
         with pytest.raises(SystemExit) as e:
             G.tp_link(bad)
         assert msg in str(e.value), (bad, e.value)
+    # teeth for the TP floor itself (it coincides with the range today): raised above 125 it
+    # refuses the card clock with its own message, and the clock at the floor passes
+    monkeypatch.setattr(G, "TP_LINK_MIN_MHZ", 126)
+    with pytest.raises(SystemExit) as e:
+        G.tp_link(dict(_TPLON, JC_CLK_CORE_MHZ="125"))
+    assert "JC_TP_LINK=1 needs JC_CLK_CORE_MHZ >= 126 (got 125)" in str(e.value), e.value
+    assert G.tp_link(dict(_TPLON, JC_CLK_CORE_MHZ="126")) is True
 
 
 def test_tp_link_seam_lines_add_cap_tp3_only_under_the_knob():

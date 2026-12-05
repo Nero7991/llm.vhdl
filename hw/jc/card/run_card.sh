@@ -401,14 +401,15 @@ fi
 # plan 2026-12-05-jc-tp-phase3 Task 7: TP phase 3, the card link (FK33_TP_LINK=1: TP_LINK=true
 # INSTEAD OF TP_EMU on the half shape; eight Aurora 64B66B cores on GT channels 0..14 even, the
 # card link wrapper rtl/tp_card_link.vhd; tok_loop without its link).  Needs JC_TP_LEVERS=1 and
-# clk_core >= 166 MHz (the Aurora RX side has no tready: a tp_link slower than the 161.13 MHz user
-# clock overflows the lane FIFO).  A phase 3 card runs ONLY a phase 3 program
+# clk_core >= 50 MHz (2026-12-05 floor ruling, was 166: the RX lane FIFO depth guarantee in
+# rtl/tp_card_link.vhd, DERIVED minimum 4 MHz, floor at the lowest clock the backlog bench measured;
+# the same as the 50..250 bound above, kept so a wider range cannot drop it).  A phase 3 card runs ONLY a phase 3 program
 # (gen_layer_program --tp-die d; pl_open refuses the rest by CAPS_FLAGS bit 9).
 [ "$RESUME" = 1 ] || echo "JCCARD_TP_LINK JC_TP_LINK=${JC_TP_LINK:-(unset)}"
 case "${JC_TP_LINK:-0}" in 0|1) ;; *) jccard_fail "JC_TP_LINK=${JC_TP_LINK} is 0 or 1" ;; esac
 if [ "${JC_TP_LINK:-0}" = 1 ]; then
   [ "${JC_TP_LEVERS:-0}" = 1 ] || jccard_fail "JC_TP_LINK=1 needs JC_TP_LEVERS=1 (the phase 3 card is the TP die's half shape with TP_RES3)"
-  [ "$CLK_CORE_MHZ" -ge 166 ] || jccard_fail "JC_TP_LINK=1 needs clk_core >= 166 MHz (got $CLK_CORE_MHZ): the Aurora RX side has no tready, a slower tp_link overflows the lane FIFO"
+  [ "$CLK_CORE_MHZ" -ge 50 ] || jccard_fail "JC_TP_LINK=1 needs clk_core >= 50 MHz (got $CLK_CORE_MHZ): the lowest clock the RX lane FIFO backlog bench measured (tb_tp_card_link BKLOG)"
   echo "JCCARD_TP_LINK_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_LINK:1,TP_EMU:absent,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1,CAP_TP3:1 aurora=8 channels=0,2,4,6,8,10,12,14 tok=HAS_LINK:false check=every_occurrence(refuse)"
 fi
 # 2026-12-03 (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md): the token loop's

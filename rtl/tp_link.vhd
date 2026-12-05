@@ -37,6 +37,9 @@
 -- TP phase 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 3, 2026-12-05):
 --   fill_bwe   (Task 4) a whole TX beat per cycle at beat address fill_baddr, for the card wrapper's
 --              128-bit tap gearbox (two beats per group); fill_we's 32-bit path is unchanged.
+--   force_fatal (2026-12-05, floor ruling) latches fatal at once, the same as the T_FATAL
+--              watchdog (stops DATA, ABORT on every up lane); the card wrapper drives it from a
+--              lane FIFO overflow so an overflow stops the exchange on both dies.
 --   rd_beat    the whole RX beat at rd_addr / W, the same two cycles after rd_addr as rd_data
 --              (the card wrapper's copy engine reads beats; rd_data is unchanged).
 --   ARGX       the argmax exchange (spec 3.3, tp_link slot 2): a register pair outside the two
@@ -138,6 +141,9 @@ entity tp_link is
     fatal_key   : out unsigned(31 downto 0);
     fatal_txbm, fatal_rxbm : out std_logic_vector(7 downto 0);
     fatal_lanes : out std_logic_vector(23 downto 0);
+    -- phase 3 (rtl/tp_card_link.vhd): latch fatal now (stops DATA, sends ABORT) exactly as the
+    -- T_FATAL watchdog does; the card wrapper drives it from a lane FIFO overflow.  Default '0'.
+    force_fatal : in  std_logic := '0';
     -- counters (per TX lane, per RX lane, per die)
     c_tx_frames, c_tx_data, c_tx_resent, c_tx_acks, c_tx_falls : out tp_u32_arr(0 to N_TX-1);
     c_rx_falls, c_rx_crc, c_rx_commit, c_rx_dup, c_rx_stale : out tp_u32_arr(0 to N_RX-1);
@@ -225,6 +231,7 @@ begin
     variable act : boolean := false;
     variable ep  : std_logic_vector(7 downto 0) := (others => '0');
     variable fat, pab, perr : boolean := false;
+    variable wd_on : boolean := false;
     variable progress : boolean;
     -- TX message buffers
     variable tb_busy : bool_arr(0 to NBUF-1) := (others => false);
@@ -817,9 +824,11 @@ begin
           end loop;
           if rb_alloc(e) and rb_bm(e) /= bm_cmp then all_ok := true; end if;
         end loop;
-        if act and not fat and all_ok then
+        wd_on := act and not fat and all_ok;
+        if wd_on then
           if progress then wd := (others => '0'); else wd := wd + 1; end if;
-          if wd >= t_fatal then
+        end if;
+        if act and not fat and ((wd_on and wd >= t_fatal) or force_fatal = '1') then
             fat := true; ab_due := (others => true);
             fatal_key <= (others => '0'); fatal_txbm <= (others => '0'); fatal_rxbm <= (others => '0');
             for b in NBUF-1 downto 0 loop
@@ -837,8 +846,8 @@ begin
             fatal_lanes(N_TX-1 downto 0) <= tx_up;
             fatal_lanes(8+N_RX-1 downto 8) <= rx_up;
             fatal_lanes(16+N_TX-1 downto 16) <= not lane_dn;
-          end if;
-        else
+        end if;
+        if not wd_on then
           wd := (others => '0');
         end if;
 

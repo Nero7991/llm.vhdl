@@ -1034,3 +1034,103 @@ the end is exact.
       161.13, if the floor is to be lowered.
   (5) Task 10's elaboration rows (d_tp3 etc.) and the TEMP_EXEMPTs; Task 9's host use of the tpl
       register page (offsets in rtl/jc_tp_top.vhd's header, base 0x30000).
+
+## 2026-12-05 (tenth agent): the clk_core floor replaced by the RX depth guarantee
+
+- Ruling (main session, recorded here): every JC card runs clk_core at 125 MHz and the phase 1 TP
+  card closed at +0.033 ns there, so phase 3 stays at 125 MHz.  The 166 MHz floor is replaced by a
+  structural guarantee, because the steady RX rate is bounded by the peer's clk_core (same
+  bitstream, same nominal clock) and only the post-down backlog burst can exceed the drain rate:
+  RX lane FIFO depth >= peer TX lane FIFO depth + margin, checked at elaboration; any lane FIFO
+  overflow fatal and host-visible; the floor lowered to the minimum at which that holds.  This closes
+  the ninth agent's NOT DONE items (3) and (4).
+- DERIVED (rtl/tp_card_link.vhd header, "RX DEPTH"): by conservation over an RX busy period (every
+  RX beat was written into the peer's TX FIFO by the peer's tp_link at <= 1 beat per peer clk_core
+  cycle; the RX FIFO drains 1 beat per local clk_core cycle while non-empty), RX occupancy <= the
+  peer TX FIFO's content at the start of the period + the terms below.  The backlog term is exactly
+  Q_tx at any f_c < f_u (the backlog drains at f_u - f_c while RX gains f_u - f_c), so it is
+  independent of the clock.  RX_MARGIN (beats) = 2 (peer TX output stage: async_fifo ocnt + inflight
+  <= 2, outside DEPTH) + LANE_FLIGHT 256 (ESTIMATE: 1.5 us spec latency x 161.13 MHz, rounded up;
+  pure margin, a lane is a delay) + (2 + ceil(4 f_c / 161)) (write side's stale read pointer: 1 rclk
+  + 4 wclk) + ceil(4 x 162 / f_c) (read side's start latency counted as arrivals at the user clock:
+  the one term that grows as f_c falls; Fable's correction of my first form, which counted it in
+  drain cycles) + 8 (drift, 200 ppm x busy period; ESTIMATE <= ~2,600 beats per lane per exchange
+  = 0.52 beat).  At TX 64 / 125 MHz: 2 + 256 + 6 + 6 + 8 = 278, so RX >= 342: RX_LFIFO_DEPTH 512
+  (power of two; 512 x 65 is one RAMB36, ESTIMATE the same BRAM class as the 64-deep FIFO it
+  replaces, unmeasured).  Slack 170.  DERIVED minimum clock from the depths: 4 MHz (ceil(648/f_c) <=
+  448 - 2 - 256 - 3 - 8 = 179; 3 MHz needs 216).
+- Ruling (Fable consulted, 2026-12-05): the floor enforced in the build scripts is the lowest clock
+  the backlog bench MEASURED, 50 MHz (not the derived 4: the derivation is unmeasured below that);
+  it equals clk_core_mhz()'s / run_card's / build_card's own 50..250 bound, and is kept as its own
+  refusal so a wider range cannot drop it.  Fable also flagged a drift band within ~0.01 MHz of the
+  user clock (the backlog drains slowly there; drift then exceeds 8 beats only above ~160.8 MHz and
+  the 170-beat slack covers it to within ~0.0125 MHz of f_u): no ceiling added (cards are at 125).
+  Cost if wrong: a refusal constant.
+- RTL.  rtl/tp_card_link.vhd: generics RX_LFIFO_DEPTH (512), LANE_FLIGHT (256), OBS (false); CHK_RX
+  (out-of-range natural, `-- MUT:W8`) refuses RX_LFIFO_DEPTH < LFIFO_DEPTH + RX_MARGIN; the RX
+  async_fifos use RX_LFIFO_DEPTH; werr bit 6 (any core's RX overflow) drives tp_link's new
+  force_fatal (`tl_ffat <= werr_bits(6)`, `-- MUT:W9`).  OBS ports obs_rx_lvl / obs_tx_lvl (each
+  FIFO's w_level in its write clock, constant 0 unless OBS: benches only, GHDL 1.0 cannot put a
+  generate index in an external name).  rtl/tp_link.vhd: `force_fatal : in std_logic := '0'` latches
+  fatal exactly as the T_FATAL watchdog (stops DATA, ABORT on every up lane; the peer latches
+  peer_abort).
+- Step 2, BEFORE this change (Task 4's state, MEASURED by reading): an RX overflow latched the
+  per-core sticky flag (gcore's ovf_u, crossed to s_ovf) and werr bit 6 -> wrap_err (tp_card_link
+  lines 582, 851, 864 of a680d529), status word bit 11 and bits 16+k (line 880-883), page word 22,
+  and jc_tp_top STATUS bit 6 (host 0x034).  Host-visible, but it did NOT stop the exchange: tp_link
+  ran on.  Now it does (above).  The per-core flag clears only on rst, so a run started after an
+  overflow goes fatal at once (fail-safe, recorded in the header).
+- Bench sim/tb_tp_card_link.vhd: generics CLK_MHZ (200; 200 keeps the original half-period
+  literals), ARGX_EXACT (0), BKLOG (0), HOLD_US (5), RX_DEPTH (512); CHECK_MASK default 511 (bits 7
+  zero overflow + peak RX within LFIFO_DEPTH + RX_MARGIN, 8 overflow caught: fatal, wrap_err with
+  werr bit 6, the peer's peer_abort; unused by C1-C5).  sim/tp_link_chan_model.vhd: `tx_hold`
+  (tready low with the channel up; default '0', every other user unchanged).  C7 (BKLOG=1): card
+  shape TPNG 640, CHUNK_BEATS 256 (5 chunks), NBLK 2, NPOS 4; die 0's four TX lanes held 5 us from
+  the first DATA header on core 0 (a first version triggered on tap_done and its TX-full sentinel
+  caught that DATA reached the lanes only ~1,200 cycles later: 28 of 64), then die 1's four the
+  same.
+- MEASURED (GHDL 1.0 --std=08, scratch/tp1/floor/dev): C7 PASS checks=47 cases=1 delivered=40 at
+  each of 50, 125, 200 MHz (both dies, -100 ppm on die 1; lanes 161.13 / +100 ppm); every held TX
+  FIFO reached 64 of 64; zero overflow; peak RX write-side used_w per receiving core: 125 MHz 62-63,
+  50 MHz 64-65, 200 MHz 4 (above the lane clock nothing accumulates); bound 342-347.  0 RTO, 0
+  failovers, 0 CRC/framing fails at 125.  Teeth (CHK_RX bypassed in a copy, NPOS 4): RX 64: die 1
+  core 0 overflowed, caught (werr bits 64, fatal '1', die 0 peer_abort '1'), exchange stopped at 0 of
+  20 deliveries, FAIL; RX 32: cores 0-3 overflowed (bits 15), caught the same, FAIL errors=20.
+- The ARGX count (Task 7's 5 vs 4 at 125): finish_case's exact `c_argx_tx = NPOS` became NPOS <=
+  c_argx_tx <= NPOS + the frames the case's injected faults removed (channel counters since
+  start_case: bursts, drops, cuts, channel_up falls, plus C3's frames on the lane die 1 masks; every
+  extra ARGX send needs a lost ARGX or ACK frame or a failover).  ARGX_EXACT=1 restores the old
+  check.  MEASURED: 125 MHz old check FAIL `C2 burst errors and drops: die 1 page c_argx_tx 5 = 4`
+  (errors=1 checks=123); 125 MHz bound PASS checks=123 (C2 die 1: 5 in [4, 39]); 200 MHz old check
+  PASS checks=123; 200 MHz bound PASS checks=123 (identical to the a680d529 run: 292,072,500 ps, C2
+  counters 2 RTO / 20 CRC and 9 RTO / 3 CRC).  The bound's upper end is loose where faults are many
+  (C4: [12, 346]); it is exact in C1 and C7 (no faults).
+- MEASURED, the gate (GHDL --jobs 1, working-tree snapshot scratch/tp1/floor/snap1): `--only
+  tb_tp_card_link` OVERALL PASS 1 (checks=123, the default 200 MHz suite unchanged); `--only
+  tb_jc_tp_top` OVERALL PASS 1 (checks=71); `--only tb_tp_link` OVERALL PASS 4 (after force_fatal).
+  mutate_tp_link.sh NOT re-run: no tagged line touched; the watchdog edit is covered by tb_tp_link's
+  fatal case.
+- MUTATION TABLE (sim/mutate_tp_card_link.sh from the snapshot, expectations declared before the run;
+  scratch/tp1/floor/mut/mutate_20261205_101036_2831408): rows=26 mismatches=0.  The 16 Task 4 rows
+  as before.  New: B0 C7 125 MHz PASS; B50 C7 50 MHz PASS; E8 unmutated RX 256 KILLED by "bound check
+  failure ... tp_card_link.vhd:210" (the CHK_RX line) at elaboration; W8 (CHK_RX bypassed, RX 64)
+  KILLED by bit 7; A8 W8 with bits 3, 7 off SURVIVED (the overflow was caught: bit 8 holds); W9 (W8
+  plus force_fatal tied 0) KILLED by bit 8; A9 W9 with bits 3, 7, 8 off SURVIVED: the overflow (die 0
+  cores 4, 5, 7, die 1 core 0) was repaired by CRC fails (3 and 1) and one RTO, and every value
+  check passed with all 20 messages delivered.  That is the reason step 2 must be fatal: no value
+  check sees an overflow.  C125 PASS; X125 (old exact ARGX check at 125) KILLED; X200 (old check at
+  200) PASS.
+- Tests: hw/jc/card + hw/fk33/test_gen_fk33_card.py 679 pass, 4 fail (test_exactly_once: "another
+  Vivado is already running", Task 8's PID 2619405; environmental).  New floor teeth: gen_jc_card
+  50 / 125 / 166 / 200 accepted, 49 refused by the range, TP_LINK_MIN_MHZ monkeypatched to 126
+  refuses 125 with the TP message; run_card's floor line executed in bash (126 refuses 125, 50
+  passes 50 and 125, 49 refused) and the dry run accepts 125 and 50 and refuses 49; build_card's
+  floor line executed in tclsh (same cases, never fires with the stamp off).  Attribution: the three
+  scripts restored to 166 fail exactly these 4 tests.  The stamp-regex teeth (unanchored mutants)
+  pass unchanged.
+- NOT DONE / open: (1) the RX FIFO BRAM cost and the 512-deep pointers are unmeasured in Vivado (Task
+  8's OOC run, which started from the pre-change rtl/tp_card_link.vhd, does not see them);
+  (2) LANE_FLIGHT 256 and the drift allowance are ESTIMATES (no silicon Aurora latency or per-lane
+  busy period measured); (3) the RX overflow flag clears only on rst (a restart without rst is fatal at
+  once): if the host needs a soft restart after an overflow, clear ovf_u on start through a
+  synchronised toggle.

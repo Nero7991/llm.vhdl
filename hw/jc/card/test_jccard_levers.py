@@ -836,7 +836,7 @@ def test_tp_link_each_bind_is_its_own_check(tmp_path):
         c = _tpl(tmp_path, 1, 200, _tp3_trace(**kw))
         assert [n for n, v in c.items() if not v[1]] == [name], (kw, c)
     # clk_core: CYC_PER_US must be the card's clk_core MHz
-    c = _tpl(tmp_path, 1, 166, _tp3_trace(mhz=200))
+    c = _tpl(tmp_path, 1, 125, _tp3_trace(mhz=200))
     assert [n for n, v in c.items() if not v[1]] == ["tp_card_link.CYC_PER_US"], c
     # no tp_card_link at all: every wrapper check refuses (an absence proves nothing)
     c = _tpl(tmp_path, 1, 200, _tp3_trace(tcl=False))

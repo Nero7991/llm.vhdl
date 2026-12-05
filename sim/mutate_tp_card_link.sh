@@ -35,6 +35,8 @@ mut_spec() {
     W5) echo '{"W5": "        role_l <= '"'"'0'"'"';"}' ;;
     W6) echo '{"W6": "  constant WIN  : natural := 0;"}' ;;
     W7) echo '{"W7": "              peer := role_l;"}' ;;
+    W8) echo '{"W8": "  constant CHK_RX : natural range 0 to 0 := 0;"}' ;;
+    W89) echo '{"W8": "  constant CHK_RX : natural range 0 to 0 := 0;", "W9": "  tl_ffat <= '"'"'0'"'"';"}' ;;
   esac
 }
 
@@ -105,5 +107,20 @@ row A4  W4   "-gCHECK_MASK=94"  SURVIVED "ATTR W4 with both value oracles off (b
 row A5  W5   "-gCHECK_MASK=71"  SURVIVED "ATTR W5 with liveness/sentinels (3), dn_coinc (4) and SOAK (5) off"
 row A6  W6   "-gCHECK_MASK=111" SURVIVED "ATTR W6 with the dn_coinc counts (bit 4) off"
 row A7  W7   "-gCHECK_MASK=95"  SURVIVED "ATTR W7 with the SOAK counters (bit 5) off"
+# 2026-12-05 floor ruling (tp1-ledger.md): the RX depth guarantee, the overflow is fatal, the ARGX
+# count is a bound.  Generics: sim/tb_tp_card_link.vhd header.  Bits: 3 liveness/sentinels, 7 zero
+# lane FIFO overflow and peak RX within LFIFO_DEPTH + RX_MARGIN, 8 an overflow is caught (fatal,
+# wrap_err with werr bit 6, the peer's peer_abort).
+BK="-gCLK_MHZ=125 -gBKLOG=1"
+row B0  NONE "$BK"                             PASS     "C7 backlog burst at the card shape (TPNG 640, 256-beat chunks), clk_core 125 MHz, RX 512"
+row B50 NONE "-gCLK_MHZ=50 -gBKLOG=1"          PASS     "C7 at clk_core 50 MHz (the new floor, the lowest measured clock)"
+row E8  NONE "$BK -gRX_DEPTH=256"              KILLED   "unmutated, RX 256 < LFIFO_DEPTH + RX_MARGIN = 342: elaboration refused (CHK_RX)"
+row W8  W8   "$BK -gNPOS=2 -gRX_DEPTH=64"      KILLED   "CHK_RX bypassed, RX 64: the backlog overflows (bit 7; bit 8 sees it caught)"
+row A8  W8   "$BK -gNPOS=2 -gRX_DEPTH=64 -gCHECK_MASK=375" SURVIVED "ATTR W8 with bits 3 and 7 off: the overflow is caught (bit 8 holds), nothing else fires"
+row W9  W89  "$BK -gNPOS=2 -gRX_DEPTH=64 -gCHECK_MASK=375" KILLED   "CHK_RX bypassed AND the overflow not fatal (force_fatal tied 0): bit 8 kills it"
+row A9  W89  "$BK -gNPOS=2 -gRX_DEPTH=64 -gCHECK_MASK=119" SURVIVED "ATTR W9 with bits 3, 7, 8 off: an overflow that is not fatal passes every value check"
+row C125 NONE "-gCLK_MHZ=125"                  PASS     "C1-C5 at clk_core 125 MHz with the ARGX bound"
+row X125 NONE "-gCLK_MHZ=125 -gARGX_EXACT=1"   KILLED   "C1-C5 at 125 MHz with the OLD exact c_argx_tx check (C2 die 1 sends 5)"
+row X200 NONE "-gARGX_EXACT=1"                 PASS     "C1-C5 at 200 MHz with the OLD exact check (it passed there)"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]

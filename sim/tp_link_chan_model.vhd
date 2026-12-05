@@ -9,6 +9,9 @@
 --   rx_down: the RX side alone falls (the measured failure): rx_up low, beats in flight and every
 --     beat the sender keeps sending are lost, the sender sees nothing (tx_up stays high);
 --   full_down: both sides fall: tx_up low (the sender's Aurora accepts nothing), rx_up low;
+--   tx_hold: the sender's Aurora stalls with its channel up (tready low, tx_up and rx_up high, beats
+--     already in flight still arrive): the sender's TX FIFO fills to its limit and drains at the
+--     lane clock on release (the backlog burst of the RX-depth case, tb_tp_card_link BKLOG);
 --   capture / replay: cap_req arms capture of the next frame of type cap_typ (default DATA); rep_req injects the captured
 --     frame verbatim between two sender frames (sender held off with tready low meanwhile), the
 --     stale-chunk injection of the epoch case.
@@ -36,6 +39,7 @@ entity tp_link_chan_model is
     burst_max : in positive := 4;
     ack_win, data_win : in std_logic := '0';
     rx_down, full_down : in std_logic := '0';
+    tx_hold   : in std_logic := '0';
     cap_req, rep_req : in std_logic := '0';
     cap_typ   : in std_logic_vector(7 downto 0) := x"D1";   -- the frame type cap_req captures
     n_frames, n_burst, n_drop, n_ackdrop, n_cut, n_rep, n_dn : out natural := 0);
@@ -46,7 +50,7 @@ architecture sim of tp_link_chan_model is
   type cap_t is array (0 to 1023) of std_logic_vector(32*W-1 downto 0);
   signal repl : std_logic := '0';
 begin
-  s_tready <= not full_down and not repl;
+  s_tready <= not full_down and not repl and not tx_hold;
   tx_up <= not full_down;
   rx_up <= not (rx_down or full_down);
 
@@ -79,7 +83,7 @@ begin
       if repl = '1' then                                    -- replaying a captured frame
         b := cap(rep_i); v := '1';
         if rep_i = cap_n - 1 then lst := '1'; repl <= '0'; kr := kr + 1; else rep_i := rep_i + 1; end if;
-      elsif s_tvalid = '1' and full_down = '0' then
+      elsif s_tvalid = '1' and full_down = '0' and tx_hold = '0' then
         b := s_tdata; lst := s_tlast;
         if not infr then                                    -- a frame starts: decide its fate
           infr := true; bi := 0; kf := kf + 1; fcut := false;
@@ -110,7 +114,7 @@ begin
         end if;
         bi := bi + 1;
         if s_tlast = '1' then infr := false; capping := false; end if;
-      elsif rep_pend and not infr and cap_n > 0 and s_tvalid = '0' and full_down = '0' then
+      elsif rep_pend and not infr and cap_n > 0 and s_tvalid = '0' and full_down = '0' and tx_hold = '0' then
         repl <= '1'; rep_i := 0; rep_pend := false;
       end if;
       dd(0) := b; dv(0) := v; dl(0) := lst;

@@ -1579,16 +1579,28 @@ def test_tp_link_off_keeps_phase1s_plan_line(tmp_path):
 def test_tp_link_refusals(tmp_path):
     for n, (env, flags, msg) in enumerate((
             (dict(_N2_ON, JC_TP_LINK="1"), ("--clk-mhz", "200"), "JC_TP_LINK=1 needs JC_TP_LEVERS=1"),
-            (dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "165"), "JC_TP_LINK=1 needs clk_core >= 166 MHz (got 165)"),
-            (dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "125"), "JC_TP_LINK=1 needs clk_core >= 166 MHz (got 125)"),
+            (dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "49"), "--clk-mhz '49' must be an integer in 50..250"),
             (dict(_TP1_ON, JC_TP_LINK="2"), ("--clk-mhz", "200"), "JC_TP_LINK=2 is 0 or 1"))):
         r = _dry_tpl(str(tmp_path / ("r%d" % n)), env, flags)
         assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout,
                                                re.M), r.stdout
         assert "gen_fk33_card.py" not in r.stdout, r.stdout
-    # control: 166 is accepted
-    r = _dry_tpl(str(tmp_path / "ok"), dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", "166"))
-    assert r.returncode == 0, r.stdout + r.stderr
+    # controls: the card's 125 MHz and the floor, 50 MHz, are accepted (2026-12-05 floor ruling)
+    for mhz in ("125", "50"):
+        r = _dry_tpl(str(tmp_path / ("ok" + mhz)), dict(_TP1_ON, JC_TP_LINK="1"), ("--clk-mhz", mhz))
+        assert r.returncode == 0, r.stdout + r.stderr
+    # the TP floor line itself, executed with its threshold raised above 125: it refuses with its
+    # own message (it coincides with the 50..250 range today, so the range would fire first)
+    t = _run_card_text()
+    line = [l for l in t.split("\n") if l.startswith('  [ "$CLK_CORE_MHZ" -ge 50 ] || jccard_fail "JC_TP_LINK=1')]
+    assert len(line) == 1, line
+    for thr, mhz, rc in (("126", "125", 1), ("50", "125", 0), ("50", "50", 0), ("50", "49", 1)):
+        sh = ('jccard_fail() { echo "JCCARD_FAIL $*"; exit 1; }\nCLK_CORE_MHZ=%s\n%s\n'
+              % (mhz, line[0].replace("-ge 50 ]", "-ge %s ]" % thr).replace(">= 50 MHz", ">= %s MHz" % thr)))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        assert r.returncode == rc, (thr, mhz, r.stdout)
+        if rc:
+            assert ("JCCARD_FAIL JC_TP_LINK=1 needs clk_core >= %s MHz (got %s)" % (thr, mhz)) in r.stdout
 
 
 def test_tp_link_unset_in_both_generator_commands_and_recorded(tmp_path):
@@ -1609,7 +1621,22 @@ def test_tp_link_build_card_checks_the_trace_before_levers_ok():
     assert i < j < t.index('puts "JCCARD_TP_LINK_LOG_OK JC_TP_LINK=$_tpl')
     # phase 1's TP_EMU row is skipped only under the phase 3 stamp
     assert 'if {$_tpl && $g eq "fk33_llama_top.TP_EMU"} { continue }' in t
-    assert 'if {$_tpl && $clk_mhz < 166} { jcc_fail' in t
+    assert 'if {$_tpl && $clk_mhz < 50} { jcc_fail' in t
+
+
+def test_tp_link_build_card_floor_line_executes_in_tclsh():
+    # the floor line run in tclsh (2026-12-05 floor ruling): 125 and 50 pass, 49 refused; teeth:
+    # the same line with its threshold raised to 126 refuses 125; with the stamp off it never fires
+    t = _build_card_text()
+    line = [l for l in t.split("\n") if l.startswith("if {$_tpl && $clk_mhz < 50} { jcc_fail")]
+    assert len(line) == 1, line
+    for thr, tpl, mhz, refused in (("50", 1, 125, False), ("50", 1, 50, False), ("50", 1, 49, True),
+                                   ("126", 1, 125, True), ("50", 0, 49, False)):
+        src = ('proc jcc_fail {m} { puts "JCCARD_FAIL $m"; exit 1 }\nset _tpl %d\nset clk_mhz %d\n%s\n'
+               'puts FLOOR_OK\n' % (tpl, mhz, line[0].replace("< 50}", "< %s}" % thr)))
+        r = subprocess.run(["tclsh"], input=src, capture_output=True, text=True)
+        assert (r.returncode != 0) == refused, (thr, tpl, mhz, r.stdout, r.stderr)
+        assert ("FLOOR_OK" in r.stdout) == (not refused), r.stdout
 
 
 def test_tp_link_build_card_switches_every_link_timing_step_and_prints_its_verdict_last():

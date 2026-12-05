@@ -585,11 +585,15 @@ def tp_levers(env=None):
 # ---- TP phase 3: the card link (plan 2026-12-05-jc-tp-phase3 Task 7) ----------------------------
 # JC_TP_LINK=1, on top of JC_TP_LEVERS=1 (the half shape, TP_RES3, A_N_JOBS 612, the seam's 1024-step
 # windows): FK33_TP_LINK=1 for gen_fk33_card.py (llama_top TP_LINK instead of TP_EMU), the seam's
-# CAP_TP3 (CAPS_FLAGS bit 9), and clk_core of at least TP_LINK_MIN_MHZ: the Aurora RX side has no
-# tready, so a tp_link slower than the 161.13 MHz user clock overflows the lane FIFO (plan D1; the
-# floor 166 leaves ~3% over 161.13).  0/1, stamped only when set.
+# CAP_TP3 (CAPS_FLAGS bit 9), and clk_core of at least TP_LINK_MIN_MHZ.  0/1, stamped only when set.
+# The floor (2026-12-05 ruling, tp1-ledger.md; was 166 MHz, plan D1): the Aurora RX side has no
+# tready, but every RX beat was written by the PEER's tp_link at <= 1 beat per (same nominal)
+# clk_core cycle, so only the peer's TX FIFO backlog arrives faster; rtl/tp_card_link.vhd refuses at
+# elaboration an RX lane FIFO shallower than that backlog + RX_MARGIN (CHK_RX).  At TX 64 / RX 512
+# the DERIVED minimum is 4 MHz; the floor is the lowest clk_core the backlog bench MEASURED
+# (tb_tp_card_link BKLOG=1 at 50 and 125 MHz), which is also clk_core_mhz()'s own lower bound.
 TP_LINK_ENV = "JC_TP_LINK"
-TP_LINK_MIN_MHZ = 166
+TP_LINK_MIN_MHZ = 50
 
 
 def tp_link(env=None):
@@ -605,8 +609,8 @@ def tp_link(env=None):
                  "down target the single PP core `aur`, which a phase 3 card does not have"
                  % (TP_LINK_ENV, IDLE_PWR_ENV))
     if lv and clk_core_mhz(env) < TP_LINK_MIN_MHZ:
-        sys.exit("ABORT: %s=1 needs %s >= %d (got %d): the Aurora RX side has no tready, so a "
-                 "tp_link slower than the 161.13 MHz user clock overflows the lane FIFO (plan D1)"
+        sys.exit("ABORT: %s=1 needs %s >= %d (got %d): the lowest clk_core the RX lane FIFO "
+                 "backlog bench measured (tb_tp_card_link BKLOG; tp1-ledger.md floor ruling)"
                  % (TP_LINK_ENV, CLK_CORE_ENV, TP_LINK_MIN_MHZ, clk_core_mhz(env)))
     return lv
 

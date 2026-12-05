@@ -11,6 +11,30 @@
 -- sticky per-core overflow (ovf, status word bits 16+k), never stalled.  channel_up is registered
 -- in its own domain and crossed by a 2FF synchroniser (the jc_tok_top idiom).
 --
+-- RX DEPTH (2026-12-05 floor ruling, tp1-ledger.md; replaces the clk_core >= 166 MHz floor).  Every
+-- beat on a lane was written into the PEER's TX FIFO by the peer's tp_link at <= 1 beat per peer
+-- clk_core cycle, and one bitstream serves both dies (same nominal clk_core, +-100 ppm each), so
+-- the sustained RX rate is bounded by the drain rate; only the backlog the peer's TX FIFO holds
+-- when a stalled lane is released arrives faster (at the user clock).  By conservation over an RX
+-- busy period the RX FIFO holds at most that backlog plus the terms of RX_MARGIN below, so
+-- RX_LFIFO_DEPTH >= LFIFO_DEPTH (the peer's TX depth, same image) + RX_MARGIN is checked at
+-- elaboration (CHK_RX, an out-of-range natural: synthesis refuses it too).  RX_MARGIN (beats):
+--   2              the peer TX FIFO's output stage (async_fifo: ocnt + inflight <= 2, not in DEPTH)
+--   LANE_FLIGHT    beats in flight on the lane (ESTIMATE 256 = 1.5 us x 161.13 MHz, rounded up;
+--                  pure margin: a lane is a delay, it does not accumulate)
+--   2 + ceil(4 f_c / 161)   the write side's stale read pointer (rp gray reg 1 rclk + 2FF + full_r
+--                  register + capture = 1 rclk + 4 wclk; the reads in that window are unseen)
+--   ceil(4 x 162 / f_c)     the read side's start latency (wp reg + 2FF + capture, 4 rclk) counted
+--                  as ARRIVALS at the user clock (conservative; Fable, 2026-12-05); this is the
+--                  only term that grows as clk_core falls, so it sets the derived minimum clock
+--   8              clk_core drift, 200 ppm x busy period (ESTIMATE: <= 2 messages + resends per lane
+--                  per exchange, ~2,600 beats = 0.52 beat; 8 covers 40,000 beats)
+-- At LFIFO_DEPTH 64 / RX 512 / 125 MHz: 2 + 256 + 6 + 6 + 8 = 278 <= 448 (DERIVED); the check holds
+-- down to clk_core 4 MHz (DERIVED: ceil(648 / f_c) <= 448 - 2 - 256 - 3 - 8 = 179; 3 MHz needs 216).
+-- Any overflow anyway is FATAL: werr(6) drives tp_link's force_fatal (stops DATA, ABORT to the
+-- peer), and it reads as wrap_err, status bit 11, per-core bits 16+k and counter page word 22 bit 6.
+-- The per-core flag clears only on rst, so a run started after an overflow goes fatal at once.
+--
 -- ROLE MUX (D2).  One bitstream for both dies.  The role (cfg_role, latched at `start`) selects
 -- which core side feeds tp_link's logical lanes: logical TX lane i uses core TX_CHr(i)/2 and RX
 -- lane i core RX_CHr(i)/2 for role r.  Defaults: role 0 (die A) TX 0,2,4,6 and RX 12,14,8,10;
@@ -82,7 +106,10 @@ entity tp_card_link is
     KEY_W       : positive := 25;
     CYC_PER_US  : positive := 200;         -- clk MHz (the generator passes clk_core)
     N_EXCH      : positive := 128;         -- data exchanges per token (2 x blocks)
-    LFIFO_DEPTH : positive := 64;
+    LFIFO_DEPTH : positive := 64;          -- TX lane FIFO depth (the peer's TX depth: one image)
+    RX_LFIFO_DEPTH : positive := 512;      -- RX lane FIFO depth, >= LFIFO_DEPTH + RX_MARGIN (CHK_RX)
+    LANE_FLIGHT : natural := 256;          -- beats in flight on a lane (ESTIMATE, see the header)
+    OBS         : boolean := false;        -- benches only: drive obs_rx_lvl / obs_tx_lvl
     DN_WIN_US   : natural := 10);
   port(
     clk, rst      : in  std_logic;
@@ -146,7 +173,12 @@ entity tp_card_link is
     aur_rx_tdata  : in  std_logic_vector(NCORE*64-1 downto 0);
     aur_rx_tlast  : in  std_logic_vector(NCORE-1 downto 0);
     aur_rx_tvalid : in  std_logic_vector(NCORE-1 downto 0);
-    aur_rx_up     : in  std_logic_vector(NCORE-1 downto 0));
+    aur_rx_up     : in  std_logic_vector(NCORE-1 downto 0);
+    -- OBSERVATION ONLY (OBS = true, benches; constant 0 otherwise, nothing to synthesise): each lane
+    -- FIFO's registered write-side w_level (used + 4, async_fifo) in its WRITE clock, 16 bits per
+    -- core, core k at 16k: RX in aur_rx_clk(k), TX in clk.  No synchroniser: never use on a card.
+    obs_rx_lvl    : out std_logic_vector(NCORE*16-1 downto 0);
+    obs_tx_lvl    : out std_logic_vector(NCORE*16-1 downto 0));
 end entity;
 
 architecture rtl of tp_card_link is
@@ -170,6 +202,12 @@ architecture rtl of tp_card_link is
     + boolean'pos(not tp_lanes_ok(N_TX, TX_CH1, 1, true)) + boolean'pos(not tp_lanes_ok(N_RX, RX_CH1, 1, false))
     + boolean'pos(not cores_ok(N_TX, TX_CH0)) + boolean'pos(not cores_ok(N_RX, RX_CH0))
     + boolean'pos(not cores_ok(N_TX, TX_CH1)) + boolean'pos(not cores_ok(N_RX, RX_CH1));
+  -- the RX depth guarantee (header, RX DEPTH); MHz bounds of the 161.13 MHz +-100 ppm user clock
+  constant FU_LO : positive := 161;
+  constant FU_HI : positive := 162;
+  constant RX_MARGIN : natural := 2 + LANE_FLIGHT + (2 + (4 * CYC_PER_US + FU_LO - 1) / FU_LO)
+    + (4 * FU_HI + CYC_PER_US - 1) / CYC_PER_US + 8;
+  constant CHK_RX : natural range 0 to 0 := boolean'pos(RX_LFIFO_DEPTH < LFIFO_DEPTH + RX_MARGIN);  -- MUT:W8
 
   function txcore(r : std_logic; i : natural) return natural is
   begin
@@ -250,6 +288,7 @@ architecture rtl of tp_card_link is
   signal sk_ax_val, sk_ax_idx : w32 := (others => '0');
   signal sk_ax_exp : std_logic_vector(15 downto 0) := (others => '0');
   signal tl_fatal, tl_pab, tl_perr, tl_oerr : std_logic;
+  signal tl_ffat : std_logic := '0';
   signal tl_fkey : u32;
   signal tl_ftxbm, tl_frxbm : std_logic_vector(7 downto 0);
   signal tl_flanes : std_logic_vector(23 downto 0);
@@ -332,7 +371,10 @@ begin
       c_tx_falls => k_txfl, c_rx_falls => k_rxf, c_rx_crc => k_rxc, c_rx_commit => k_rxm,
       c_rx_dup => k_rxd, c_rx_stale => k_rxs, c_rx_dnhist => k_dnh,
       c_rto => k_rto, c_hb => k_hb, c_failover => k_fo, c_proto => k_pro, c_third_cu => k_tcu,
-      c_msg_tx => k_mtx, c_msg_rx => k_mrx, c_ex_max => k_exm, c_ex_hist => k_exh);
+      c_msg_tx => k_mtx, c_msg_rx => k_mrx, c_ex_max => k_exm, c_ex_hist => k_exh,
+      force_fatal => tl_ffat);
+  -- a lane FIFO overflow is fatal: it stops the exchange on both dies (header, RX DEPTH)
+  tl_ffat <= werr_bits(6);                                                      -- MUT:W9
 
   -- the ARGX pair: llama_top's, or SOAK's
   -- (tl_ax_send and its fields are registers of `ctl`: an ARGX is held there until every message
@@ -377,6 +419,8 @@ begin
     signal txq : std_logic_vector(64 downto 0);
     signal rxw : std_logic_vector(64 downto 0);
     signal txq_v, rxw_r : std_logic;
+    signal rx_lvl : integer range 0 to 2*RX_LFIFO_DEPTH + 3;
+    signal tx_lvl : integer range 0 to 2*LFIFO_DEPTH + 3;
     signal ut_rst_s, ur_rst_s : std_logic_vector(1 downto 0) := "11";
     signal ut_rst, ur_rst, u_txup, u_rxup, ovf_u : std_logic := '0';
     signal s_t, s_r, s_o : std_logic_vector(1 downto 0) := "00";
@@ -386,7 +430,7 @@ begin
     txf : entity work.async_fifo
       generic map(W => 65, DEPTH => LFIFO_DEPTH, FAST_POP => true)
       port map(wclk => clk, wrst => rst, w_valid => cw_v(k), w_data => cw_d(k), w_ready => cw_r(k),
-               w_level => open, clr => '0', clr_done => open,
+               w_level => tx_lvl, clr => '0', clr_done => open,
                rclk => aur_tx_clk(k), rrst => ut_rst, q_valid => txq_v, q_data => txq,
                q_ready => aur_tx_tready(k));
     aur_tx_tdata(64*k+63 downto 64*k) <= txq(63 downto 0);
@@ -395,9 +439,9 @@ begin
 
     rxw <= aur_rx_tlast(k) & aur_rx_tdata(64*k+63 downto 64*k);
     rxf : entity work.async_fifo
-      generic map(W => 65, DEPTH => LFIFO_DEPTH, FAST_POP => true)
+      generic map(W => 65, DEPTH => RX_LFIFO_DEPTH, FAST_POP => true)
       port map(wclk => aur_rx_clk(k), wrst => ur_rst, w_valid => aur_rx_tvalid(k), w_data => rxw,
-               w_ready => rxw_r, w_level => open, clr => '0', clr_done => open,
+               w_ready => rxw_r, w_level => rx_lvl, clr => '0', clr_done => open,
                rclk => clk, rrst => rst, q_valid => cq_v(k), q_data => cq_d(k), q_ready => '1');
 
     process(aur_tx_clk(k))
@@ -423,6 +467,8 @@ begin
       end if;
     end process;
     s_txup(k) <= s_t(1);  s_rxup(k) <= s_r(1);  s_ovf(k) <= s_o(1);
+    obs_rx_lvl(16*k+15 downto 16*k) <= std_logic_vector(to_unsigned(rx_lvl, 16)) when OBS else (others => '0');
+    obs_tx_lvl(16*k+15 downto 16*k) <= std_logic_vector(to_unsigned(tx_lvl, 16)) when OBS else (others => '0');
   end generate;
 
   ----------------------------------------------------------------------------- staging RAM

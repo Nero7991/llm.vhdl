@@ -30,6 +30,25 @@
 -- RX lane 3); C4 a dead lane, a 100 us down, three 1 us downs (two 2 us apart: coincident; one
 -- isolated) and failover; C5 SOAK on both dies with burst errors.  LONGDN = 1 adds C6, 1 ms and
 -- 50 ms downs (not a gate default).
+--
+-- 2026-12-05 floor ruling (tp1-ledger.md; the clk_core >= 166 floor replaced by the RX depth
+-- guarantee in rtl/tp_card_link.vhd's header).  Generics, defaults keep C1-C5 as they were:
+--   CLK_MHZ     both dies' clk_core (die 1 at -100 ppm); 200 keeps the original half periods.
+--   ARGX_EXACT  1 = the original exact c_argx_tx = NPOS check (timing-dependent: 5 vs 4 at 125 MHz
+--               in C2); 0 (default) = the bound NPOS <= c_argx_tx <= NPOS + the frames the case's
+--               injected faults removed (bursts, drops, cuts, channel_up falls, frames on a lane the
+--               receiver masks): every extra ARGX send needs one lost ARGX or ACK frame or a failover.
+--   BKLOG       1 = run only C7 at the card's shape (TPNG 640, CHUNK_BEATS 256, 5 chunks): die 0's
+--               four TX lanes stall (channel up, tready low, sim/tp_link_chan_model.vhd tx_hold) for
+--               HOLD_US from the first DATA header on core 0, filling its TX lane FIFOs to their
+--               limit, then release (the backlog drains at the lane clock into die 1's RX FIFOs);
+--               then die 1's four TX lanes the same from its next DATA header on core 4.  Checks: every C1-C5 per-case check
+--               (value oracle on every message), the held TX FIFOs reached full (bit 3 sentinel),
+--               bit 7 zero lane FIFO overflow and peak RX occupancy <= LFIFO_DEPTH + RX_MARGIN,
+--               bit 8 an overflow (if any) is caught: fatal, wrap_err with werr bit 6, the peer's
+--               peer_abort.  Peak occupancies (each FIFO's write-side used_w, from the wrappers'
+--               OBS ports; GHDL 1.0 has no generate index in an external name) are reported.
+--   RX_DEPTH    the wrappers' RX_LFIFO_DEPTH (the mutation teeth set it below the requirement).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -39,20 +58,39 @@ use work.tp_link_tb_pkg.all;
 
 entity tb_tp_card_link is
   generic(
-    CHECK_MASK : natural := 127;
+    CHECK_MASK : natural := 511;
     NPOS       : positive := 4;
-    LONGDN     : natural := 0);
+    LONGDN     : natural := 0;
+    CLK_MHZ    : positive := 200;
+    ARGX_EXACT : natural := 0;
+    BKLOG      : natural := 0;
+    HOLD_US    : positive := 5;
+    RX_DEPTH   : positive := 512);
 end entity;
 
 architecture sim of tb_tp_card_link is
   constant NAME  : string := "tb_tp_card_link";
   constant NT    : positive := 4;
   constant NCORE : positive := 8;
-  constant TPNG  : positive := 32;
-  constant CB    : positive := 16;
+  function sel(c : boolean; a, b : positive) return positive is
+  begin
+    if c then return a; else return b; end if;
+  end function;
+  function half(mhz : positive; slow : boolean) return time is
+  begin
+    if mhz = 200 then                                   -- the original literals, unchanged
+      if slow then return 2.50025 ns; else return 2.5 ns; end if;
+    end if;
+    if slow then return (500.0 / real(mhz)) * 1.0001 * 1 ns; else return (500.0 / real(mhz)) * 1 ns; end if;
+  end function;
+  constant TPNG  : positive := sel(BKLOG = 1, 640, 32);
+  constant CB    : positive := sel(BKLOG = 1, 256, 16);
   constant NBLK  : positive := 2;
   constant NEX   : positive := 2 * NBLK;
-  constant CPU   : positive := 200;
+  constant CPU   : positive := CLK_MHZ;
+  constant TXD   : positive := 64;                      -- the wrappers' LFIFO_DEPTH (TX)
+  -- tp_card_link's RX_MARGIN, recomputed here for the bound check (LANE_FLIGHT 256 default)
+  constant RXMARG : natural := 2 + 256 + (2 + (4 * CPU + 160) / 161) + (4 * 162 + CPU - 1) / CPU + 8;
 
   subtype g128 is std_logic_vector(127 downto 0);
   type rxm_t is array (0 to 2*TPNG-1) of g128;
@@ -102,7 +140,14 @@ architecture sim of tb_tp_card_link is
   -- channels: core k, sender die = 0 for k < 4, 1 otherwise
   signal p_burst, p_drop : real_c := (others => 0.0);
   signal rxdn : std_logic_vector(0 to NCORE-1) := (others => '0');
-  signal n_frames, n_burst, n_drop, n_dn : nat_c;
+  signal n_frames, n_burst, n_drop, n_dn, n_cut : nat_c;
+  signal txhold : std_logic_vector(0 to NCORE-1) := (others => '0');
+  signal hd_arm, hd_seen : std_logic_vector(0 to 1) := "00";   -- C7: a DATA header left die d's core 4d
+  -- peak write-side occupancy of each die's lane FIFOs (index d * NCORE + k)
+  type nat_dc is array (0 to 2*NCORE-1) of natural;
+  signal pk_rx, pk_tx : nat_dc := (others => 0);
+  type vo_2 is array (0 to 1) of std_logic_vector(NCORE*16-1 downto 0);
+  signal obs_rx, obs_tx : vo_2;
   -- the llama_top models
   signal sq_npos : nat2 := (others => 0);
   signal sq_ep : natural := 0;
@@ -128,8 +173,8 @@ architecture sim of tb_tp_card_link is
     end loop;
   end procedure;
 begin
-  clk(0) <= not clk(0) after 2.5 ns;                 -- 200 MHz
-  clk(1) <= not clk(1) after 2.50025 ns;             -- 200 MHz - 100 ppm
+  clk(0) <= not clk(0) after half(CLK_MHZ, false);   -- CLK_MHZ (200 by default)
+  clk(1) <= not clk(1) after half(CLK_MHZ, true);    -- CLK_MHZ - 100 ppm
   la <= not la after 3.10309 ns;                     -- 161.13 MHz
   lb <= not lb after 3.10278 ns;                     -- 161.13 MHz + 100 ppm
 
@@ -137,7 +182,8 @@ begin
     role(d) <= '1' when d = 1 else '0';
     dut : entity work.tp_card_link
       generic map(N_TX => NT, N_RX => NT, NCORE => NCORE, TPNG => TPNG, CHUNK_BEATS => CB,
-                  CYC_PER_US => CPU, N_EXCH => NEX, LFIFO_DEPTH => 64)
+                  CYC_PER_US => CPU, N_EXCH => NEX, LFIFO_DEPTH => TXD, RX_LFIFO_DEPTH => RX_DEPTH,
+                  OBS => true)
       port map(
         clk => clk(d), rst => rst, start => start(d), cfg_role => role(d), cfg_epoch => epoch(d),
         cfg_tx_en => tx_en(d), cfg_rx_en => rx_en(d), cfg_core_rst => core_rst(d),
@@ -160,7 +206,8 @@ begin
         aur_tx_clk => aur_tx_clk(d), aur_tx_tdata => aur_tx_tdata(d), aur_tx_tlast => aur_tx_tlast(d),
         aur_tx_tvalid => aur_tx_tvalid(d), aur_tx_tready => aur_tx_tready(d), aur_tx_up => aur_tx_up(d),
         aur_rx_clk => aur_rx_clk(d), aur_rx_tdata => aur_rx_tdata(d), aur_rx_tlast => aur_rx_tlast(d),
-        aur_rx_tvalid => aur_rx_tvalid(d), aur_rx_up => aur_rx_up(d));
+        aur_rx_tvalid => aur_rx_tvalid(d), aur_rx_up => aur_rx_up(d),
+        obs_rx_lvl => obs_rx(d), obs_tx_lvl => obs_tx(d));
 
     -- start pulses in the die's own clock (main toggles start_t)
     process
@@ -354,13 +401,52 @@ begin
         m_tdata => m_tdata, m_tlast => m_tlast, m_tvalid => m_tvalid,
         tx_up => t_up, rx_up => r_up,
         p_burst => p_burst(k), p_drop => p_drop(k), p_ackdrop => 0.0, burst_max => 6,
-        ack_win => '0', data_win => '0', rx_down => rxdn(k), full_down => '0',
+        ack_win => '0', data_win => '0', rx_down => rxdn(k), full_down => '0', tx_hold => txhold(k),
         cap_req => '0', rep_req => '0',
         n_frames => n_frames(k), n_burst => n_burst(k), n_drop => n_drop(k), n_ackdrop => open,
-        n_cut => open, n_rep => open, n_dn => n_dn(k));
+        n_cut => n_cut(k), n_rep => open, n_dn => n_dn(k));
     aur_tx_tready(SD)(k) <= s_tready;  aur_tx_up(SD)(k) <= t_up;
     aur_rx_tdata(RD)(64*k+63 downto 64*k) <= m_tdata;
     aur_rx_tlast(RD)(k) <= m_tlast;  aur_rx_tvalid(RD)(k) <= m_tvalid;  aur_rx_up(RD)(k) <= r_up;
+  end generate;
+
+  -- occupancy monitors: each lane FIFO's write-side used_w (what its full flag, hence an overflow,
+  -- is computed from), sampled in its write clock
+  -- (the wrappers' OBS ports: w_level = used_w + 4, one write clock late)
+  gmon : for d in 0 to 1 generate
+    gk : for k in 0 to NCORE-1 generate
+    begin
+      process(aur_rx_clk(d)(k))
+        variable u : integer;
+      begin
+        if rising_edge(aur_rx_clk(d)(k)) then
+          u := to_integer(unsigned(obs_rx(d)(16*k+15 downto 16*k))) - 4;
+          if u > pk_rx(d * NCORE + k) then pk_rx(d * NCORE + k) <= u; end if;
+        end if;
+      end process;
+      process(clk(d))
+        variable u : integer;
+      begin
+        if rising_edge(clk(d)) then
+          u := to_integer(unsigned(obs_tx(d)(16*k+15 downto 16*k))) - 4;
+          if u > pk_tx(d * NCORE + k) then pk_tx(d * NCORE + k) <= u; end if;
+        end if;
+      end process;
+    end generate;
+  end generate;
+
+  -- C7's trigger: the first DATA frame header (type x"D1") leaving die d on core 4d (lane clock)
+  ghd : for d in 0 to 1 generate
+    process(aur_tx_clk(d)(4 * d))
+    begin
+      if rising_edge(aur_tx_clk(d)(4 * d)) then
+        if hd_arm(d) = '0' then hd_seen(d) <= '0';
+        elsif aur_tx_tvalid(d)(4 * d) = '1' and aur_tx_tready(d)(4 * d) = '1'
+              and aur_tx_tdata(d)(256 * d + 31 downto 256 * d + 24) = x"D1" then
+          hd_seen(d) <= '1';
+        end if;
+      end if;
+    end process;
   end generate;
 
   main : process
@@ -369,7 +455,7 @@ begin
     variable fr0 : nat_c;
     variable v : std_logic_vector(31 downto 0);
     variable ep : natural := 0;
-    variable bu, dr : natural;
+    variable bu, dr, cu, fl, xl : natural;
     variable wv0, nw0 : nat2 := (0, 0);
 
     procedure chk(ok : boolean; msg : string) is
@@ -406,8 +492,10 @@ begin
       while not (ready(0) = '1' and ready(1) = '1') loop tick(1); end loop;
       fr0 := n_frames;
       wv0 := wr_viol; nw0 := nwr;
-      bu := 0; dr := 0;
-      for k in 0 to NCORE-1 loop bu := bu + n_burst(k); dr := dr + n_drop(k); end loop;
+      bu := 0; dr := 0; cu := 0; fl := 0; xl := 0;
+      for k in 0 to NCORE-1 loop
+        bu := bu + n_burst(k); dr := dr + n_drop(k); cu := cu + n_cut(k); fl := fl + n_dn(k);
+      end loop;
       ncase := ncase + 1;
     end procedure;
     procedure run_seq(np : natural; dl : natural; t : out boolean) is
@@ -451,7 +539,7 @@ begin
       variable t : boolean;
       variable r : std_logic_vector(31 downto 0);
       variable m : natural := np * NEX;
-      variable nrto, nfo, ncrc : natural;
+      variable nrto, nfo, ncrc, nloss : natural;
     begin
       chkb(3, not tmo_in, nm & ": both dies completed every exchange before the deadline");
       if tmo_in and not bit_on(3) then
@@ -486,8 +574,23 @@ begin
             & " page c_msg_rx " & integer'image(to_integer(unsigned(r))) & " = " & integer'image(m));
           page(d, 18, r); chk(to_integer(unsigned(r)) = m, nm & ": die " & integer'image(d)
             & " page c_copy " & integer'image(to_integer(unsigned(r))) & " = " & integer'image(m));
-          page(d, 12, r); chk(to_integer(unsigned(r)) = np, nm & ": die " & integer'image(d)
-            & " page c_argx_tx " & integer'image(to_integer(unsigned(r))) & " = " & integer'image(np));
+          page(d, 12, r);
+          if ARGX_EXACT = 1 then
+            chk(to_integer(unsigned(r)) = np, nm & ": die " & integer'image(d)
+              & " page c_argx_tx " & integer'image(to_integer(unsigned(r))) & " = " & integer'image(np));
+          else
+            -- the frames this case's injected faults removed (channel counters since start_case)
+            nloss := xl;
+            for k in 0 to NCORE-1 loop nloss := nloss + n_burst(k) + n_drop(k) + n_cut(k) + n_dn(k); end loop;
+            nloss := nloss - bu - dr - cu - fl;
+            chk(to_integer(unsigned(r)) >= np and to_integer(unsigned(r)) <= np + nloss, nm & ": die "
+              & integer'image(d) & " page c_argx_tx " & integer'image(to_integer(unsigned(r))) & " in ["
+              & integer'image(np) & ", " & integer'image(np) & " + " & integer'image(nloss)
+              & " frames lost to injected faults]");
+            report NAME & ": " & nm & " die " & integer'image(d) & " c_argx_tx "
+                 & integer'image(to_integer(unsigned(r))) & ", bound [" & integer'image(np) & ", "
+                 & integer'image(np + nloss) & "]" severity note;
+          end if;
           page(d, 17, r);
           report NAME & ": " & nm & " die " & integer'image(d) & " tap_done -> msg_ready lag max "
                & integer'image(to_integer(unsigned(r))) & " cycles" severity note;
@@ -514,6 +617,83 @@ begin
     t_rto <= (to_unsigned(1500, 32), to_unsigned(1500, 32));
     t_fat <= (to_unsigned(2000000, 32), to_unsigned(2000000, 32));
     tick(40); rst <= '0'; tick(20);
+
+    ------------------------------------------------------------------ C7 the backlog burst (BKLOG)
+    if BKLOG = 1 then
+      start_case('0', 0);
+      sq_npos <= (NPOS, NPOS);
+      tick(1); go_t <= not go_t;
+      tmo := false; nfr := 0;
+      -- die 0's TX lanes (cores 0-3) stall from the first DATA header on core 0: its TX FIFOs fill
+      -- (the message's chunks are on all four lanes), then drain at the lane clock into die 1's RX
+      -- FIFOs on release
+      hd_arm(0) <= '1';
+      while hd_seen(0) /= '1' loop tick(1); nfr := nfr + 1; exit when nfr > 250000; end loop;
+      txhold(0 to 3) <= "1111"; tick(HOLD_US * CPU); txhold(0 to 3) <= "0000";
+      hd_arm(0) <= '0';
+      -- then die 1's (cores 4-7) from its next DATA header on core 4
+      hd_arm(1) <= '1';
+      while hd_seen(1) /= '1' loop tick(1); nfr := nfr + 1; exit when nfr > 250000; end loop;
+      txhold(4 to 7) <= "1111"; tick(HOLD_US * CPU); txhold(4 to 7) <= "0000";
+      hd_arm(1) <= '0';
+      while not (sq_done(0) = '1' and sq_done(1) = '1') loop
+        tick(1); nfr := nfr + 1;
+        if nfr > 250000 then tmo := true; exit; end if;
+      end loop;
+      if tmo then
+        for d in 0 to 1 loop
+          report NAME & ": deadline: die " & integer'image(d) & " model at stage "
+               & integer'image(sq_stage(d)) & " key " & integer'image(sq_key(d)) severity note;
+        end loop;
+        killed <= '1'; tick(4);
+        while not (sq_done(0) = '1' and sq_done(1) = '1') loop tick(1); end loop;
+        killed <= '0';
+      end if;
+      -- the overflow verdicts first (a fatal run abandons finish_case's later checks)
+      for d in 0 to 1 loop
+        page(d, 1, r);
+        v := r;
+        page(d, 22, r);
+        report NAME & ": C7 die " & integer'image(d) & " lane FIFO overflow bits (status 23:16) "
+             & integer'image(to_integer(unsigned(v(23 downto 16)))) & ", wrapper error bits "
+             & integer'image(to_integer(unsigned(r(7 downto 0)))) & ", fatal " & std_logic'image(fatal(d))
+             & ", peer's peer_abort " & std_logic'image(peer_abort(1 - d)) severity note;
+        chkb(7, unsigned(v(23 downto 16)) = 0 and r(6) = '0', "C7: die " & integer'image(d)
+             & " zero lane FIFO overflow (status bits 23:16 = "
+             & integer'image(to_integer(unsigned(v(23 downto 16)))) & ")");
+        if unsigned(v(23 downto 16)) /= 0 then
+          chkb(8, r(6) = '1' and wrap_err(d) = '1' and fatal(d) = '1' and v(2) = '1'
+               and peer_abort(1 - d) = '1', "C7: die " & integer'image(d) & " overflow CAUGHT: werr bit 6 "
+               & std_logic'image(r(6)) & ", wrap_err " & std_logic'image(wrap_err(d)) & ", fatal "
+               & std_logic'image(fatal(d)) & ", peer's peer_abort " & std_logic'image(peer_abort(1 - d)));
+        end if;
+      end loop;
+      for d in 0 to 1 loop
+        for k in 0 to NCORE-1 loop
+          report NAME & ": C7 die " & integer'image(d) & " core " & integer'image(k)
+               & " peak used_w: RX " & integer'image(pk_rx(d * NCORE + k)) & " of " & integer'image(RX_DEPTH)
+               & ", TX " & integer'image(pk_tx(d * NCORE + k)) & " of " & integer'image(TXD) severity note;
+          chkb(7, pk_rx(d * NCORE + k) <= TXD + RXMARG, "C7: die " & integer'image(d) & " core "
+               & integer'image(k) & " peak RX " & integer'image(pk_rx(d * NCORE + k))
+               & " within the DERIVED bound LFIFO_DEPTH + RX_MARGIN = " & integer'image(TXD + RXMARG));
+        end loop;
+      end loop;
+      -- sentinels: each stalled sender's TX FIFOs reached their limit (die 0 cores 0-3, die 1 4-7)
+      for k in 0 to NCORE-1 loop
+        chkb(3, pk_tx((k / 4) * NCORE + k) = TXD, "C7 SENTINEL: die " & integer'image(k / 4) & " core "
+             & integer'image(k) & " TX FIFO reached its limit (" & integer'image(pk_tx((k / 4) * NCORE + k))
+             & " of " & integer'image(TXD) & ")");
+      end loop;
+      finish_case("C7 backlog burst", NPOS, tmo);
+      chkb(3, tot > 0, "SENTINEL: messages were delivered");
+      if e = 0 then
+        report "PASS: " & NAME & " checks=" & integer'image(c) & " cases=" & integer'image(ncase)
+          & " delivered=" & integer'image(tot) severity note;
+      else
+        report "FAIL: " & NAME & " errors=" & integer'image(e) & " checks=" & integer'image(c) severity failure;
+      end if;
+      std.env.finish;
+    end if;
 
     ------------------------------------------------------------------ C1 clean, 4x4
     start_case('0', 0);
@@ -543,6 +723,7 @@ begin
     rx_en <= ("1111", "0111");
     start_case('0', 0);
     run_seq(NPOS, 60000, tmo);
+    xl := n_frames(3) - fr0(3);               -- die 0 TX lane 3's frames: die 1 masks that RX lane
     finish_case("C3 lane masks", NPOS, tmo);
     chkb(2, n_frames(1) = fr0(1), "C3: masked die 0 TX lane 1 (core 1) carried "
          & integer'image(n_frames(1) - fr0(1)) & " frames");
