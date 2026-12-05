@@ -209,3 +209,68 @@ def test_hbm_map_regions_cover_the_table_and_stay_disjoint(base):
     allr = sorted(HM.manifest_regions(m2), key=lambda r: r.base)
     for a, b in zip(allr, allr[1:]):
         assert a.end <= b.base, (a, b)
+
+
+# ---- TP phase 1 own-PC die A image (2026-12-05, branch tpown) -------------------------------
+# A TP image's C jobs carry ordinal 2g+h, one per HALF: die A's program has 16 (0..15) over its
+# 8 attention blocks, at the half shape's 1088 B per ordinal per token, so the die-local KV is
+# 16 x 1088 = 17408 B/token, the PP die A figure.  Counting `.attn_q.weight` files (the PP rule)
+# finds 0 on a TP manifest and refused it (tp1 ledger 2026-12-05, EMBPLACE_FAIL on the TP image).
+TP_MAN = "/mnt/storage/llama-models/qwen38-27b-tp2-ownpc-card0-b0-32/manifest.json"
+TP_DTBL = "/mnt/storage/fk33_builds/scratch/tpown/prog/card0/token.dtbl"
+tp_only = pytest.mark.skipif(not all(os.path.exists(p) for p in (TP_MAN, TP_DTBL)),
+                             reason="the TP own-PC die A image or its program is not on this host")
+
+
+@pytest.fixture(scope="module")
+def tpbase():
+    return json.load(open(TP_MAN)), EG.PackedTensor(MV4I)
+
+
+def test_attn_ordinal_count_pp_and_tp(base):
+    assert HM.attn_ordinal_count(base[0]) == 8
+
+
+@tp_only
+def test_tp_ordinals_and_count(tpbase):
+    assert P.attn_ordinals(TP_DTBL) == list(range(16))
+    assert HM.attn_ordinal_count(tpbase[0]) == 16
+
+
+@tp_only
+def test_tp_placement_sizes_the_kv_by_halves(tpbase):
+    mani, pt = tpbase
+    m2, _ = P.plan(copy.deepcopy(mani), pt, P.attn_ordinals(TP_DTBL))
+    h = m2["hbm"]
+    assert h["kv_layers_used"] == 16 and h["kv_bytes_per_layer_per_token"] == 1088
+    assert h["kv_bytes_per_token"] == 17408
+    assert h["max_context_tokens"] >= h["card_c_maxpos"]
+    fails, notes = HM.check_arenas(m2)
+    assert not fails and any("DIE-LOCAL: 16" in n for n in notes), (fails, notes)
+    m3 = copy.deepcopy(m2); m3["hbm"]["kv_layers_used"] = 8     # a PP count on a TP image
+    assert any("kv_layers_used" in f for f in HM.check_arenas(m3)[0])
+
+
+@tp_only
+def test_tp_program_with_pp_ordinals_is_refused(tpbase):
+    mani, pt = tpbase
+    with pytest.raises(P.PlaceError, match="attention ordinals, the manifest holds 16"):
+        P.plan(copy.deepcopy(mani), pt, list(range(8)))
+
+
+@tp_only
+def test_tp_image_missing_a_half_is_refused(tpbase):
+    mani, pt = tpbase
+    m = copy.deepcopy(mani)
+    m["files"] = [f for f in m["files"] if f.get("tensor") != "blk.3.attn_q.h1.weight"]
+    with pytest.raises(P.PlaceError, match="blk.3 attn_q"):
+        P.plan(m, pt, P.attn_ordinals(TP_DTBL))
+    with pytest.raises(ValueError):
+        HM.attn_ordinal_count(m)
+
+
+@tp_only
+def test_halves_on_a_manifest_without_tp_emu_are_refused(tpbase):
+    m = copy.deepcopy(tpbase[0]); m["hbm"]["tp_emu"] = False
+    with pytest.raises(ValueError, match="a PP image needs"):
+        HM.attn_ordinal_count(m)

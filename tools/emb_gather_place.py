@@ -89,8 +89,10 @@ def local_kv(mani, ordinals):
     """(n_local, bytes per token) for a die whose C jobs carry `ordinals`. Refuses any set
     that is not exactly 0..n-1 with n the manifest's own attention block count."""
     h = mani["hbm"]
-    n_attn = len({e["tensor"].split(".")[1] for e in mani["files"]
-                  if str(e.get("tensor", "")).endswith(".attn_q.weight")})
+    try:
+        n_attn = HM.attn_ordinal_count(mani)      # one per block (PP), one per half (TP, 2g+h)
+    except ValueError as e:
+        raise PlaceError("the manifest's attention ordinals cannot be counted: %s" % e)
     if not ordinals:
         raise PlaceError("the program has no C job: nothing to size the KV by")
     if ordinals != list(range(len(ordinals))):
@@ -99,7 +101,7 @@ def local_kv(mani, ordinals):
                          % ordinals)
     if len(ordinals) != n_attn:
         raise PlaceError("the program has %d attention ordinals, the manifest holds %d attention "
-                         "blocks" % (len(ordinals), n_attn))
+                         "ordinals" % (len(ordinals), n_attn))
     if len(ordinals) > int(h["kv_layers"]):
         raise PlaceError("more attention ordinals than the arena's kv_layers")
     return len(ordinals), len(ordinals) * int(h["kv_bytes_per_layer_per_token"])

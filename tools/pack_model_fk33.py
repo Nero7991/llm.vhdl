@@ -477,8 +477,140 @@ def _assign_group(segs, lanes, fill):
     return [order[k % len(order)] for k in range(len(lanes))]
 
 
+PCS_PER_SWITCH = 4      # PG276: 4 SAXI and 4 pseudo-channels per mini-switch
+
+
+def _min_cover(need_u, classes):
+    """The cheapest set of whole pieces whose sizes sum to AT LEAST `need_u`
+    (all in 4 KB units).  `classes` is [(units, count)]; returns
+    (total_units, n_pieces, [(class_index, k)]) or None when the pool cannot
+    cover the need.  Exact (a bounded knapsack over sums below the need), ties
+    broken on fewer pieces, then on the earlier class: deterministic."""
+    states = {0: (0, ())}                     # sum below need -> (pieces, path)
+    best = None
+    for ci, (u, cnt) in enumerate(classes):
+        if u <= 0 or cnt <= 0:
+            continue
+        new = dict(states)
+        for s, (n, path) in states.items():
+            for k in range(1, cnt + 1):
+                t = s + k * u
+                cand = (n + k, path + ((ci, k),))
+                if t >= need_u:
+                    key = (t, cand[0])
+                    if best is None or key < best[0]:
+                        best = (key, cand)
+                    break                     # more of this class only adds
+                if t not in new or cand[0] < new[t][0]:
+                    new[t] = cand
+        states = new
+    if best is None:
+        return None
+    return best[0][0], best[1][0], list(best[1][1])
+
+
+def ownpc_spill_plan(recs, rows_if, axi_dw, port_map, own, spill_seg, nlane, npw):
+    """WHICH WHOLE LANE PIECES LEAVE THEIR OWN PSEUDO-CHANNEL (backlog 12 P1,
+    die B; `--stripe-ownpc-spill`).
+
+    THE PROBLEM.  Die B's 27B half is 273.21 MB per lane (DERIVED from the
+    packed sizes) against a 256 MiB (268.44 MB) pseudo-channel, so the own-PC
+    layout that fixed die A (MEASURED 4.76 -> 1.51 c/word on blk.1.ffn_gate,
+    docs/debugging/2026-11-11_jc-a-hbm-lateral-switch.md addendum 1) cannot
+    hold it: every lane is 4.78 MB over.  Something has to leave.
+
+    THE RULE, and why each part of it.
+      * Whole tensor pieces leave, never part of one: the descriptor gives a
+        lane ONE base per job and the lane reads its span contiguously, so a
+        piece split across two PCs needs either a job split or RTL.
+      * They go ONLY to the one pseudo-channel on the lane's stack that no
+        lane owns (segment 0 on stack 0, 16 on stack 1).  Any other target
+        is another lane's own PC, and in that job two lanes would read one PC
+        (M = 2), which has never been measured on the JC (die A's P0 points
+        both have at most 1 lane per PC per job).
+      * At most ONE spilled lane per stack per tensor.  So in every job the
+        free PC serves one lane (M = 1) and each lateral boundary carries at
+        most one lane per direction: the regime of the MEASURED blk.0.attn_gate
+        point (15/27 own, max 1 per boundary, 1.51 c/word), with 25 or 26 of
+        27 lanes own instead of 15.
+      * The bytes that leave are chosen per lane as the cheapest cover of its
+        overflow (`_min_cover`), lanes FARTHEST from the free PC first, so the
+        lanes whose spill must cross a switch boundary get the tightest fit
+        and the bytes that cross are as close to the floor as the piece sizes
+        allow.  Lanes on the free PC's own mini-switch (PCs 1-3, 17-19) spill
+        without crossing any boundary.
+
+    Every tensor is read once per token on this program (except a repeated
+    48-row job), so a byte spilled is a byte read off-PC per token: there is
+    no lower-traffic tensor to prefer, only fewer bytes.
+
+    Returns ({(record index, lane): segment}, info) where info is the
+    manifest's `own_pc_spill` record."""
+    sizes = []
+    for r in recs:
+        lay = P.packed_layout(r["M"], r["K"], rows_if, axi_dw, emitting=False)
+        sub_sz, scl_sz = lay[3], lay[5]
+        sizes.append((sub_sz, scl_sz))
+    lane_sz = lambda ri, l: sizes[ri][0] if l < npw else sizes[ri][1]
+    tot = [sum(align_up(lane_sz(ri, l)) for ri in range(len(recs)))
+           for l in range(nlane)]
+    need = [max(0, t - SEGMENT_BYTES) for t in tot]
+    st_of = lambda l: stack_of(port_map[l] * SEGMENT_BYTES)
+    hops = [abs(port_map[l] // PCS_PER_SWITCH - spill_seg[st_of(l)] // PCS_PER_SWITCH)
+            for l in range(nlane)]
+    used = {0: set(), 1: set()}               # records already spilling a lane, per stack
+    chosen, per_lane = {}, []
+    for l in sorted(range(nlane), key=lambda l: (-hops[l], l)):
+        if need[l] <= 0:
+            continue
+        st = st_of(l)
+        pool = {}
+        for ri in range(len(recs)):
+            if ri in used[st]:
+                continue
+            sz = align_up(lane_sz(ri, l))
+            pool.setdefault(sz, []).append(ri)
+        order = sorted(pool, reverse=True)
+        cover = _min_cover(-(-need[l] // ALIGN),
+                           [(sz // ALIGN, len(pool[sz])) for sz in order])
+        if cover is None:
+            raise SystemExit(
+                "pack_model_fk33: --stripe-ownpc-spill: lane %d needs %d B off "
+                "its own PC and the tensors not already spilling a stack-%d "
+                "lane cannot cover it.  Nothing was written." % (l, need[l], st))
+        take_ri = []
+        for ci, k in cover[2]:
+            take_ri += pool[order[ci]][:k]
+        nbytes = 0
+        for ri in sorted(take_ri):
+            used[st].add(ri)
+            chosen[(ri, l)] = spill_seg[st]
+            nbytes += lane_sz(ri, l)
+        per_lane.append(dict(lane=l, saxi=port_map[l], stack=st,
+                             segment=spill_seg[st], hops=hops[l],
+                             need_bytes=need[l], spilled_bytes=nbytes,
+                             tensors=[recs[ri]["name"] for ri in sorted(take_ri)]))
+    per_lane.sort(key=lambda x: x["lane"])
+    lat = sum(x["spilled_bytes"] for x in per_lane if x["hops"])
+    info = dict(
+        free_segments=[spill_seg[0], spill_seg[1]],
+        lane_bytes=tot, need_bytes=need,
+        spill_bytes=sum(x["spilled_bytes"] for x in per_lane),
+        lateral_bytes=lat,
+        lateral_floor_bytes=sum(need[l] for l in range(nlane) if hops[l]),
+        local_spill_bytes=sum(x["spilled_bytes"] for x in per_lane if not x["hops"]),
+        lateral_byte_hops=sum(x["spilled_bytes"] * x["hops"] for x in per_lane),
+        tensors_with_spill=len({ri for ri, _ in chosen}),
+        max_spilled_lanes_per_stack_per_tensor=1,
+        lanes=per_lane,
+        spills=[dict(tensor=recs[ri]["name"], lane=l, segment=sg)
+                for (ri, l), sg in sorted(chosen.items())])
+    return chosen, info
+
+
 def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
-                     n_stack1=None, digests=True, wide=False):
+                     n_stack1=None, digests=True, wide=False, own_pc=False,
+                     spill=False):
     """THE LANE ARENA.  One pseudo-channel per AXI read master, compacted only
     as far as the context target demands.
 
@@ -596,10 +728,31 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
                   if stack_of(sg * SEGMENT_BYTES) == 1]
     cand1 = own[1] + ([sg for sg in stack1_all if sg not in own[1]]
                       if wide else [])
-    if not 1 <= n1 <= len(cand1):
-        raise SystemExit("pack_model_fk33: --stripe-stack1-segments %d is "
-                         "outside 1..%d" % (n1, len(cand1)))
-    gsegs = {0: ([0] if wide else []) + own[0], 1: cand1[:n1]}
+    if own_pc:
+        # THE OWN-PC LAYOUT (backlog 12 P1, 2026-11-10).  Every lane reads ONLY
+        # the pseudo-channel its own master is wired to, for every tensor, so no
+        # read crosses the HBM switch sideways.  MEASURED on JC die A
+        # (docs/debugging/2026-11-11_jc-a-hbm-lateral-switch.md): 1.51 c/word
+        # with 15/27 lanes own and at most 1 per boundary against 4.76 with
+        # 0/27 and 7.  It needs one lane's arena to fit ONE segment, which a
+        # 27B half for die A does (262.76 MB per lane, DERIVED from the
+        # packed sizes) and die B does not; take() refuses the overflow.
+        # Segment 0 holds the common block (the walk below starts it at 0)
+        # and 16 is left empty: neither is any lane's own segment.
+        if wide or n_stack1 is not None:
+            raise SystemExit("pack_model_fk33: --stripe-own-pc fixes every "
+                             "lane to its own segment; it cannot be combined "
+                             "with --stripe-all-segments or "
+                             "--stripe-stack1-segments")
+        gsegs = {0: list(own[0]), 1: list(own[1])}
+    elif spill:
+        raise SystemExit("pack_model_fk33: the own-PC spill layout is an "
+                         "own-PC layout; pass own_pc=True with spill=True")
+    else:
+        if not 1 <= n1 <= len(cand1):
+            raise SystemExit("pack_model_fk33: --stripe-stack1-segments %d is "
+                             "outside 1..%d" % (n1, len(cand1)))
+        gsegs = {0: ([0] if wide else []) + own[0], 1: cand1[:n1]}
     share = max(-(-len(groups[st]) // len(gsegs[st])) for st in (0, 1))
     if share > 2:
         raise SystemExit(
@@ -610,8 +763,30 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
             % (nlane, len(gsegs[0]) + len(gsegs[1]), share, share / 1.25))
 
     allsegs = gsegs[0] + gsegs[1]
+    spill_at, spill_info = {}, None
+    if spill:
+        # --stripe-ownpc-spill (backlog 12 P1, die B): own-PC, plus whole lane
+        # pieces moved to the one PC per stack that no lane owns, at most one
+        # lane per stack per tensor.  See ownpc_spill_plan.  The free PC is
+        # found from the wiring, not assumed: on each stack, the segments
+        # below its highest own segment that no lane owns (0 and 16 on the
+        # FK33/JC map), and there must be exactly one.
+        spill_seg = {}
+        for st in (0, 1):
+            free = [sg for sg in range(N_SEGMENTS)
+                    if stack_of(sg * SEGMENT_BYTES) == st
+                    and sg not in own[st] and sg < max(own[st])]
+            if len(free) != 1:
+                raise SystemExit("pack_model_fk33: --stripe-ownpc-spill needs "
+                                 "exactly one lane-free PC below the lanes on "
+                                 "stack %d, the wiring gives %r" % (st, free))
+            spill_seg[st] = free[0]
+        spill_at, spill_info = ownpc_spill_plan(recs, rows_if, axi_dw,
+                                                port_map, own, spill_seg,
+                                                nlane, npw)
+        allsegs = sorted(set(allsegs) | set(spill_seg.values()))
     fill = {s: 0 for s in allsegs}
-    if wide:
+    if wide or spill:
         fill[0] = align_up(common_reserve)
     com = 0
     files, weights_end = [], 0
@@ -627,7 +802,7 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
         fill[sg] = base + nbytes - sg * SEGMENT_BYTES
         return base
 
-    for r in recs:
+    for ri, r in enumerate(recs):
         lay = P.packed_layout(r["M"], r["K"], rows_if, axi_dw, emitting=False)
         _, _, np_, sub_sz, nss_, scl_sz, tot_ = lay
         if (np_, nss_) != (npw, nss):
@@ -639,10 +814,14 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
                              "file is %d B" % (r["name"], tot_, r["nbytes"]))
         # which segment each lane reads FOR THIS TENSOR
         pick = {}
-        for st in (0, 1):
-            for lane_i, sg in zip(groups[st],
-                                  _assign_group(gsegs[st], groups[st], fill)):
-                pick[lane_i] = sg
+        if own_pc:
+            pick = {i: spill_at.get((ri, i), port_map[i]) for i in range(nlane)}
+        else:
+            for st in (0, 1):
+                for lane_i, sg in zip(groups[st],
+                                      _assign_group(gsegs[st], groups[st],
+                                                    fill)):
+                    pick[lane_i] = sg
         hdr_base = align_up(com)
         com = hdr_base + P.HDR_BYTES
         pieces = [dict(kind="header", lane=None, segment=segment_of(hdr_base),
@@ -679,7 +858,7 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
     nm_base = align_up(com)
     com = nm_base + nm_size
     weights_end = max(weights_end, com)
-    if wide and com > common_reserve:
+    if (wide or spill) and com > common_reserve:
         # The reserve was DERIVED from the same record count the loop walked;
         # disagreement means a lane piece was placed over a header.
         raise SystemExit("pack_model_fk33: the common block ends at %d B but "
@@ -695,15 +874,19 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
                  index=(i if i < npw else i - npw), master=i,
                  saxi=port_map[i], own_segment=port_map[i],
                  stack=stack_of(port_map[i] * SEGMENT_BYTES),
-                 segments=gsegs[stack_of(port_map[i] * SEGMENT_BYTES)])
+                 segments=(([port_map[i]] + sorted({sg for (_, l), sg in
+                                                     spill_at.items() if l == i}))
+                           if own_pc else
+                           gsegs[stack_of(port_map[i] * SEGMENT_BYTES)]))
             for i in range(nlane)]
     seg_use = [dict(segment=s, base=s * SEGMENT_BYTES, bytes=fill[s],
                     capacity=SEGMENT_BYTES,
                     stack=stack_of(s * SEGMENT_BYTES)) for s in allsegs]
     common = dict(segment=0, base=0, bytes=com, capacity=SEGMENT_BYTES,
                   holds="mv4i headers and nonmatvec_f32.bin",
-                  lane_reserve=(align_up(common_reserve) if wide else None))
-    return files, lane, common, nm_base, weights_end, dict(
+                  lane_reserve=(align_up(common_reserve) if (wide or spill)
+                                else None))
+    out = dict(
         all_segments=bool(wide),
         max_lanes_per_segment=share,
         derived_cycles_per_beat=max(DATAPATH_FLOOR_CPB, share / BEATS_PER_CORE_CYCLE),
@@ -711,6 +894,13 @@ def lane_stripe_plan(recs, rows_if, axi_dw, port_map, outdir, nm_size,
         datapath_floor_cycles_per_beat=DATAPATH_FLOOR_CPB,
         stack0_segments=gsegs[0], stack1_segments=gsegs[1],
         segments=seg_use)
+    if own_pc:
+        # Only when ON, so a default manifest stays byte-identical to one
+        # packed before the option existed.
+        out["own_pc"] = True
+    if spill:
+        out["own_pc_spill"] = spill_info
+    return files, lane, common, nm_base, weights_end, out
 
 
 def stripe_context_tokens(weights_end, gdn_bytes, kv_top, per_token):
@@ -966,6 +1156,64 @@ def check_lane_stripe(files, lane, common, port_map, rows_if, axi_dw, share):
     out.append(("7 every lane reads only its own master's HBM stack", not bad,
                 "%d violation(s)%s" % (len(bad),
                                        "" if not bad else ": " + bad[0])))
+
+    if share.get("own_pc"):
+        # 8, --stripe-own-pc only: every lane piece's ADDRESS decodes to the
+        # pseudo-channel its own master is wired to (ENG_PORT_MAP, not the
+        # plan's lane table, which check 1 already reads).  Off its own PC a
+        # lane crosses the HBM switch sideways; MEASURED 3.2x per word on JC
+        # die A (docs/debugging/2026-11-11_jc-a-hbm-lateral-switch.md).
+        # With --stripe-ownpc-spill a piece may instead sit on its stack's
+        # lane-free PC, but only if the plan DECLARED that (tensor, lane)
+        # spill and no other lane of the same stack spills that tensor: the
+        # free PC then serves one lane per job and each lateral boundary at
+        # most one.  The declared list is the plan's; the free segment is
+        # re-derived here from ENG_PORT_MAP, not read from the plan.
+        sp = share.get("own_pc_spill")
+        declared, free_of = set(), {}
+        if sp:
+            declared = {(d["tensor"], d["lane"]) for d in sp["spills"]}
+            for st in (0, 1):
+                ownst = {port_map[l] for l in range(npw + nss)
+                         if stack_of(port_map[l] * SEGMENT_BYTES) == st}
+                free_of[st] = [sg for sg in range(N_SEGMENTS)
+                               if stack_of(sg * SEGMENT_BYTES) == st
+                               and sg not in ownst and sg < max(ownst)]
+        bad, own_n, tot_n, sp_n = [], 0, 0, 0
+        for f in files:
+            per_stack = {}
+            for x in (f.get("pieces") or []):
+                if x["kind"] not in ("w", "s"):
+                    continue
+                tot_n += 1
+                sg = x["hbm_offset"] // SEGMENT_BYTES
+                sg_end = (x["hbm_offset"] + x["nbytes"] - 1) // SEGMENT_BYTES
+                st = stack_of(port_map[x["lane"]] * SEGMENT_BYTES)
+                if sg == port_map[x["lane"]] and sg_end == sg:
+                    own_n += 1
+                elif (sp and sg_end == sg and sg in free_of[st]
+                      and (f.get("tensor"), x["lane"]) in declared):
+                    sp_n += 1
+                    per_stack.setdefault(st, []).append(x["lane"])
+                else:
+                    bad.append("%s lane %d (SAXI_%02d) reads segment %d%s"
+                               % (f["file"], x["lane"], port_map[x["lane"]],
+                                  sg, " (not a declared spill)" if sp else ""))
+            for st, ls in per_stack.items():
+                if len(ls) > 1:
+                    bad.append("%s spills %d lanes of stack %d (%s); the bound "
+                               "is 1" % (f["file"], len(ls), st,
+                                         " ".join(map(str, ls))))
+        if sp and sp_n != len(declared):
+            bad.append("%d declared spill(s), %d found at a free PC"
+                       % (len(declared), sp_n))
+        out.append(("8 own-PC: every lane piece on its own master's PC"
+                    + (", or a declared spill (max 1 lane per stack per "
+                       "tensor) on its stack's free PC" if sp else ""),
+                    not bad, "%d of %d piece(s) own%s%s"
+                    % (own_n, tot_n,
+                       ", %d declared spill(s)" % sp_n if sp else "",
+                       "" if not bad else "; " + bad[0])))
     return out
 
 
@@ -1124,6 +1372,155 @@ def selftest_stripe(rows_if=48, axi_dw=256):
     print("STRIPETEETH control: flag OFF puts 0 lane pieces in segment 0 "
           "(weights_end %.3f GB); flag ON on the same set passes all %d checks "
           "(weights_end %.3f GB)" % (we_off / 1e9, len(chk), we_on / 1e9))
+
+    # --stripe-own-pc (backlog 12 P1).  A die-A-sized set (141 x 17408x5120,
+    # about 7.08 GB, 262 MB per lane) places with every lane on its own
+    # segment and passes all 8 checks; a die-B-sized one (147, 274 MB per
+    # lane) is refused on capacity; and a misplaced lane is refused by check 8.
+    import copy
+    dieA = recs(141, 17408, 5120)
+    f_o, l_o, c_o, _, we_o, sh_o = lane_stripe_plan(
+        dieA, rows_if, axi_dw, port_map, ".", nm, n_stack1=None,
+        digests=False, own_pc=True)
+    chk = check_lane_stripe(f_o, l_o, c_o, port_map, rows_if, axi_dw, sh_o)
+    for n_, ok, det in chk:
+        print("STRIPETEETH own-PC %s %s  %s" % ("PASS" if ok else "FAIL", n_, det))
+    if len(chk) != 8 or not all(ok for _, ok, _ in chk):
+        sys.exit("STRIPETEETH FAIL: the own-PC plan fails its own checks "
+                 "(or check 8 did not run)")
+    offown = [x for f in f_o for x in f["pieces"] if x["kind"] in ("w", "s")
+              and x["hbm_offset"] // SEGMENT_BYTES != port_map[x["lane"]]]
+    if offown:
+        sys.exit("STRIPETEETH FAIL: own-PC placed %d piece(s) off their own "
+                 "segment" % len(offown))
+    tok_o, gdn_o, _ = stripe_context_tokens(we_o, 39665664, 8584548352,
+                                            KV_BYTES_PER_TOKEN)
+    print("STRIPETEETH own-PC: %d records, weights_end %.3f GB, GDN at %#x, "
+          "peak fill %.1f%%" % (len(dieA), we_o / 1e9, gdn_o, 100.0 * max(
+              x["bytes"] for x in sh_o["segments"]) / SEGMENT_BYTES))
+    # The third row is the attribution control for check 8: lanes 5 and 6
+    # swapped in EVERY tensor AND in the plan's lane table, which is what a
+    # plan built from a wrong port map looks like.  Check 1 reads that table
+    # and passes; only check 8, which reads ENG_PORT_MAP, can refuse.
+    for tag, mut in (("lane 5 of one tensor moved to segment 16", "move"),
+                     ("lanes 5 and 6 of one tensor swapped", "swap"),
+                     ("lanes 5 and 6 swapped everywhere, plan table too",
+                      "table")):
+        fm, lm = copy.deepcopy(f_o), copy.deepcopy(l_o)
+        pcs = {x["lane"]: x for x in fm[3]["pieces"] if x["kind"] == "w"}
+        if mut == "move":
+            pcs[5]["hbm_offset"] = 16 * SEGMENT_BYTES
+            pcs[5]["segment"] = 16
+        elif mut == "swap":
+            for k in ("hbm_offset", "segment"):
+                pcs[5][k], pcs[6][k] = pcs[6][k], pcs[5][k]
+        else:
+            for f in fm:
+                pp = {x["lane"]: x for x in f.get("pieces") or []
+                      if x["kind"] == "w"}
+                for k in ("hbm_offset", "segment"):
+                    pp[5][k], pp[6][k] = pp[6][k], pp[5][k]
+            lm[5]["segments"], lm[6]["segments"] = (lm[6]["segments"],
+                                                    lm[5]["segments"])
+        chk = check_lane_stripe(fm, lm, c_o, port_map, rows_if, axi_dw, sh_o)
+        failed = [n_.split(" ")[0] for n_, ok, _ in chk if not ok]
+        print("STRIPETEETH own-PC teeth (%s): checks failing %s" % (tag, failed))
+        if "8" not in failed:
+            sys.exit("STRIPETEETH FAIL: check 8 passed a misplaced lane (%s)" % tag)
+        if mut == "table" and failed != ["8"]:
+            sys.exit("STRIPETEETH FAIL: the attribution row should fail check "
+                     "8 alone, failed %s" % failed)
+    try:
+        lane_stripe_plan(recs(147, 17408, 5120), rows_if, axi_dw, port_map,
+                         ".", nm, n_stack1=None, digests=False, own_pc=True)
+    except SystemExit as e:
+        if "overflows" not in str(e):
+            sys.exit("STRIPETEETH FAIL: own-PC refused a die-B-sized set for "
+                     "another reason: %s" % e)
+        print("STRIPETEETH own-PC kill: a die-B-sized set, %s"
+              % str(e).split(".")[0])
+    else:
+        sys.exit("STRIPETEETH FAIL: own-PC placed 274 MB per lane in 256 MiB")
+    try:
+        lane_stripe_plan(dieA, rows_if, axi_dw, port_map, ".", nm,
+                         n_stack1=None, digests=False, wide=True, own_pc=True)
+    except SystemExit as e:
+        print("STRIPETEETH own-PC with --stripe-all-segments refused: %s"
+              % str(e).split(";")[0])
+    else:
+        sys.exit("STRIPETEETH FAIL: own-PC accepted --stripe-all-segments")
+
+    # --stripe-ownpc-spill (backlog 12 P1, die B).  On the die-A-sized set
+    # nothing overflows, so the spill plan must be the own-PC plan exactly.
+    f_s0, l_s0, c_s0, _, we_s0, sh_s0 = lane_stripe_plan(
+        dieA, rows_if, axi_dw, port_map, ".", nm, n_stack1=None,
+        digests=False, own_pc=True, spill=True)
+    if f_s0 != f_o or sh_s0["own_pc_spill"]["spills"] or we_s0 != we_o:
+        sys.exit("STRIPETEETH FAIL: the spill layout moved a piece of a set "
+                 "that fits one PC per lane")
+    print("STRIPETEETH own-PC spill: a die-A-sized set places exactly as "
+          "--stripe-own-pc (0 spills)")
+    # The die-B-sized set (147 records, 274 MB per lane) that own-PC refuses
+    # places, passes all 8 checks, and spills at most one lane per stack per
+    # tensor, every one to segment 0 or 16.
+    dieB = recs(147, 17408, 5120)
+    f_b, l_b, c_b, _, we_b, sh_b = lane_stripe_plan(
+        dieB, rows_if, axi_dw, port_map, ".", nm, n_stack1=None,
+        digests=False, own_pc=True, spill=True)
+    chk = check_lane_stripe(f_b, l_b, c_b, port_map, rows_if, axi_dw, sh_b)
+    for n_, ok, det in chk:
+        print("STRIPETEETH spill %s %s  %s" % ("PASS" if ok else "FAIL", n_, det))
+    if len(chk) != 8 or not all(ok for _, ok, _ in chk):
+        sys.exit("STRIPETEETH FAIL: the spill plan fails its own checks")
+    sp = sh_b["own_pc_spill"]
+    off = [(f["tensor"], x["lane"], x["hbm_offset"] // SEGMENT_BYTES)
+           for f in f_b for x in f["pieces"] if x["kind"] in ("w", "s")
+           and x["hbm_offset"] // SEGMENT_BYTES != port_map[x["lane"]]]
+    if {(t, l) for t, l, _ in off} != {(d["tensor"], d["lane"]) for d in sp["spills"]} \
+            or any(sg not in (0, 16) for _, _, sg in off):
+        sys.exit("STRIPETEETH FAIL: the off-own pieces are not the declared "
+                 "spills on segments 0/16")
+    if sp["lateral_bytes"] < sp["lateral_floor_bytes"]:
+        sys.exit("STRIPETEETH FAIL: lateral bytes under their own floor")
+    print("STRIPETEETH spill: %d records, %d spill(s) in %d tensor(s), lateral "
+          "%d B (floor %d), weights_end %.3f GB"
+          % (len(dieB), len(sp["spills"]), sp["tensors_with_spill"],
+             sp["lateral_bytes"], sp["lateral_floor_bytes"], we_b / 1e9))
+    # Teeth for the spill rule of check 8.  Each mutant also widens the lane
+    # table (check 1) so that only check 8 can refuse it: the attribution
+    # control is that every other check passes.
+    sp_t = sorted({d["tensor"] for d in sp["spills"]})
+    clean = [f for f in f_b if f["tensor"] not in sp_t]
+    for tag in ("an undeclared lane moved to segment 0",
+                "a second stack-0 lane of a spilled tensor, declared, on segment 0",
+                "a declared spill dropped from the plan's list"):
+        fm, lm, sm = copy.deepcopy(f_b), copy.deepcopy(l_b), copy.deepcopy(sh_b)
+        if tag.startswith("an undeclared"):
+            f = next(x for x in fm if x["tensor"] == clean[0]["tensor"])
+            pc = next(x for x in f["pieces"] if x["kind"] == "w" and x["lane"] == 5)
+            pc["hbm_offset"] = 0 * SEGMENT_BYTES + 200 * (1 << 20)
+            pc["segment"] = 0
+            lm[5]["segments"] = sorted(set(lm[5]["segments"]) | {0})
+        elif tag.startswith("a second"):
+            d0 = next(d for d in sp["spills"] if d["segment"] == 0)
+            f = next(x for x in fm if x["tensor"] == d0["tensor"])
+            other = next(l for l in range(15) if l != d0["lane"])
+            pc = next(x for x in f["pieces"] if x["lane"] == other)
+            pc["hbm_offset"] = 0 * SEGMENT_BYTES + 200 * (1 << 20)
+            pc["segment"] = 0
+            lm[other]["segments"] = sorted(set(lm[other]["segments"]) | {0})
+            sm["own_pc_spill"]["spills"].append(
+                dict(tensor=d0["tensor"], lane=other, segment=0))
+        else:
+            sm["own_pc_spill"]["spills"].pop(0)
+        chk = check_lane_stripe(fm, lm, c_b, port_map, rows_if, axi_dw, sm)
+        failed = [n_.split(" ")[0] for n_, ok, _ in chk if not ok]
+        print("STRIPETEETH spill teeth (%s): checks failing %s" % (tag, failed))
+        if "8" not in failed:
+            sys.exit("STRIPETEETH FAIL: check 8 passed %s" % tag)
+        if tag.startswith("a declared") and failed != ["8"]:
+            sys.exit("STRIPETEETH FAIL: the dropped-declaration row should "
+                     "fail check 8 alone, failed %s" % failed)
     print("STRIPETEETH PASS")
     return 0
 
@@ -1385,6 +1782,38 @@ def main():
                          "9B images do not need it and were packed without it; "
                          "off, the layout is byte-identical to before.  The "
                          "manifest records `lane_stripe.all_segments`")
+    ap.add_argument("--stripe-own-pc", dest="stripe_own_pc",
+                    action="store_true",
+                    help="with --stripe-lanes: put EVERY lane of EVERY tensor "
+                         "on its own master's pseudo-channel (segments 1..15 "
+                         "and 17..28 on the FK33/JC wiring), so no read crosses "
+                         "the HBM switch sideways (backlog 12 P1; MEASURED 3.2x "
+                         "per word on JC die A, docs/debugging/"
+                         "2026-11-11_jc-a-hbm-lateral-switch.md).  The common "
+                         "block stays in segment 0, 16 stays empty, GDN/KV go "
+                         "above the highest lane segment as before.  Refuses "
+                         "if one lane's arena overflows its segment (a die B "
+                         "half does).  Excludes --stripe-all-segments and "
+                         "--stripe-stack1-segments; adds stripe check 8.  Off, "
+                         "the layout is unchanged")
+    ap.add_argument("--stripe-ownpc-spill", dest="stripe_ownpc_spill",
+                    action="store_true",
+                    help="with --stripe-lanes: the own-PC layout for a die "
+                         "whose lanes do NOT fit one pseudo-channel each (JC "
+                         "die B, 273.21 MB per lane against 268.44 MB).  Every "
+                         "lane piece sits on its own master's PC except whole "
+                         "pieces chosen to cover each lane's overflow, which "
+                         "go to the one lane-free PC on that lane's stack "
+                         "(segment 0 or 16), at most ONE lane per stack per "
+                         "tensor, so no PC serves two lanes in a job and no "
+                         "lateral boundary carries more than one.  Overflow "
+                         "of lanes farthest from the free PC is fitted first. "
+                         "Records `lane_stripe.own_pc_spill` (the spills, the "
+                         "lateral bytes and their floor) and adds the spill "
+                         "rule to stripe check 8.  Implies own-PC; excludes "
+                         "--stripe-own-pc, --stripe-all-segments and "
+                         "--stripe-stack1-segments.  Off, the layout is "
+                         "unchanged")
     ap.add_argument("--stripe-stack1-segments", type=int, default=None,
                     metavar="N",
                     help="override the width search and put the 12 stack-1 "
@@ -1423,6 +1852,17 @@ def main():
     if a.model == "QWEN38_27B_TP2" and not a.tp_emu_from:
         ap.error("--model QWEN38_27B_TP2 is the TP die's half shape; it is packed only "
                  "from a PP image (--tp-emu-from PP_DIR)")
+    if a.stripe_own_pc and not a.stripe_lanes:
+        ap.error("--stripe-own-pc needs --stripe-lanes")
+    if a.stripe_ownpc_spill and not a.stripe_lanes:
+        ap.error("--stripe-ownpc-spill needs --stripe-lanes")
+    if a.stripe_ownpc_spill and (a.stripe_own_pc or a.stripe_all
+                                 or a.stripe_stack1_segments is not None):
+        ap.error("--stripe-ownpc-spill excludes --stripe-own-pc, "
+                 "--stripe-all-segments and --stripe-stack1-segments")
+    if a.stripe_own_pc and (a.stripe_all or a.stripe_stack1_segments is not None):
+        ap.error("--stripe-own-pc excludes --stripe-all-segments and "
+                 "--stripe-stack1-segments")
     if a.model:
         _apply_model(a.model, tp_emu=bool(a.tp_emu_from))
         print("model    --model %s: GDN state %d B (%d layers x %d), KV %d B "
@@ -1716,17 +2156,30 @@ def main():
                                            for r in recs]))
         _da, kv_top = HM.desc_arena(_n_jobs, None, "allocate-below-host",
                                     _hostraw["x_base"], strict=True)
-        n1, width_rows = choose_stripe_width(
-            recs, rows_if, axi_dw, port_map, a.outdir, nm_size,
-            GDN_STATE_BYTES, kv_top, KV_BYTES_PER_TOKEN, a.stripe_min_context,
-            out=sys.stdout.write, wide=a.stripe_all)
-        if a.stripe_stack1_segments is not None:
+        if a.stripe_ownpc_spill:
+            n1, width_rows = None, []
+            print("  stripe width     own-PC with spill (--stripe-ownpc-spill): "
+                  "every lane on its own master's segment, overflow to the "
+                  "stack's free PC, no search")
+        elif a.stripe_own_pc:
+            # No width search: the width is fixed at one segment per lane.
+            n1, width_rows = None, []
+            print("  stripe width     own-PC (--stripe-own-pc): every lane on "
+                  "its own master's segment, no search")
+        else:
+            n1, width_rows = choose_stripe_width(
+                recs, rows_if, axi_dw, port_map, a.outdir, nm_size,
+                GDN_STATE_BYTES, kv_top, KV_BYTES_PER_TOKEN,
+                a.stripe_min_context, out=sys.stdout.write, wide=a.stripe_all)
+        if a.stripe_stack1_segments is not None and not a.stripe_own_pc:
             n1 = a.stripe_stack1_segments
             print("  stripe width     OVERRIDDEN to %d by "
                   "--stripe-stack1-segments" % n1)
         files, lane, common, nm_base, weights_end, share = lane_stripe_plan(
             recs, rows_if, axi_dw, port_map, a.outdir, nm_size, n_stack1=n1,
-            wide=a.stripe_all)
+            wide=a.stripe_all,
+            own_pc=(a.stripe_own_pc or a.stripe_ownpc_spill),
+            spill=a.stripe_ownpc_spill)
         files.append(dict(file="nonmatvec_f32.bin", kind="f32blob",
                           tensor=None, nbytes=nm_size, hbm_offset=nm_base,
                           stack=stack_of(nm_base),
@@ -2071,6 +2524,25 @@ def main():
         print(f"    sharing        at most "
               f"{share['max_lanes_per_segment']} lane(s) per pseudo-channel "
               f"per tensor")
+        if share.get("own_pc") and not share.get("own_pc_spill"):
+            print("    own-PC         ON (--stripe-own-pc): every lane piece on "
+                  "its own master's pseudo-channel, none crosses the switch")
+        if share.get("own_pc_spill"):
+            sp = share["own_pc_spill"]
+            print("    own-PC spill   ON (--stripe-ownpc-spill): overflow to "
+                  "free PCs %s, at most 1 lane per stack per tensor"
+                  % sp["free_segments"])
+            print("    spill          %d B in %d tensor(s); lateral %d B per "
+                  "token (floor %d B, DERIVED), local %d B, lateral byte-hops "
+                  "%d" % (sp["spill_bytes"], sp["tensors_with_spill"],
+                          sp["lateral_bytes"], sp["lateral_floor_bytes"],
+                          sp["local_spill_bytes"], sp["lateral_byte_hops"]))
+            for x in sp["lanes"]:
+                print("      lane %2d SAXI_%02d -> PC %2d  %d hop(s)  need %8d  "
+                      "spilled %8d  %s" % (x["lane"], x["saxi"], x["segment"],
+                                           x["hops"], x["need_bytes"],
+                                           x["spilled_bytes"],
+                                           " ".join(x["tensors"])))
         print(f"    DERIVED rate   {share['derived_cycles_per_beat']:.2f} core "
               f"cycles per weight word "
               f"= max(datapath {share['datapath_floor_cycles_per_beat']:.2f}, "

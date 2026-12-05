@@ -600,6 +600,31 @@ def shape_of_manifest(mani):
     return None, None
 
 
+_ATTN_Q_RE = re.compile(r"^blk\.(\d+)\.attn_q(?:\.(h[01]))?\.weight$")
+
+
+def attn_ordinal_count(mani):
+    """The number of attention ORDINALS this manifest's own `files` hold: one per block's
+    attn_q on a PP image; on a TP phase 1 image (hbm.tp_emu, 2026-12-05) one per HALF, since
+    its C jobs carry ordinal 2g+h (gen_layer_program build_plan tp_emu, MEASURED on the die A
+    program: ordinals 0..15 over blocks 3,7,...,31).  Counted from the file names, never taken
+    from a field.  Raises ValueError for a TP image missing a half of a block, or a PP image
+    with halves, or a mix: the count would then name a KV layout nobody runs."""
+    tp = bool((mani.get("hbm") or {}).get("tp_emu"))
+    blocks = {}
+    for e in mani.get("files", []):
+        m = _ATTN_Q_RE.match(str(e.get("tensor", "")))
+        if m:
+            blocks.setdefault(int(m.group(1)), set()).add(m.group(2))
+    for b, hs in sorted(blocks.items()):
+        want = {"h0", "h1"} if tp else {None}
+        if hs != want:
+            raise ValueError("blk.%d attn_q is %s, a %s image needs %s"
+                             % (b, sorted(str(h) for h in hs), "TP (hbm.tp_emu)" if tp else "PP",
+                                sorted(str(h) for h in want)))
+    return len(blocks) * (2 if tp else 1)
+
+
 def check_arenas(mani, ncards=1):
     """FAIL for every arena reserved SMALLER than the shape needs.
 
@@ -628,14 +653,18 @@ def check_arenas(mani, ncards=1):
     # manifest itself holds (counted here from `files`, not taken from the
     # field).  The program's own ordinals were checked when the field was written.
     if "kv_ordinal_lo" in hbm:
-        n_here = len({str(e.get("tensor", "")).split(".")[1]
-                      for e in mani.get("files", [])
-                      if str(e.get("tensor", "")).endswith(".attn_q.weight")})
+        try:
+            n_here = attn_ordinal_count(mani)
+        except ValueError as e:
+            n_here = -1
+            fails.append("the attention ordinals cannot be counted: %s" % e)
         n_decl = int(hbm.get("kv_layers_used", -1))
         if int(hbm["kv_ordinal_lo"]) != 0:
             fails.append("hbm.kv_ordinal_lo is %s: a die-local KV sizing is defined only from "
                          "ordinal 0 (the host lays V at kv_base + MAXPOS*bpt/2 with no K offset)"
                          % hbm["kv_ordinal_lo"])
+        elif n_here < 0:
+            pass
         elif n_decl != n_here or not 0 < n_here <= sz["attn_layers"]:
             fails.append("hbm.kv_layers_used is %d but this manifest holds %d attention blocks "
                          "(of the shape's %d)" % (n_decl, n_here, sz["attn_layers"]))
