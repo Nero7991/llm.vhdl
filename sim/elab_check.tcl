@@ -83,8 +83,21 @@ create_project -in_memory -part $part
 # HEAD (it uses B_CONST_HBM and never declares it), `read_vhdl` accepts it
 # silently, and synth_design then dies on a file the target cannot reach.
 set nread 0; set nskip 0; set nexcl 0
+# EC_REPLACE (TP phase 1, 2026-12-04): rtl file names whose EC_EXTRA copy is read IN PLACE
+# of the rtl one, at the rtl one's position.  MEASURED 2026-12-03: an EC_EXTRA package read
+# after rtl/ (the "wins on a duplicate" path below) makes Vivado drop every unit analysed
+# against the first copy (Synth 8-9871 / 8-9963, then "module 'fk33_llama_top' not found"),
+# so a package cannot be overridden that way.  Empty (every existing row): nothing changes.
+set replace [envor EC_REPLACE ""]
+set nrep 0
 foreach f [lsort [glob -nocomplain -directory $rtldir *.vhd]] {
     if {[string match "ooc_*_top.vhd" [file tail $f]]} { incr nexcl; continue }
+    if {[lsearch -exact $replace [file tail $f]] >= 0} {
+        set rf [file join $extra [file tail $f]]
+        if {![file exists $rf]} { puts "ELABCHK_ABORT $tag: EC_REPLACE names [file tail $f] but $rf does not exist"; exit 9 }
+        puts "ELABCHK_REPLACE tag=$tag [file tail $f] <- $rf"
+        set f $rf; incr nrep
+    }
     if {[catch {read_vhdl -vhdl2008 $f} e]} {
         puts "ELABCHK_READ_SKIP $f : $e"; incr nskip
     } else { incr nread }
@@ -93,12 +106,14 @@ foreach f [lsort [glob -nocomplain -directory $rtldir *.vhd]] {
 set nex 0
 if {$extra ne ""} {
     foreach f [lsort [glob -nocomplain -directory $extra *.vhd]] {
+        if {[lsearch -exact $replace [file tail $f]] >= 0} { continue }
         if {[catch {read_vhdl -vhdl2008 $f} e]} {
             puts "ELABCHK_READ_SKIP $f : $e"
         } else { incr nex; puts "ELABCHK_OVERRIDE tag=$tag [file tail $f]" }
     }
 }
-puts "ELABCHK_READ tag=$tag files=$nread skipped=$nskip excluded=$nexcl override=$nex"
+puts "ELABCHK_READ tag=$tag files=$nread skipped=$nskip excluded=$nexcl override=$nex replaced=$nrep"
+if {$replace ne "" && $nrep != [llength $replace]} { puts "ELABCHK_ABORT $tag: EC_REPLACE {$replace} replaced $nrep files"; exit 9 }
 
 # EC_GEN is parsed as a TCL LIST, not re-evaluated, and the command below is
 # built with {*} rather than `eval`.  A string generic's value must survive

@@ -93,6 +93,16 @@ N1CARD="$N1CARD A_DRAIN_WIDE=true A_X_KEEP=true A_X_WIDE=true"
 DCARD="$DCARD NORM_W_IMAGE=$ROOT/gen/norm_w_9b.hex"
 DCARD="$DCARD C_QKN_IMAGE=$ROOT/gen/qkn_9b.hex"
 
+# plan 2026-12-03-jc-tp-phase1 Task 16: the N2 card (N1CARD + both N1 levers + B_BG_MOVE) with
+# the 27B card's C geometry (jccard_n2a's fk33_llama_top bind lines: C_KV_BLOCK 16, C_MAXPOS /
+# C_CTXLEN 16384).  Like N1CARD (built before DCARD gains its image paths) it binds no
+# NORM_W_IMAGE / C_QKN_IMAGE: NORM_HBM reads the gains from HBM, and C's QK-norm table takes the
+# synthetic ramp; d_tp_qkn adds the real 27B QK-norm table (gen/qkn_27b.hex in the tree) so the
+# TP_EMU table-index arm (gqkn_tpe, QKN_TBL(2*(c_layer/2)+1)) is elaborated too.
+TPCARD="$(echo "$N1CARD" | sed -e 's/ C_KV_BLOCK=32/ C_KV_BLOCK=16/' -e 's/ C_MAXPOS=65536/ C_MAXPOS=16384/' \
+  -e 's/ C_CTXLEN=65536/ C_CTXLEN=16384/')"
+TPCARD="$TPCARD B_GRP_WIDE=true C_GRP_WIDE=true B_BG_MOVE=true REGMAX=8704"
+
 # Subsystem C at the card's 9B geometry, from rtl/fk33_llama_top.vhd's u_attn
 # generic map resolved against model_cfg_pkg's QWEN35_9B.  Byte-identical to
 # the string TRACK HDRCOST used, so its rows and these are the same draw.
@@ -119,6 +129,8 @@ AGEN="$AGEN DESC_MAXB=16 FAST_POP=true DUAL_CLK=true"
 row_top() {
   case "$1" in
     teeth|c_base|c_tree) echo attn_block;;
+    v_res3) echo seq_vec_res;;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg) echo fk33_llama_top;;
     swg_base|swg_w1|swg_w8) echo swiglu_mem;;
     y_ha) echo gdn_y_emit;;
     c_rl3) echo gdn_emit_chain;;
@@ -138,7 +150,17 @@ row_extra() {
   # ONLY the teeth row reads the mutant directory.
   # b_x27 reads the wrapper that binds gdn_bsplit's record generic SHAPE to the 27B shape
   # (sim/elab_x27/gdn_bsplit_x27.vhd; the tree must carry sim/elab_x27/).
-  case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";; *) echo "";; esac
+  # The TP rows (plan 2026-12-03-jc-tp-phase1 Task 16) read sim/elab_tp2/model_cfg_pkg.vhd, the
+  # package with MODEL bound to QWEN38_27B_TP2 (tools/model_cfg.py bound_text; the tree must
+  # carry it), read AFTER rtl/ so it replaces the 9B binding.  d_tp_wrongpkg omits it on purpose.
+  case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn) echo "$ROOT/sim/elab_tp2";; *) echo "";; esac
+}
+# EC_REPLACE (plan 2026-12-03-jc-tp-phase1 Task 16): rtl files read from EC_EXTRA in place of
+# rtl/'s copy (sim/elab_check.tcl).  The TP rows swap the package itself: read after rtl/, an
+# overriding package drops every unit analysed against the first one (MEASURED 2026-12-03).
+row_replace() {
+  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn) echo "model_cfg_pkg.vhd";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
@@ -228,6 +250,19 @@ row_gen() {
     d_n2off)  echo "$N1CARD B_GRP_WIDE=true C_GRP_WIDE=true";;
     d_n2bg)   echo "$N1CARD B_GRP_WIDE=true C_GRP_WIDE=true B_BG_MOVE=true";;
     d_n2bg_nosplit) echo "$(echo "$N1CARD" | sed 's/ B_CLK_SPLIT=true//') B_BG_MOVE=true";;
+    # plan 2026-12-03-jc-tp-phase1 Task 16: TP phase 1 over the N2 card at the TP die's half shape
+    # (QWEN38_27B_TP2 through sim/elab_tp2, the 27B images and C geometry).  REGMAX=8704 is
+    # passed on purpose: CHK_REGMAX (REGMAX >= region_max(SHAPE)) passes only at the half
+    # shape (8704; 9B 12288, 27B 17408), so a row that silently kept the 9B package FAILS
+    # (d_tp_wrongpkg, the attribution control of the override).  d_tpoff is the control (the
+    # same tree and generics, both TP generics off); d_tp the TP card; d_tp_nores3 TP_EMU alone.
+    d_tpoff)  echo "$TPCARD";;
+    d_tp)     echo "$TPCARD TP_RES3=true TP_EMU=true";;
+    d_tp_nores3) echo "$TPCARD TP_EMU=true";;
+    d_tp_qkn) echo "$TPCARD TP_RES3=true TP_EMU=true C_QKN_IMAGE=$ROOT/gen/qkn_27b.hex";;
+    d_tp_wrongpkg) echo "$TPCARD TP_RES3=true TP_EMU=true";;
+    # seq_vec_res's VEC_RES3 path standalone at the card's widths (ADDR_W 14 = the TP2 VN_W)
+    v_res3)   echo "LANES=8 MANT_W=16 ACC_W=32 EXP_W=16 ADDR_W=14 STRICT=true RES3=true";;
     *) return 1;;
   esac
 }
@@ -235,7 +270,7 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit|d_tp_wrongpkg) echo fail;; *) echo pass;; esac
 }
 
 ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg}"
@@ -297,12 +332,12 @@ for r in $ROWS; do
   rm -f "$OUT/cgroup_$r.txt"
   if [ "$USE_SD" = 1 ]; then
     ( cd "$OUT" && env EC_TAG="$r" EC_TOP="$top" EC_RTL="$ROOT/rtl" EC_OUT="$OUT" \
-          EC_GEN="$gen" EC_EXTRA="$ext" EC_MODE="${EC_MODE:-rtl}" \
+          EC_GEN="$gen" EC_EXTRA="$ext" EC_REPLACE="$(row_replace "$r")" EC_MODE="${EC_MODE:-rtl}" \
         systemd-run --user --scope --quiet --unit="$unit" -p MemoryHigh="$CAP" \
         bash -c "cat /proc/self/cgroup > '$OUT/cgroup_$r.txt'; exec vivado -mode batch -nojournal -log '$OUT/vivado_$r.log' -source '$TCL'" ) > "$log" 2>&1 &
   else
     ( cd "$OUT" && env EC_TAG="$r" EC_TOP="$top" EC_RTL="$ROOT/rtl" EC_OUT="$OUT" \
-          EC_GEN="$gen" EC_EXTRA="$ext" EC_MODE="${EC_MODE:-rtl}" \
+          EC_GEN="$gen" EC_EXTRA="$ext" EC_REPLACE="$(row_replace "$r")" EC_MODE="${EC_MODE:-rtl}" \
         vivado -mode batch -nojournal -log "$OUT/vivado_$r.log" -source "$TCL" ) > "$log" 2>&1 &
   fi
   pid=$!
