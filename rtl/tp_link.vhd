@@ -35,6 +35,8 @@
 -- every T_HB. A received ABORT of the run's epoch latches peer_abort and stops DATA.
 --
 -- TP phase 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 3, 2026-12-05):
+--   fill_bwe   (Task 4) a whole TX beat per cycle at beat address fill_baddr, for the card wrapper's
+--              128-bit tap gearbox (two beats per group); fill_we's 32-bit path is unchanged.
 --   rd_beat    the whole RX beat at rd_addr / W, the same two cycles after rd_addr as rd_data
 --              (the card wrapper's copy engine reads beats; rd_data is unchanged).
 --   ARGX       the argmax exchange (spec 3.3, tp_link slot 2): a register pair outside the two
@@ -88,6 +90,11 @@ entity tp_link is
     fill_we     : in  std_logic;
     fill_addr   : in  unsigned(15 downto 0);
     fill_data   : in  std_logic_vector(31 downto 0);
+    -- phase 3 (Task 4): a whole beat per cycle at beat address fill_baddr (the card wrapper's
+    -- gearbox); exclusive with fill_we (fill_bwe wins).  Unused (default '0') by every other user.
+    fill_bwe    : in  std_logic := '0';
+    fill_baddr  : in  unsigned(15 downto 0) := (others => '0');
+    fill_beat   : in  std_logic_vector(32*W-1 downto 0) := (others => '0');
     msg_ready   : in  std_logic;
     msg_key     : in  unsigned(31 downto 0);
     msg_nchunk  : in  unsigned(3 downto 0);
@@ -577,7 +584,14 @@ begin
         end if;
 
         ------------------------------------------------------------------ TX intake
-        if fill_we = '1' and act and to_integer(fill_addr) < MSGB * W then
+        -- one write per word RAM per cycle: a whole beat (fill_bwe) or one word (fill_we)
+        if fill_bwe = '1' and act and to_integer(fill_baddr) < MSGB then
+          for l in 0 to N_TX-1 loop
+            for wi in 0 to W-1 loop
+              txram(l * W + wi)(fbuf * MSGB + to_integer(fill_baddr)) <= fill_beat(32*wi+31 downto 32*wi);
+            end loop;
+          end loop;
+        elsif fill_we = '1' and act and to_integer(fill_addr) < MSGB * W then
           for l in 0 to N_TX-1 loop
             txram(l * W + to_integer(fill_addr) mod W)(fbuf * MSGB + to_integer(fill_addr) / W)
               <= fill_data;

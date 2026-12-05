@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# sim/mutate_tp_card_link.sh -- mutation teeth for rtl/tp_card_link.vhd (TP phase 3 plan
+# docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 4). Each mutant rewrites the line(s) of
+# rtl/tp_card_link.vhd tagged "-- MUT:<id>" (every anchor must match exactly once) in a copy,
+# analyzes the closure into a fresh per-mutant directory and runs sim/tb_tp_card_link.vhd. A row is
+# KILLED if GHDL's own "(report note): PASS: tb_tp_card_link checks=" line is missing or any
+# failure marker appears. Every row carries an EXPECTED outcome, declared before the first run; the
+# script exits 1 if any row mismatches. The A rows are the attribution controls: the mutant with
+# the check that should kill it disabled (the bench's CHECK_MASK bits).
+# GHDL only, one process at a time. No rm anywhere: every run writes a new directory.
+#
+#   MUT_ROOT=<dir> bash sim/mutate_tp_card_link.sh      # all rows
+#   ONLY=W5 bash sim/mutate_tp_card_link.sh              # rows whose tag contains W5
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+GHDL=${GHDL:-ghdl}
+ROOT=${MUT_ROOT:-$HOME/regress_scratch/tpcl}
+RUNROOT=$ROOT/mutate_$(date +%Y%m%d_%H%M%S)_$$
+mkdir -p "$RUNROOT"
+ulimit -s unlimited 2>/dev/null || true
+SRC_PRE="rtl/util_pkg.vhd rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd rtl/async_fifo.vhd rtl/tp_link.vhd"
+SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tb_tp_card_link.vhd"
+TB=tb_tp_card_link
+FAIL_RE='\(assertion (error|failure)\)|\(report (error|failure)\)|FAIL'
+NMIS=0; NROW=0
+
+# mutant id -> python dict of {anchor tag: replacement line}
+mut_spec() {
+  case "$1" in
+    NONE) echo '{}' ;;
+    W1) echo '{"W1": "          if pi(2) = MB - 1 - CHUNK_BEATS then cset := true; end if;"}' ;;
+    W2) echo '{"W2": "                then"}' ;;
+    W3) echo '{"W3a": "  en_tx <= (others => '"'"'1'"'"');", "W3b": "  en_rx <= (others => '"'"'1'"'"');"}' ;;
+    W4) echo '{"W4": "          null;"}' ;;
+    W5) echo '{"W5": "        role_l <= '"'"'0'"'"';"}' ;;
+    W6) echo '{"W6": "  constant WIN  : natural := 0;"}' ;;
+    W7) echo '{"W7": "              peer := role_l;"}' ;;
+  esac
+}
+
+prep() {   # prep <mutant> <dir>: patch and analyze; prints BADMUT on an anchor problem
+  local m="$1" d="$2"
+  mkdir -p "$d/work"
+  MUTSPEC="$(mut_spec "$m")" python3 - "$REPO/rtl/tp_card_link.vhd" "$d/tp_card_link.vhd" <<'PY' || return 1
+import json, os, sys, re
+spec = json.loads(os.environ["MUTSPEC"])
+src = open(sys.argv[1]).read().split("\n")
+for tag, new in spec.items():
+    hits = [i for i, l in enumerate(src) if re.search(r"-- MUT:%s$" % re.escape(tag), l)]
+    if len(hits) != 1:
+        print("BADMUT anchor %s matched %d lines" % (tag, len(hits))); sys.exit(1)
+    src[hits[0]] = new + "   -- MUTATED:" + tag
+open(sys.argv[2], "w").write("\n".join(src))
+PY
+  ( cd "$d/work" && for f in $SRC_PRE; do $GHDL -a --std=08 -frelaxed "$REPO/$f" || exit 1; done \
+      && $GHDL -a --std=08 -frelaxed "$d/tp_card_link.vhd" \
+      && for f in $SRC_POST; do $GHDL -a --std=08 -frelaxed "$REPO/$f" || exit 1; done ) > "$d/analyze.log" 2>&1
+}
+
+row() {    # row <tag> <mutant> <generics> <expected> <desc>
+  local tag="$1" m="$2" gen="$3" exp="$4" desc="$5" d res log
+  case "$tag" in *"${ONLY:-}"*) ;; *) return ;; esac
+  NROW=$((NROW+1))
+  d="$RUNROOT/mut_$m"
+  if [ ! -f "$d/analyze.ok" ] && [ ! -f "$d/analyze.bad" ]; then
+    if prep "$m" "$d"; then touch "$d/analyze.ok"; else touch "$d/analyze.bad"; fi
+  fi
+  log="$RUNROOT/$tag.log"
+  if [ -f "$d/analyze.bad" ]; then
+    res="DID_NOT_ANALYZE"
+  else
+    ( cd "$d/work" && timeout -k 5 1800 $GHDL -r --std=08 -frelaxed "$TB" $gen ) > "$log" 2>&1
+    if grep -aqF "(report note): PASS: $TB checks=" "$log" && ! grep -aqE "$FAIL_RE" "$log"; then
+      res="SURVIVED"
+    else
+      res="KILLED"
+    fi
+  fi
+  local ok=OK
+  if [ "$m" = NONE ]; then
+    [ "$res" = SURVIVED ] && res=PASS
+  fi
+  [ "$res" = "$exp" ] || { ok=MISMATCH; NMIS=$((NMIS+1)); }
+  printf '%-6s %-5s %-18s %-9s expected %-9s %s  %s\n' "$tag" "$m" "${gen:--}" "$res" "$exp" "$ok" "$desc"
+  if [ -f "$log" ]; then
+    grep -aE "report error" "$log" | sed 's/^.*(report error): //' | head -3 | sed 's/^/           first kill: /'
+  fi
+}
+
+echo "run root: $RUNROOT"
+row C0  NONE ""                 PASS     "unmutated"
+row W1  W1   ""                 KILLED   "rx_set one chunk early (the copy's last chunk lands after rx_valid)"
+row W2  W2   ""                 KILLED   "copy started before tp_link shows the message committed (rx_done ignored)"
+row W3  W3   ""                 KILLED   "lane masks ignored (a masked lane carries frames / commits)"
+row W4  W4   ""                 KILLED   "gearbox drops the odd beat of every group"
+row W5  W5   ""                 KILLED   "role mux stuck at role 0 (die 1 transmits on die 0's channels)"
+row W6  W6   ""                 KILLED   "dn_coinc window 0"
+row W7  W7   ""                 KILLED   "SOAK checker regenerates its OWN stream, not the peer's"
+# attribution controls: the killing check(s) disabled (CHECK_MASK bits in sim/tb_tp_card_link.vhd)
+row A1  W1   "-gCHECK_MASK=124" SURVIVED "ATTR W1 with the rxm oracle (bit 0) and the write-after-set check (bit 1) off"
+row A2  W2   "-gCHECK_MASK=126" KILLED   "ATTR W2 with the rxm oracle off: still killed (releasing an uncommitted message is a protocol error, bit 3)"
+row A2b W2   "-gCHECK_MASK=22"  SURVIVED "ATTR W2 with the value oracles (0, 5), liveness (3) and the page (6) off"
+row A3  W3   "-gCHECK_MASK=123" SURVIVED "ATTR W3 with the mask checks (bit 2) off"
+row A4  W4   "-gCHECK_MASK=94"  SURVIVED "ATTR W4 with both value oracles off (bench rxm bit 0, SOAK checker bit 5)"
+row A5  W5   "-gCHECK_MASK=71"  SURVIVED "ATTR W5 with liveness/sentinels (3), dn_coinc (4) and SOAK (5) off"
+row A6  W6   "-gCHECK_MASK=111" SURVIVED "ATTR W6 with the dn_coinc counts (bit 4) off"
+row A7  W7   "-gCHECK_MASK=95"  SURVIVED "ATTR W7 with the SOAK counters (bit 5) off"
+echo "rows=$NROW mismatches=$NMIS"
+[ "$NMIS" = 0 ]
