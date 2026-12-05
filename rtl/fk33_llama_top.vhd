@@ -977,6 +977,18 @@ entity fk33_llama_top is
     -- file did before they existed.
     TP_RES3       : boolean  := false;
     TP_EMU        : boolean  := false;
+    -- SIMULATION-ONLY RACE STIMULI for the TP RX buffer (2026-12-05, tp1-ledger: the bench
+    -- that kills P5_no_rx_barrier and P6_free_at_accept, sim/tb_llama_top_rxrace.vhd).  They
+    -- model phase 3, where tp_link lands the peer's partial asynchronously.  TP_SIM_RX_LAG > 0
+    -- lands every RX buffer write, and sets the slot VALID with its exponent, that many cycles
+    -- after the RX job made it (the RX observation ports stay undelayed: they are what the
+    -- partial WAS).  TP_SIM_REFILL: after each VEC_RES3 accept, a writer that honours the
+    -- slot's credit (it waits for the slot to be NOT VALID, as phase 3's link must) inverts
+    -- every group of that slot, standing for the peer's next partial landing early.  Both
+    -- defaults elaborate nothing (every use is under a constant condition); no card generator
+    -- sets them.
+    TP_SIM_RX_LAG : natural  := 0;
+    TP_SIM_REFILL : boolean  := false;
 
     -- ---- B's recurrent state: on-chip for all layers, or tiered ----------
     -- FALSE keeps `stmem`/`semem`, which hold EVERY GDN layer's state at
@@ -3107,6 +3119,34 @@ begin
     begin
       if s = '1' then return 1; else return 0; end if;
     end function;
+    -- TP_SIM_RX_LAG / TP_SIM_REFILL (simulation-only; see the generics).  With both at their
+    -- defaults these are a one-entry ring nobody writes and an idle writer: no logic.
+    type lagw_t is record
+      we : std_logic;
+      wa : natural range 0 to 2*TPNG-1;
+      be : std_logic_vector(LANES-1 downto 0);
+      wd : std_logic_vector(LANES*MANT_W-1 downto 0);
+    end record;
+    type lagv_t is record
+      set : std_logic;
+      sl  : natural range 0 to 1;
+      e   : signed(EXP_W-1 downto 0);
+    end record;
+    function lagn_f(n : natural) return positive is
+    begin
+      if n = 0 then return 1; else return n; end if;
+    end function;
+    constant LAGN : positive := lagn_f(TP_SIM_RX_LAG);
+    type lagq_t  is array (0 to LAGN-1) of lagw_t;
+    type lagvq_t is array (0 to LAGN-1) of lagv_t;
+    signal lagq  : lagq_t  := (others => ('0', 0, (others => '0'), (others => '0')));
+    signal lagvq : lagvq_t := (others => ('0', 0, (others => '0')));
+    signal lagp  : natural range 0 to LAGN-1 := 0;
+    signal inj_arm, inj_go : std_logic := '0';
+    signal inj_sl : natural range 0 to 1 := 0;
+    signal inj_g  : natural range 0 to TPNG-1 := 0;
+    signal inj_t  : natural := 0;
+    signal lag_hold : natural := 0;
   begin
     -- the steer.  `uw_reg(U_A) >= NREGION` also covers the cycles after an RX job, when the
     -- A arm's registered region field still holds 127 but its write enable is low.
@@ -3140,6 +3180,7 @@ begin
     -- one read port (the group read address), one registered cycle each.
     rxw : process(clk) is
       variable wa, sl : natural;
+      variable lw : lagw_t;
     begin
       if rising_edge(clk) then
         rx_we <= '0';
@@ -3160,12 +3201,42 @@ begin
             end loop;
           end if;
         end if;
-        if rx_we = '1' then
+        -- the write that lands: the registered one, or under TP_SIM_RX_LAG the one made
+        -- TP_SIM_RX_LAG cycles earlier (a ring; `lagp` also indexes ctl's VALID ring)
+        if TP_SIM_RX_LAG = 0 then
+          lw := (we => rx_we, wa => rx_wa, be => rx_be, wd => rx_wd);
+        else
+          lw := lagq(lagp);
+          lagq(lagp) <= (we => rx_we, wa => rx_wa, be => rx_be, wd => rx_wd);
+          if lagp = LAGN-1 then lagp <= 0; else lagp <= lagp + 1; end if;
+        end if;
+        if lw.we = '1' then
           for i in 0 to LANES-1 loop
-            if rx_be(i) = '1' then
-              rxm(rx_wa)((i+1)*MANT_W-1 downto i*MANT_W) <= rx_wd((i+1)*MANT_W-1 downto i*MANT_W);
+            if lw.be(i) = '1' then
+              rxm(lw.wa)((i+1)*MANT_W-1 downto i*MANT_W) <= lw.wd((i+1)*MANT_W-1 downto i*MANT_W);
             end if;
           end loop;
+        end if;
+        -- TP_SIM_REFILL: armed at each VEC_RES3 accept; once the slot is NOT VALID (the
+        -- credit phase 3's link waits for) it inverts the slot one group per cycle, yielding
+        -- to a landing write.  `inj_go`'s report says whether VEC_RES3 was still running.
+        if TP_SIM_REFILL then
+          if tp_v3 = '1' and v_taken(V_RES) = '1' then
+            inj_arm <= '1'; inj_go <= '0'; inj_g <= 0; inj_t <= 0;
+            inj_sl  <= slot_i(tp_v_slot);
+          elsif inj_arm = '1' then
+            inj_t <= inj_t + 1;
+            if rx_valid(inj_sl) = '0' and lw.we = '0' then
+              if inj_go = '0' then
+                inj_go <= '1';
+                report "llama_top: TP_SIM_REFILL slot " & integer'image(inj_sl)
+                     & " refill starts " & integer'image(inj_t) & " cycles after the VEC_RES3 "
+                     & "accept, VEC_RES3 running " & std_logic'image(v_pend) severity note;
+              end if;
+              rxm(inj_sl * TPNG + inj_g) <= not rxm(inj_sl * TPNG + inj_g);
+              if inj_g = TPNG-1 then inj_arm <= '0'; else inj_g <= inj_g + 1; end if;
+            end if;
+          end if;
         end if;
         if r_en = '1' and to_integer(r_addr) < TPNG then
           tp_rx_rdata <= rxm(slot_i(tp_v_slot) * TPNG + to_integer(r_addr));
@@ -3177,6 +3248,7 @@ begin
     ctl : process(clk) is
       variable rx, tx, bad : std_logic;
       variable s : natural;
+      variable lv : lagv_t;
     begin
       if rising_edge(clk) then
         tx_we_r   <= '0';
@@ -3224,13 +3296,39 @@ begin
           if u_done(U_A) = '1' and a_pend = '1' then
             a_pend <= '0';
             s := slot_i(tp_a_slot);
-            if tp_a_rx = '1' then
+            if tp_a_rx = '1' and TP_SIM_RX_LAG = 0 then
               rx_exp(s)   <= signed(u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W));
               rx_valid(s) <= '1';
             end if;
             tx_done_r <= '1';
             tap_rx    <= tp_a_rx;
             tx_e_r    <= signed(u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W));
+          end if;
+
+          -- TP_SIM_RX_LAG: the RX slot becomes VALID TP_SIM_RX_LAG cycles after the RX job's
+          -- done, in step with its last write landing (same ring pointer, same delay).  The
+          -- held cycles of each VEC_RES3 start are reported at its accept: the race bench
+          -- requires some, or the stimulus did not race anything.
+          if TP_SIM_RX_LAG > 0 then
+            lv := lagvq(lagp);
+            if u_done(U_A) = '1' and a_pend = '1' and tp_a_rx = '1' then
+              lagvq(lagp) <= (set => '1', sl => slot_i(tp_a_slot),
+                              e => signed(u_y_exp((U_A+1)*EXP_W-1 downto U_A*EXP_W)));
+            else
+              lagvq(lagp) <= (set => '0', sl => 0, e => (others => '0'));
+            end if;
+            if lv.set = '1' then
+              rx_exp(lv.sl)   <= lv.e;
+              rx_valid(lv.sl) <= '1';
+            end if;
+            if v_start(V_RES) = '1' and tp_v3 = '1' and tp_gate = '0' then
+              lag_hold <= lag_hold + 1;
+            end if;
+            if v_taken(V_RES) = '1' and tp_v3 = '1' then
+              report "llama_top: TP_SIM_RX_LAG VEC_RES3 on slot " & integer'image(slot_i(tp_v_slot))
+                   & " held " & integer'image(lag_hold) & " cycles for its RX slot" severity note;
+              lag_hold <= 0;
+            end if;
           end if;
 
           -- the TX tap: every write of a TX job into R_ER, in group form (and the RX

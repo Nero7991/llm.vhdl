@@ -81,6 +81,18 @@ EXEMPT = {
         'embed_gather instance and ties the read-only HBM master idle; in the FSM it only adds '
         'a BAD_CONFIG condition. No loop bound, no array bound. The card builds the true arm; '
         'false is the pair bench only.',
+    'HAS_PRB':
+        'jc_pwr_ctl (rtl/jc_pwr_ctl.vhd:94, idle-power track): default true and the only value '
+        'any top binds (rtl/jc_pwr_top.vhd instantiates jc_pwr_ctl without it; no bench sets '
+        'it). Its one use (line 377) is `if HAS_PRB then` in the S_DRAIN arm choosing S_PROBE '
+        'or S_STOP: a state transition, no loop bound, no array bound, no port or signal width. '
+        'Accounted 2026-12-05 by the tp1 track as a declaration only; jc_pwr_ctl RTL untouched.',
+    'TP_SIM_REFILL':
+        'llama_top / fk33_llama_top (2026-12-05): SIMULATION-ONLY race stimulus for the TP RX '
+        'buffer, set only by sim/tb_llama_top_rxrace.vhd; no card generator binds it. Its uses '
+        'are `if TP_SIM_REFILL then` inside the gtp RX write process (an extra write of rxm '
+        'under a credit test): no loop bound, no array bound. Its partner TP_SIM_RX_LAG is a '
+        'natural sizing a ring of max(lag,1) entries, also bench only.',
 }
 
 # TEMPORARY EXEMPTIONS, each scoped to the ONE entity named and each with the row

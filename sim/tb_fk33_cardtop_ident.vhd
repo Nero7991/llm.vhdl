@@ -786,7 +786,10 @@ entity tb_fk33_cardtop_ident is
     TP_RES3         : boolean := false;
     TP_EMU          : boolean := false;
     TP_CAPTURE      : string  := "";
-    TP_MIN_RES3     : natural := 0
+    TP_MIN_RES3     : natural := 0;
+    -- passed to the DUT's simulation-only TP race stimuli (sim/tb_llama_top_rxrace.vhd)
+    TP_SIM_RX_LAG   : natural := 0;
+    TP_SIM_REFILL   : boolean := false
   );
 end entity;
 
@@ -1724,6 +1727,7 @@ begin
       A_DRAIN_WIDE => A_DRAIN_WIDE,
       SMP_EN => SMP_EN, SMP_FIFO => SMP_FIFO,
       TP_RES3 => TP_RES3, TP_EMU => TP_EMU,
+      TP_SIM_RX_LAG => TP_SIM_RX_LAG, TP_SIM_REFILL => TP_SIM_REFILL,
       SHOUT => true)
     port map(
       clk => clk, rst => rst, b_aclk => b_aclk, b_bclk => b_bclk, seq_rst => tb_seq_rst,

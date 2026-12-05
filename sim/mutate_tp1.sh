@@ -30,6 +30,12 @@ avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
 # residual add's captured operands.  KILLED_VALUE = GATE passes and VALUE fails (the C oracle
 # is what kills it: GATE is its attribution control); KILLED_GATE = GATE fails; SURVIVED = both
 # pass.  One GHDL at a time.
+# `--part2-race [NAME]` (2026-12-05): the same mutants on sim/tb_llama_top_rxrace.vhd through
+# `sim/run_tp1_rows.sh --race` (the RX landing lag and the credit-honouring refill, the
+# P5/P6 stimulus), same GATE / VALUE classification; its attribution control is --part2 (the
+# same mutant without the stimulus).  Run with a NAME, or the default list P0, P5, P6.
+P2ROWOPT=--tp-only; P2ROW=tb_llama_top_tp; P2RACE=0
+if [ "${1:-}" = "--part2-race" ]; then set -- --part2 "${2:-}"; P2ROWOPT=--race; P2ROW=tb_llama_top_rxrace; P2RACE=1; fi
 if [ "${1:-}" = "--part2" ]; then
   ONLY2="${2:-}"
   read -r -d '' TP_MUTANTS <<'MUT'
@@ -65,9 +71,9 @@ PY
     if [ -n "${2:-}" ]; then
       p2_apply "$d/tree/rtl/llama_top.vhd" "$2" "$3" || { echo "MUT $1 HARNESS_ERROR (anchor)"; return 1; }
     fi
-    REGRESS_SCRATCH="$d/out" bash "$d/tree/sim/run_tp1_rows.sh" --tp-only > "$d/rows.log" 2>&1
+    REGRESS_SCRATCH="$d/out" bash "$d/tree/sim/run_tp1_rows.sh" "$P2ROWOPT" > "$d/rows.log" 2>&1
     local g v
-    g=$(grep -qE '^TP1_ROW tb_llama_top_tp .*PASS 1 +FAIL 0' "$d/rows.log" && echo PASS || echo FAIL)
+    g=$(grep -qE "^TP1_ROW $P2ROW .*PASS 1 +FAIL 0" "$d/rows.log" && echo PASS || echo FAIL)
     v=$(grep -qE '^RES3_CHECK_PASS' "$d/rows.log" && echo PASS || echo FAIL)
     echo "$g $v"
   }
@@ -75,6 +81,7 @@ PY
   [ "$avail" -gt 6 ] || { echo "MemAvailable ${avail} GiB <= 6: refusing to start GHDL"; exit 3; }
   nk=0; nkg=0; ns=0; bad=0
   P2RUN=$(date +%Y%m%d_%H%M%S)
+  [ "$P2RACE" = 1 ] && P2RUN="race_$P2RUN"
   echo "MUTATE_TP1 part2 run $S/p2/$P2RUN"
   if [ -z "$ONLY2" ]; then
     r=$(p2_run P0_clean)
@@ -84,6 +91,9 @@ PY
   while IFS='|' read -r name anchor repl; do
     [ -n "$name" ] || continue
     [ -z "$ONLY2" ] || [ "$ONLY2" = "$name" ] || continue
+    if [ "$P2RACE" = 1 ] && [ -z "$ONLY2" ]; then
+      case "$name" in P5_*|P6_*) ;; *) continue ;; esac
+    fi
     r=$(p2_run "$name" "$anchor" "$repl") || { echo "$r"; bad=$((bad+1)); continue; }
     g=${r% *}; v=${r#* }
     if [ "$g" = PASS ] && [ "$v" = PASS ]; then w=SURVIVED; ns=$((ns+1))
