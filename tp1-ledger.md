@@ -819,3 +819,20 @@ the end is exact.
   --check on scratch/tp1/t6_pair1/cap_d{0,1}.txt): 5 three-operand adds per die (token 0,
   exchanges 0-4), 0 wrong on either die (RES3_CHECK_FAIL only for "too few three-operand cases",
   the cut-short run).  Not a verdict: no R_X / id comparison was reached.
+- PAIR MISMATCH ROOT-CAUSED (2026-12-05, docs/debugging/2026-12-05_tp3-pair-rx-mismatch.md): the
+  pair computed another function (ids 44 / 29 vs 123 / 88) because `--stamp sched` stamps each A
+  job's w_exp / out_shift from the STEP INDEX, and the die programs' steps are not phase 1's (28
+  of die 0's 35 A jobs and all 35 of die 1's stamped differently; the first divergent value is
+  die 1's blk.0.attn_qkv.h1 rows 0-63: mantissas equal, exponent 5 vs 8).  The link, the RX
+  slot, the add and the merge were correct.  After the fix the pair PASSES (TP1_PAIR_PASS: both
+  dies ids 123 / 88, R_X equal element for element, R_X(0) -18802 hash 90522, C check 16 / 16 per
+  die, 0 wrong) and `--only tb_llama_top_tp` PASS 1.  Part 3 mutation table NOT run.
+- Ruling: under `--tp-die` with a step-index stamp (`sched` / `seq_tbl`), an A job takes w_exp /
+  out_shift from the single-die emulation step that runs the same tensor's rows
+  (tools/gen_layer_program.py tp_die_stamp; same keying as gen_tp_wkey.py), and phase 1's table
+  and reference stay as they are.  Why: the pair's oracle IS phase 1's row; re-stamping phase 1 by
+  tensor instead would change the committed reference, its tie variant and every number pinned
+  on them, for no gain in what the pair proves.  Cost: a die table's stamps depend on the
+  emulation plan of the same shape (a die A job with no emulation counterpart is refused).
+  Test with teeth: tools/test_tp_program.py::test_tp3_die_tables_stamp_like_phase1 reads the
+  committed tables; it failed on the old ones (28 / 35, 35 / 35) and passes on the new.

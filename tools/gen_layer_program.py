@@ -950,6 +950,49 @@ def make_stamp_manifest(w_exp_of, shift_of):
 STAMPS = {"seq_tbl": stamp_seq_tbl, "sched": stamp_sched}
 
 
+class _IdxView(object):
+    __slots__ = ("idx", "ordinal")
+
+    def __init__(self, idx, ordinal):
+        self.idx, self.ordinal = idx, ordinal
+
+
+def tp_die_stamp(base, die_steps, emu_steps):
+    """A step-index stamp (`seq_tbl` / `sched`) for a TP phase 3 DIE program.
+
+    Both stamps derive an A job's `w_exp` / `out_shift` from the STEP INDEX, and an A job's
+    output scale follows them.  A die program's step indices are not the single-die emulation's
+    (`tp_emu`), so stamped by its own index the same (tensor, half, row) job got other w_exp /
+    out_shift than phase 1's table gives it, and the pair bench (sim/tb_llama_top_pair3.vhd),
+    whose oracle IS phase 1's row on the same weights, computed another function: MEASURED
+    2026-12-05, docs/debugging/2026-12-05_tp3-pair-rx-mismatch.md (28 of die 0's 35 A jobs and
+    all 35 of die 1's stamped differently).  So an A job takes w_exp / out_shift from the
+    emulation step that runs the same tensor's rows (the one whose row window holds this job's
+    first row; the sim LM head's two die windows both map to phase 1's one window), the same
+    keying as tools/gen_tp_wkey.py's weights.  Every other field, and every non-A step, is
+    stamped from its own index as before (const_exp and ordinal are not A's).  A real program
+    (the manifest stamp) is keyed by tensor already and does not come through here."""
+    emu_a = [e for e in emu_steps if e.opcode == OP_A_JOB]
+    m = {}
+    for st in die_steps:
+        if st.opcode != OP_A_JOB:
+            continue
+        hit = [e for e in emu_a if e.tensor == st.tensor
+               and e.row_start <= (st.row_start or 0) < e.row_start + e.n_rows]
+        if len(hit) != 1:
+            raise LayerError("tp_die stamp: die step %d (%s, row %d) matches %d emulation A jobs, "
+                             "not one" % (st.idx, st.tensor, st.row_start or 0, len(hit)))
+        m[st.idx] = hit[0].idx
+
+    def f(st):
+        own = base(st)
+        if st.opcode != OP_A_JOB:
+            return own
+        e = base(_IdxView(m[st.idx], st.ordinal))
+        return (e[0], e[1], own[2], own[3])
+    return f
+
+
 def vhdl_nports(src=None):
     """`A_NPORTS_W` / `A_NPORTS_S` as `sim/seq_tbl_pkg.vhd` declares them.
 
@@ -1602,6 +1645,7 @@ def main(argv=None):
     if a.shape == "27b_tp2" and not a.tp_emu and a.tp_die is None:
         raise SystemExit("gen_layer_program: --shape 27b_tp2 is the TP die's half shape; "
                          "without --tp-emu or --tp-die it would run one half of every block")
+    lmw_p1 = list(lmw)      # phase 1's windows, before the sim re-tile (tp_die_stamp)
     if a.tp_die is not None and a.shape == "sim" and len(lmw) == 1:
         # The scaled shapes' vocabulary is one window, which has no inner boundary.  The sim
         # program re-tiles it into two halves (RAW out_mode: one exponent, so the argmax over
@@ -1684,6 +1728,13 @@ def main(argv=None):
             nsub_w = vnw
         if a.nsub_s is None:
             nsub_s = vns
+        if a.tp_die is not None:
+            emu = build_plan(s, qkv_fused=a.qkv_fused, lm_windows=lmw_p1, blocks=blocks,
+                             lmhead=not a.no_lmhead, pad_norms=a.pad_norms, tp_emu=True)
+            try:
+                stamp = tp_die_stamp(stamp, steps, emu)
+            except LayerError as e:
+                raise SystemExit("gen_layer_program: %s" % e)
     else:
         wex, shf = {}, {}
         if mani:

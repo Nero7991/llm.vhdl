@@ -123,6 +123,46 @@ def test_committed_tp_card_program():
     assert len(open(rl).read().split()) == 877
 
 
+def _hex_stamps(rel):
+    """Per step of a committed D table: (opcode, w_exp, out_shift), word 2 of each 8-word step."""
+    w = [int(x, 16) for x in open(os.path.join(REPO, rel)).read().split()]
+    def s32(v):
+        return v - (1 << 32) if v >= (1 << 31) else v
+    return [(w[8 * k] & 0xFF, s32(w[8 * k + 2] & 0xFFFFFFFF), s32(w[8 * k + 2] >> 32))
+            for k in range(len(w) // 8)]
+
+
+def test_tp3_die_tables_stamp_like_phase1():
+    """The pair bench (sim/tb_llama_top_pair3.vhd) holds both dies to phase 1's row
+    (sim/tb_llama_top_tp.vhd) on the same weights, so every A job of a die table must carry
+    the w_exp / out_shift phase 1's table gives the same (tensor, half, row) job.  `--stamp
+    sched` stamps them from the STEP INDEX, and a die program's steps are not phase 1's: before
+    2026-12-05 they differed on 28 of die 0's 35 A jobs and all 35 of die 1's, and the pair
+    computed another function
+    (docs/debugging/2026-12-05_tp3-pair-rx-mismatch.md).  Read from the COMMITTED tables."""
+    a = ["--blocks", "4", "--attn-int", "2", "--attn-hd", "64"]
+    import gen_tp_wkey as W
+    emu, _ = W.plan_for(a + ["--tp-emu"])
+    p1 = _hex_stamps("sim/llama_top_dtbl_tp_b4a2h64.hex")
+    for d in (0, 1):
+        die, _ = W.plan_for(a + ["--tp-die", str(d)])
+        dt = _hex_stamps("sim/llama_top_dtbl_tp3_d%d_b4a2h64.hex" % d)
+        assert len(dt) == len(die)
+        n = 0
+        for st in die:
+            if st.opcode != G.OP_A_JOB:
+                continue
+            m = [e for e in emu if e.opcode == G.OP_A_JOB and e.tensor == st.tensor
+                 and e.row_start <= st.row_start < e.row_start + e.n_rows]
+            assert len(m) == 1, (d, st.idx, st.tensor)
+            assert dt[st.idx][1:] == p1[m[0].idx][1:], (
+                "die %d step %d (%s rows %d+) stamps %r, phase 1 step %d stamps %r"
+                % (d, st.idx, st.tensor, st.row_start, dt[st.idx][1:], m[0].idx,
+                   p1[m[0].idx][1:]))
+            n += 1
+        assert n == 35, (d, n)
+
+
 def test_cli_refusals():
     for argv in (["--shape", "9b", "--tp-emu", "--no-a"], ["--shape", "27b_tp2", "--no-a"],
                  ["--shape", "sim", "--tp-emu", "--tp-slots", "0,2", "--no-a"]):
