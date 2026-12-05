@@ -183,3 +183,9 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   tb_tp_lanes PASS 64 checks; mutants upbit, r15 (15 accepted), dup each KILLED. tp_link.vhd
   changed in comments only; the tp_link rows were not re-run after this correction (their lane
   sets are the defaults, which tb_tp_lanes proves legal under the new rule).
+- Task 8 RESULT (MEASURED, ref/tp27b/run.py + gate.py --amended at 6668efad, scratch/tp1/
+  gate_amended2, 4 prompts, 1,524 positions, 64 blocks): controls pp:lsb F 5 D 0.0405 R 6.968e-03,
+  pp:lsb4321 F 3 D 0.0394 R 7.533e-03; bound (a) F <= 7, D <= 0.0416, R <= 8.097e-03.
+  tp F 2 D 0.0399 R 7.228e-03, hard flips 0: GATE_AMENDED_PASS tp (legs a, b; leg c NOT RUN).
+  Teeth: tp:pbits12 (F 14, D 0.0804, 2 hard flips) and tp:pbits10 (F 34, D 0.1702, 4 hard flips)
+  both GATE_AMENDED_FAIL, so the gate has teeth at this n.
