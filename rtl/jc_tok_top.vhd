@@ -20,7 +20,11 @@ entity jc_tok_top is
           -- SM_CLK_MHZ is aclk's frequency (JC_CLK_CORE_MHZ): it sets the ADC clock divider.
           -- SM_POR_WAIT: aclk cycles before the first DRP read (benches shorten it).
           HAS_SYSMON : boolean := false; SM_CLK_MHZ : positive := 200;
-          SM_POR_WAIT : positive := 1048576);
+          SM_POR_WAIT : positive := 1048576;
+          -- HAS_LINK (2026-12-05, TP phase 3, JC_TP_LINK=1 in gen_jc_card.py): tok_loop's own
+          -- generic.  false on a phase 3 card, whose GT channel 0 belongs to the TP link cell
+          -- (rtl/jc_tp_top.vhd); true is every card before it.
+          HAS_LINK : boolean := true);
   port(
     aclk               : in  std_logic;
     arst               : in  std_logic;
@@ -201,7 +205,7 @@ begin
   end generate;
 
   core : entity work.tok_loop
-    generic map(N_EMBD => N_EMBD, HAS_GATHER => HAS_GATHER, HAS_LINK => true, NLANES => NLANES,
+    generic map(N_EMBD => N_EMBD, HAS_GATHER => HAS_GATHER, HAS_LINK => HAS_LINK, NLANES => NLANES,
                 CONTINUE => TOK_CONTINUE)
     port map(clk => aclk, rst => arst,
              s_ctl_awaddr => c_awaddr, s_ctl_awvalid => c_awvalid, s_ctl_awready => c_awready,

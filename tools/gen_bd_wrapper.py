@@ -261,6 +261,14 @@ def main():
                          "configuration does not use (fk33_llama_top's b_aclk and "
                          "b_bclk with B_CLK_SPLIT false), which the block design "
                          "would otherwise see as unconnected clocks (BD 41-758).")
+    ap.add_argument("--omit-out", action="append", default=[], metavar="PORT",
+                    help="drop the named OUTPUT from the wrapper's port list and leave the "
+                         "inner instance's port unmapped (open).  Only an output can be "
+                         "omitted this way (an input is --omit's, with its default).  For "
+                         "ports a configuration deliberately does not export "
+                         "(fk33_llama_top's TP face without FK33_TP_LINK, plan "
+                         "2026-12-05-jc-tp-phase3 Task 7): the caller names each one, so "
+                         "an output never stops being exported by accident.")
     a = ap.parse_args()
     wname = a.wrapper or (a.entity + "_bd")
     for kv in a.const:
@@ -338,6 +346,21 @@ def main():
         omit.append(nm)
     if omit:
         print("BD_WRAPPER omitted input(s), left to their defaults: %s" % ", ".join(omit))
+    omit_out = []
+    for nm in a.omit_out:
+        nm = nm.strip()
+        if nm not in pdict:
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit-out %s: no such port on %s" % (nm, a.entity))
+        if pdict[nm][0] != "out":
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit-out %s: it is an %s port, not an output"
+                     % (nm, pdict[nm][0]))
+        if nm in split:
+            sys.exit("GEN_BD_WRAPPER_FAIL --omit-out %s: it is also named by --split" % nm)
+        if nm not in omit_out:
+            omit_out.append(nm)
+    if omit_out:
+        print("BD_WRAPPER omitted output(s), left open: %s" % ", ".join(omit_out))
+    omit = omit + omit_out
     unknown = set(split) - set(p[0] for p in ports)
     if unknown:
         sys.exit("gen_bd_wrapper: --split names port(s) this entity does not "

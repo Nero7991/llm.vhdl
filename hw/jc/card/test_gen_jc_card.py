@@ -2152,3 +2152,112 @@ def test_tp_link_seam_windows_hold_both_dies_phase3_programs():
     assert max(n for n, _ in progs) <= G.TP_SEAM_STEPS
     src = _read(os.path.join(REPO, "hw", "fk33", "gen_fk33_card.py"))
     assert max(j for _, j in progs) <= int(re.search(r"^TP_A_N_JOBS = (\d+)$", src, re.M).group(1))
+
+
+# ---- Task 7: the phase 3 card's block design (eight cores, tpl, tok without its link) -----------
+_BSDL = "/tools/Xilinx/2023.2/Vivado/2023.2/data/parts/xilinx/virtexuplusHBM/public/bsdl/xcvu35p_fsvh2104.bsd"
+
+
+def test_tp_link_bd_replaces_the_pp_core_with_tpl_and_eight_cores():
+    on, off = _outputs(_TPLON), _outputs(_TP1ON)
+    tcl = on["tcl"]
+    assert "create_bd_cell -type ip -vlnv xilinx.com:ip:aurora_64b66b:12.0 aur\n" in off["tcl"]
+    assert "create_bd_cell -type ip -vlnv xilinx.com:ip:aurora_64b66b:12.0 aur\n" not in tcl
+    assert re.findall(r"^create_bd_cell -type ip -vlnv xilinx\.com:ip:aurora_64b66b:12\.0 (\S+)$", tcl, re.M) \
+        == ["aurtp%d" % k for k in range(8)]
+    assert tcl.count("create_bd_cell -type module -reference jc_tp_top tpl\n") == 1
+    assert "set_property CONFIG.HAS_LINK {false} [get_bd_cells tok]" in tcl
+    assert "jcc_want tok HAS_LINK false" in tcl
+    assert "set_property -dict [list CONFIG.CLK_MHZ {200} CONFIG.GADDR_W {11}] [get_bd_cells tpl]" in tcl
+    # each SupportLevel-0 core shares the COMMON and clocks of its quad's SupportLevel-1 core
+    for k in range(1, 8, 2):
+        assert "# aurtp%d (SupportLevel 0) takes aurtp%d's COMMON, refclk and user clock" % (k, k - 1) in tcl
+    for k in range(8):
+        sl1 = k - k % 2
+        assert "connect_bd_net [get_bd_pins aurtp%d/user_clk_out] [get_bd_pins tpl/aur%d_user_clk]" % (sl1, k) in tcl
+        assert "set _acfg [jc_tp_aurora_config %d 10.3125 card]" % k in tcl
+        assert "set_property name gt_tx%d [get_bd_intf_ports GT_SERIAL_TX_0]" % k in tcl
+    assert [int(q) for q in re.findall(r"set_property name gt_refclk(\d) \[get_bd_intf_ports GT_DIFF_REFCLK1_0\]", tcl)] \
+        == [0, 1, 2, 3]
+    # the host page and the module-reference count
+    assert "set_property CONFIG.NUM_MI 5 [get_bd_cells axil2eng]" in tcl
+    assert "connect_bd_intf_net [get_bd_intf_pins axil2eng/M04_AXI] [get_bd_intf_pins tpl/s_ctl]" in tcl
+    assert re.search(r"assign_bd_address -offset 0x00030000 -range 4K .*\{tpl/s_ctl/reg0\}", tcl)
+    assert re.search(r"foreach \{sp want\} \{[^\n]* ctl/m_axil 5 ", tcl)
+    assert "if {$_nmr != %d} {" % (G.N_MODULE_REFS + 1) in tcl
+    assert "set_property CONFIG.CAP_TP3 {1} [get_bd_cells fk33_seam_0]" in tcl
+    # the face after the card cell, before the address map
+    i = tcl.index("# ---- TP phase 3: the card's TP face")
+    assert tcl.index("create_bd_cell -type module -reference fk33_card") < i < tcl.index("# ---- address map")
+
+
+def test_tp_link_face_is_the_card_tops_and_jc_tp_tops_and_the_wrappers():
+    face = G.tp_face()
+    jct = _read(os.path.join(REPO, "rtl", "jc_tp_top.vhd"))
+    for n, d in face:
+        assert re.search(r"^\s+%s\s*:\s*%s\b" % (n, "in" if d == "out" else "out"), jct, re.M), n
+    tcl = _outputs(_TPLON)["tcl"]
+    assert ("foreach n {%s} {" % " ".join(n for n, _ in face)) in tcl
+    assert len(face) == 36 and G.tp_gaddr_w(P) == 11
+
+
+def test_tp_link_top_and_xdc_have_eight_cores_and_four_refclks():
+    on = _outputs(_TPLON)
+    names = [n for n, _, _ in G.gt_top_ports(_TPLON)]
+    assert len(names) == 8 * 4 + 4 * 2
+    for n in names:
+        assert re.search(r"^\s+%s\s+: (in|out)\s+std_logic" % n, on["top"], re.M), n
+    assert "gt_refclk_clk_p" not in on["top"] and "gt_tx_txp" not in on["top"]
+    pins = re.findall(r"^set_property PACKAGE_PIN (\w+) \[get_ports gt_refclk(\d)_clk_p\]$", on["xdc"], re.M)
+    assert [q for _, q in pins] == ["0", "1", "2", "3"]
+    if os.path.exists(_BSDL):
+        # the oracle: Xilinx's own pin map, read here independently of aurora_cfg.tcl
+        bsd = _read(_BSDL)
+        for pin, q in pins:
+            assert re.search(r'"MGTREFCLK0P_%d:%s,' % (124 + int(q), pin), bsd), (q, pin)
+    assert "[get_ports gt_refclk_clk_p]" not in on["xdc"]
+
+
+def test_tp_link_refuses_idle_power():
+    with pytest.raises(SystemExit) as e:
+        G.tp_link(dict(_TPLON, JC_IDLE_PWR="1"))
+    assert "JC_IDLE_PWR=1" in str(e.value)
+
+
+def test_tp_aurora_config_proc_places_core_k_on_channel_2k_with_alternating_support_levels():
+    tcl = ("source %s\n" % os.path.join(REPO, "hw", "jc", "link", "aurora_cfg.tcl")
+           + "for {set k 0} {$k < 8} {incr k} { set d [jc_tp_aurora_config $k 10.3125 card]; "
+           "puts \"$k [dict get $d CONFIG.C_START_LANE] [dict get $d CONFIG.C_START_QUAD] "
+           "[dict get $d CONFIG.SupportLevel] [llength [lsearch -all -glob $d CONFIG.C_GT_LOC_*]]\" }\n")
+    import subprocess
+    r = subprocess.run(["tclsh"], input=tcl, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    rows = [l.split() for l in r.stdout.splitlines()]
+    assert rows == [[str(k), "X0Y%d" % (2 * k), "Quad_X0Y%d" % (k // 2), str(1 - k % 2), "0"]
+                    for k in range(8)], rows
+
+
+def test_tp_link_stamp_regex_of_build_card_reads_the_real_bds_and_the_unanchored_mutant_does_not():
+    # build_card.tcl's jcc_tp_link_on regex, run in tclsh on REAL rendered BDs: on for the phase 3
+    # BD, off for the phase 1 BD and for a phase 1 BD that merely MENTIONS the knob in a comment
+    # (the reproduce-line shape); the unanchored mutant reads that one as on
+    import subprocess
+    bc = _read(os.path.join(HERE, "build_card.tcl"))
+    m = re.search(r"regexp -line (\{\^#[^\n]*?JC_TP_LINK[^\n]*?\$\}) \$t", bc)
+    assert m, "jcc_tp_link_on's regex not found"
+    rx = m.group(1)
+    mut = "{JC_TP_LINK\\s*=\\s*1}"
+    on, off = _outputs(_TPLON)["tcl"], _outputs(_TP1ON)["tcl"]
+    decoy = off.replace("create_bd_design jcc\n",
+                        "create_bd_design jcc\n# a TP card would be built with JC_TP_LINK=1 (not this one)\n")
+    import tempfile
+    def run(regex, text):
+        with tempfile.NamedTemporaryFile("w", suffix=".tcl", delete=False) as f:
+            f.write(text)
+        r = subprocess.run(["tclsh"], input="set fh [open %s]; set t [read $fh]; close $fh\n"
+                           "puts [regexp -line %s $t]\n" % (f.name, regex), capture_output=True, text=True)
+        os.unlink(f.name)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+    assert (run(rx, on), run(rx, off), run(rx, decoy)) == ("1", "0", "0")
+    assert run(mut, decoy) == "1"          # the mutant is fooled: the anchor is what refuses it

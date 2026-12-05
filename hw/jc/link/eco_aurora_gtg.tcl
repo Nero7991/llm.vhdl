@@ -14,11 +14,23 @@
 # tied to VCC; anything other than exactly one refuses.
 # JC_ECO_MUTATE=qpll0 (teeth check only): force q = 0, the plan's original target.
 # Inputs: ::JC_AUR_CELL (hier name of the Aurora cell), ::JC_GTG_PIN (the gtg BUFG output pin).
+# TP phase 3 (plan 2026-12-05-jc-tp-phase3 Task 7): ::JC_AUR_CELLS, when set, is a LIST of Aurora
+# cells (the four SupportLevel-1 cores, one GTYE4_COMMON each; the SupportLevel-0 cores have none) and
+# replaces ::JC_AUR_CELL; ::JC_AUR_NCOMMON, when set, is the exact COMMON count required (4).  Every
+# COMMON under every listed cell gets the same edit as the single core's.
 # Prints ^ECOA_DONE, errors ^ECOA_FAIL.
 set gnet [get_nets -of_objects [get_pins $::JC_GTG_PIN]]
 if {$gnet eq ""} { error "ECOA_FAIL no net on $::JC_GTG_PIN" }
-set commons [lsort [get_cells -hier -filter "REF_NAME == GTYE4_COMMON && NAME =~ $::JC_AUR_CELL/*"]]
-if {[llength $commons] < 1} { error "ECOA_FAIL no GTYE4_COMMON under $::JC_AUR_CELL" }
+set _acells [expr {[info exists ::JC_AUR_CELLS] ? $::JC_AUR_CELLS : [list $::JC_AUR_CELL]}]
+set commons {}
+foreach _a $_acells {
+  set _c [lsort [get_cells -hier -filter "REF_NAME == GTYE4_COMMON && NAME =~ $_a/*"]]
+  if {[llength $_c] < 1} { error "ECOA_FAIL no GTYE4_COMMON under $_a" }
+  set commons [concat $commons $_c]
+}
+if {[info exists ::JC_AUR_NCOMMON] && [llength $commons] != $::JC_AUR_NCOMMON} {
+  error "ECOA_FAIL [llength $commons] GTYE4_COMMONs under [llength $_acells] cells, want $::JC_AUR_NCOMMON"
+}
 puts "ECOA_DT before=[get_property DONT_TOUCH $gnet]"
 set_property DONT_TOUCH false $gnet
 set vcc [get_nets -hier -filter {TYPE == POWER} -quiet]

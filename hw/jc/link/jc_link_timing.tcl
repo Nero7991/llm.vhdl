@@ -224,3 +224,145 @@ proc jlk_exc_audit {clk_a clk_u clk_i} {
   puts "JCLINK_EXC_AUDIT bad=$bad"
   return $bad
 }
+
+# ==== TP phase 3 (plan 2026-12-05-jc-tp-phase3 Task 7): the card link cell's crossings ===========
+# rtl/jc_tp_top.vhd (prefix = the tpl cell's hierarchy, "*/jcc_i/tpl/inst/") holds tp_card_link `wl`
+# whose core k (gcore(k)) has an async_fifo per side between clk_core (aclk) and core k's Aurora
+# user clock: txf (aclk -> user) and rxf (user -> aclk), each FIFO's Gray pointers and clear
+# handshake; and per core the reset synchronisers ut_rst_s / ur_rst_s (aclk -> user) and the status
+# levels s_t / s_r / s_o (user -> aclk), the same set sim/ooc_tp_card_link.tcl (Task 8) bounds.  The
+# cell's own i_rpb1 / i_pma1 cross aclk -> init_clk.  Each core's user clock is found from a register
+# it clocks (never by name: the gtg ECO re-derives the Aurora clocks, see jlk_src), and cores 2q and
+# 2q+1 must be on ONE clock (the SupportLevel-0 core takes its quad's user clock; MEASURED by IP
+# generation 2026-12-05).  Every bound datapath-only, the FIFO pointers also bus-skewed, at
+# min(aclk, user) for the FIFOs and the destination period for the levels.
+proc jlk_tp_core_glob {pre k} { return "${pre}wl/gcore?${k}?" }
+proc jlk_tp_clocks {pre {ncore 8}} {
+  set out {}
+  for {set k 0} {$k < $ncore} {incr k} {
+    lappend out [jlk_clock_of_pin "[jlk_tp_core_glob $pre $k].rxf/wp_g_reg*/C"]
+  }
+  for {set k 1} {$k < $ncore} {incr k 2} {
+    set a [get_property NAME [lindex $out [expr {$k - 1}]]]; set b [get_property NAME [lindex $out $k]]
+    if {$a ne $b} { error "JCLINK_CONSTRAINT_EMPTY TP cores [expr {$k - 1}] and $k on $a and $b, not one quad clock" }
+  }
+  set gtc {}
+  foreach g [get_cells -quiet -hierarchical -filter {REF_NAME == GTYE4_CHANNEL}] {
+    foreach c [get_clocks -quiet -of_objects [get_pins -of_objects $g -filter {REF_PIN_NAME == TXOUTCLK}]] {
+      lappend gtc [get_property NAME $c]
+    }
+  }
+  foreach c $out {
+    if {[lsearch -exact $gtc [get_property NAME $c]] < 0} {
+      error "JCLINK_CONSTRAINT_EMPTY TP user clock [get_property NAME $c] is no GTYE4_CHANNEL's TXOUTCLK clock"
+    }
+  }
+  puts "JCLINK_TP_USER_CLOCKS [llength [lsort -unique [lmap c $out {get_property NAME $c}]]] for $ncore cores"
+  return $out
+}
+proc jlk_tp_bound {pat src val {skew 0} {optional 0}} {
+  set d [get_cells -quiet -hierarchical -filter "NAME =~ \"$pat\" && IS_SEQUENTIAL"]
+  if {[llength $d] == 0} {
+    if {$optional} { puts "JCLINK_CONSTRAINT_ABSENT $pat"; return 0 }
+    error "JCLINK_CONSTRAINT_EMPTY cells $pat"
+  }
+  set s [jlk_src $d $src 0 $optional]
+  if {[llength $s] == 0} { return 0 }
+  set_max_delay -datapath_only $val -from $s -to $d
+  if {$skew} { set_bus_skew $val -from $s -to $d }
+  puts "JCLINK_TP_BOUND $pat from=[llength $s] to=[llength $d] max=$val skew=$skew"
+  return 1
+}
+# Run AFTER the gtg ECO and opt_design, as jlk_cdc is.
+proc jlk_tp_cdc {pre clk_a clks clk_i} {
+  set pa [get_property PERIOD $clk_a]
+  set pi [get_property PERIOD $clk_i]
+  set n 0
+  for {set k 0} {$k < [llength $clks]} {incr k} {
+    set cu [lindex $clks $k]
+    set pu [get_property PERIOD $cu]
+    set g [expr {min($pa, $pu)}]
+    set c [jlk_tp_core_glob $pre $k]
+    # FIFO pointers: the source is the OTHER side's clock
+    incr n [jlk_tp_bound "${c}.txf/wp_g_s1_reg*" $clk_a $g 1]
+    incr n [jlk_tp_bound "${c}.txf/rp_g_s1_reg*" $cu $g 1]
+    incr n [jlk_tp_bound "${c}.rxf/wp_g_s1_reg*" $cu $g 1]
+    incr n [jlk_tp_bound "${c}.rxf/rp_g_s1_reg*" $clk_a $g 1]
+    incr n [jlk_tp_bound "${c}.txf/clr_r_s1_reg*" $clk_a $g 0 1]
+    incr n [jlk_tp_bound "${c}.txf/clr_a_s1_reg*" $cu $g 0 1]
+    incr n [jlk_tp_bound "${c}.rxf/clr_r_s1_reg*" $cu $g 0 1]
+    incr n [jlk_tp_bound "${c}.rxf/clr_a_s1_reg*" $clk_a $g 0 1]
+    # resets into the user clock, levels into aclk
+    incr n [jlk_tp_bound "${c}.ut_rst_s_reg*" $clk_a $pu]
+    incr n [jlk_tp_bound "${c}.ur_rst_s_reg*" $clk_a $pu]
+    incr n [jlk_tp_bound "${c}.s_t_reg*" $cu $pa]
+    incr n [jlk_tp_bound "${c}.s_r_reg*" $cu $pa]
+    incr n [jlk_tp_bound "${c}.s_o_reg*" $cu $pa]
+  }
+  incr n [jlk_tp_bound "${pre}i_rpb1_reg*" $clk_a $pi]
+  incr n [jlk_tp_bound "${pre}i_pma1_reg*" $clk_a $pi]
+  puts "JCLINK_TP_CDC_APPLIED $n"
+  return $n
+}
+# The synchroniser first stages the TP bounds name (for report_cdc's allowed list and the audit).
+proc jlk_tp_allowed {pre {ncore 8}} {
+  set ok [list "${pre}i_rpb1_reg*" "${pre}i_pma1_reg*"]
+  for {set k 0} {$k < $ncore} {incr k} {
+    set c [jlk_tp_core_glob $pre $k]
+    foreach f {txf rxf} {
+      foreach r {wp_g_s1_reg* rp_g_s1_reg* clr_r_s1_reg* clr_a_s1_reg*} { lappend ok "${c}.${f}/$r" }
+    }
+    foreach r {ut_rst_s_reg* ur_rst_s_reg* s_t_reg* s_r_reg* s_o_reg*} { lappend ok "${c}.$r" }
+  }
+  return $ok
+}
+# POST-ROUTE: every setup path between aclk and each distinct TP user clock (both directions, at
+# least one path each) carries a datapath-only MaxDelay.  Returns the failure count.
+proc jlk_tp_exc_audit {clk_a clks} {
+  set bad 0
+  set seen {}
+  foreach cu $clks {
+    set nu [get_property NAME $cu]
+    if {[lsearch -exact $seen $nu] >= 0} continue
+    lappend seen $nu
+    foreach {f t} [list $cu $clk_a $clk_a $cu] {
+      set ps [get_timing_paths -quiet -setup -from $f -to $t -max_paths 20000 -nworst 1]
+      set nx 0
+      foreach p $ps {
+        if {![string match "MaxDelay*datapath_only*" [get_property EXCEPTION $p]]} {
+          incr nx
+          if {$nx <= 20} { puts "JCLINK_TP_EXC_UNBOUND [get_property NAME $f] -> [get_property NAME $t] [get_property ENDPOINT_PIN $p]" }
+        }
+      }
+      puts "JCLINK_TP_EXC [get_property NAME $f] -> [get_property NAME $t] paths=[llength $ps] unbound=$nx"
+      if {[llength $ps] == 0 || $nx > 0} { incr bad }
+    }
+  }
+  puts "JCLINK_TP_EXC_AUDIT clocks=[llength $seen] bad=$bad"
+  return $bad
+}
+# Endpoints crossing aclk <-> a TP user clock, or aclk -> init_clk from the tpl cell, that are not
+# one of jlk_tp_allowed's first stages (or `extra`); prints each JCLINK_CDC_UNEXPECTED, returns the
+# count.  The synthesis-stage counterpart of jlk_cdc_audit for a phase 3 card.
+proc jlk_tp_cdc_audit {pre clk_a clks clk_i {extra {}}} {
+  set ok [concat [jlk_tp_allowed $pre [llength $clks]] $extra]
+  set bad 0; set n 0; set seen {}
+  set pairs {}
+  foreach cu $clks {
+    if {[lsearch -exact $seen [get_property NAME $cu]] >= 0} continue
+    lappend seen [get_property NAME $cu]
+    lappend pairs $clk_a $cu $cu $clk_a
+  }
+  lappend pairs $clk_a $clk_i
+  foreach {from to} $pairs {
+    foreach p [get_timing_paths -quiet -setup -from $from -to $to -max_paths 20000 -nworst 1] {
+      incr n
+      set c [get_property NAME [get_property PARENT_CELL [get_property ENDPOINT_PIN $p]]]
+      set hit 0
+      foreach k $ok { if {[string match $k $c]} { set hit 1; break } }
+      if {!$hit} { incr bad; puts "JCLINK_CDC_UNEXPECTED $c" }
+    }
+  }
+  puts "JCLINK_TP_CDC_PATHS $n"
+  return $bad
+}

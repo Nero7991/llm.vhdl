@@ -751,6 +751,35 @@ if TP_LEVERS_ENV == "1":
                               else ["--generic", "TP_EMU=true"])
                            + ["--generic", "A_N_JOBS=%d" % TP_A_N_JOBS])
 
+# THE TP FACE (plan 2026-12-05-jc-tp-phase3 Task 7): fk33_llama_top's TX tap (tp_tx_*), err_tp and
+# the 28 TP_LINK ports (tpl_*) are PORTS of the card top (tools/gen_cardtop.py strip_tp_ports), for
+# the Jungle Cat's link cell (rtl/jc_tp_top.vhd).  The wrapper exports them ONLY under
+# FK33_TP_LINK=1; every other card omits each one by name (inputs to their idle defaults, outputs
+# open: tools/gen_bd_wrapper.py --omit / --omit-out), so its bytes and hash pins do not move.
+# Read from SRC, so a port added to the face is omitted (or exported) without an edit here; the
+# count is pinned (36) so a face that grew or shrank is seen.
+TP_FACE_RE = re.compile(r"^\s+((?:tp_tx_\w+)|err_tp|(?:tpl_\w+))\s*:\s*(in|out)\b", re.M)
+TP_FACE_N = 36
+
+
+def tp_face(src_text):
+    ports = TP_FACE_RE.findall(src_text)
+    if len(ports) != TP_FACE_N:
+        sys.exit("ABORT: rtl/fk33_llama_top.vhd has %d TP face ports (tp_tx_*, err_tp, tpl_*), "
+                 "expected %d" % (len(ports), TP_FACE_N))
+    return ports
+
+
+_face = tp_face(open(SRC).read())
+if TP_LINK_ENV == "1":
+    # the face's widths: VN_W (14 at REGMAX 8704: maximum(13, clog2(8705))) and clog2(LANES) (3)
+    # are functions the wrapper generator does not evaluate
+    _vn = max(13, (MODEL_REGMAX).bit_length())
+    ARGS += ["--const", "VN_W=%d" % _vn, "--const", "clog2(LANES)=3"]
+else:
+    for _n, _d in _face:
+        ARGS += ["--omit" if _d == "in" else "--omit-out", _n]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the

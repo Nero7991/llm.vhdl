@@ -123,3 +123,64 @@ proc jc_aurora_check {obj cfg} {
   }
   if {[llength $bad]} { error "AURORA_CFG_FAIL readback: $bad" }
 }
+
+# ---- TP phase 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 7) ------------------
+# Eight single-lane TX/RX_Simplex cores, core k on GTYE4_CHANNEL_X0Y<2k> (channels 0, 2, .., 14; the
+# MEASURED lane set, docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md, polarity 0 on all
+# eight).  Two cores per quad and ONE GTYE4_COMMON site per quad (MEASURED 2026-12-05 by IP
+# generation, tp1-ledger ninth agent: SupportLevel 1 puts a COMMON inside the core, SupportLevel 0
+# takes the quad's QPLL and user clock as inputs), so core 2q (channel 4q) is SupportLevel 1 and
+# core 2q+1 (channel 4q+2) SupportLevel 0, sharing it.
+# JC_TP_CORES: k -> {channel txpol supportlevel}
+set JC_TP_CORES {
+  0 {0 0 1}  1 {2 0 0}  2 {4 0 1}  3 {6 0 0}
+  4 {8 0 1}  5 {10 0 0} 6 {12 0 1} 7 {14 0 0}
+}
+# MGTREFCLK0 of quad X0Y<q> = bank 124+q (P N), MEASURED from Xilinx's BSDL
+# (data/parts/xilinx/virtexuplusHBM/public/bsdl/xcvu35p_fsvh2104.bsd, 2026-12-05; bank 124 agrees
+# with JC_REFCLK_PINS above).  Undriven on the board, as for the single core: the gtg ECO moves each
+# quad's running QPLL to GTGREFCLK; the pins only give each IBUFDS_GTE4 a legal site.
+set JC_TP_REFCLK_PINS {0 {AK38 AK39} 1 {AF38 AF39} 2 {AD38 AD39} 3 {AB38 AB39}}
+
+# jc_tp_aurora_config k rate mode -> CONFIG pairs for TP core k.  C_GT_LOC_* is NOT set: the lane
+# table's mapping (C_GT_LOC_<row+1> = lane+1) is refused for a core starting at X0Y4 (IP_Flow
+# 19-3461) and re-normalised at X0Y2 (MEASURED 2026-12-05); C_START_LANE places the channel
+# (MEASURED at X0Y2: the generated XDC LOCs GTYE4_CHANNEL_X0Y2) and build_card.tcl checks every
+# channel's LOC after placement.
+proc jc_tp_aurora_config {k rate mode} {
+  global JC_TP_CORES
+  lassign [dict get $JC_TP_CORES $k] ch pol sl
+  if {$rate ne "10.3125"} { error "AURORA_CFG_FAIL tp rate $rate" }
+  set q [expr {$ch / 4}]
+  return [list \
+    CONFIG.C_UCOLUMN_USED       {left} \
+    CONFIG.dataflow_config      {TX/RX_Simplex} \
+    CONFIG.interface_mode       {Framing} \
+    CONFIG.crc_mode             {false} \
+    CONFIG.flow_mode            {None} \
+    CONFIG.C_AURORA_LANES       1 \
+    CONFIG.C_LINE_RATE          $rate \
+    CONFIG.C_REFCLK_FREQUENCY   {156.25} \
+    CONFIG.C_INIT_CLK           [jc_init_clk_mhz $rate] \
+    CONFIG.SupportLevel         $sl \
+    CONFIG.TransceiverControl   {true} \
+    CONFIG.RX_EQ_MODE           {AUTO} \
+    CONFIG.INS_LOSS_NYQ         {20} \
+    CONFIG.C_START_QUAD         "Quad_X0Y$q" \
+    CONFIG.C_START_LANE         "X0Y$ch" \
+    CONFIG.C_EXAMPLE_SIMULATION [expr {$mode eq "sim" ? "true" : "false"}]]
+}
+
+# jc_tp_aurora_refclk obj k: C_REFCLK_SOURCE = MGTREFCLK0 of the core's own quad, set and read back
+proc jc_tp_aurora_refclk {obj k} {
+  global JC_TP_CORES
+  set q [expr {[lindex [dict get $JC_TP_CORES $k] 0] / 4}]
+  set want "MGTREFCLK0_of_Quad_X0Y$q"
+  if {[catch {set_property CONFIG.C_REFCLK_SOURCE $want $obj} msg]} {
+    error "AURORA_CFG_FAIL tp refclk: core $k $want refused: $msg"
+  }
+  set got [get_property CONFIG.C_REFCLK_SOURCE $obj]
+  puts "AURORA_REFCLK tp core $k want=$want got=$got"
+  if {$got ne $want} { error "AURORA_CFG_FAIL tp refclk: core $k asked $want, reads back $got" }
+  return $got
+}

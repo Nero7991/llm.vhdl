@@ -32,10 +32,14 @@ def _render(tmp_path, name, extra_args=None, **kv):
     out = str(tmp_path / name)
     code = ("import sys; sys.argv=['gen_fk33_card.py']; sys.path.insert(0, %r)\n"
             "import gen_fk33_card as g\n"
-            "args = list(g.ARGS) if %r is None else [a for a in g.ARGS if a not in %r]\n"
+            # extra_args: drop these tokens, and an --omit that precedes a dropped one (2026-12-05:
+            # the TP face adds other --omit pairs, which must stay)
+            "drop = %r or []\n"
+            "args = [a for i, a in enumerate(g.ARGS) if a not in drop and not (a == '--omit' and "
+            "i + 1 < len(g.ARGS) and g.ARGS[i + 1] in drop)]\n"
             "t = g.render(%r, args)\n"
             "sys.exit(0 if t is not None else 1)\n"
-            % (HERE, extra_args, extra_args or [], out))
+            % (HERE, [x for x in (extra_args or []) if x != "--omit"], out))
     r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=_clean_env(**kv),
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -567,3 +571,38 @@ def test_tp_link_attribution_control_renders():
     r = _gen("--check", **_JC27_TPL)
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# the TP face (Task 7): exported only under FK33_TP_LINK, at the widths rtl/jc_tp_top.vhd takes
+_FACE_W = {"tp_tx_gaddr": 11, "tp_tx_be": 8, "tp_tx_data": 128, "tp_tx_exp": 16, "tpl_rxm_wa": 16,
+           "tpl_rxm_wd": 128, "tpl_rx_set": 2, "tpl_rx_free": 2, "tpl_tx_free": 2, "tpl_ax_exp": 16,
+           "tpl_ax_rx_exp": 16}
+
+
+def test_tp_link_wrapper_exports_the_36_face_ports_at_jc_tp_tops_widths(tmp_path):
+    _, on = _stamped_at(tmp_path, "SWG_REAL=true", **_JC27_TPL)
+    face = re.findall(r"^\s+((?:tp_tx_\w+)|err_tp|(?:tpl_\w+))\s+:\s+(in|out)\s+(\S.*);$", on, re.M)
+    assert len(face) == 36, face
+    for n, d, ty in face:
+        m = re.search(r"\((\d+) downto 0\)", ty)
+        w = int(m.group(1)) + 1 if m else 1
+        if n in _FACE_W:
+            assert w == _FACE_W[n], (n, ty)
+        elif n.endswith(("_key", "_rcrc", "_val", "_idx", "row_base", "_set_exp")):
+            assert w == 32, (n, ty)
+        else:
+            assert w == 1, (n, ty)
+    jct = open(os.path.join(REPO, "rtl", "jc_tp_top.vhd")).read()
+    for n, d, ty in face:
+        # the cell takes each face port in the opposite direction
+        assert re.search(r"^\s+%s\s*:\s*%s\b" % (n, "in" if d == "out" else "out"), jct, re.M), n
+    assert re.search(r"GADDR_W\s*:\s*positive\s*:=\s*11;", jct)
+
+
+@pytest.mark.parametrize("port,why", [("tpl_rxm_we", "not an output"), ("nosuch", "no such port")])
+def test_omit_out_refusals(tmp_path, port, why):
+    r = subprocess.run([sys.executable, WRAP, "--src", os.path.join(REPO, "rtl", "fk33_llama_top.vhd"),
+                        "--entity", "fk33_llama_top", "--out", str(tmp_path / "x.vhd"),
+                        "--omit-out", port], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode != 0 and "GEN_BD_WRAPPER_FAIL --omit-out %s" % port in r.stdout + r.stderr
+    assert why in r.stdout + r.stderr

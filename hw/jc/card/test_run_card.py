@@ -1610,3 +1610,20 @@ def test_tp_link_build_card_checks_the_trace_before_levers_ok():
     # phase 1's TP_EMU row is skipped only under the phase 3 stamp
     assert 'if {$_tpl && $g eq "fk33_llama_top.TP_EMU"} { continue }' in t
     assert 'if {$_tpl && $clk_mhz < 166} { jcc_fail' in t
+
+
+def test_tp_link_build_card_switches_every_link_timing_step_and_prints_its_verdict_last():
+    # structural (no Vivado here): under the phase 3 stamp every tok-link timing step has its TP
+    # counterpart, the ECO takes the four SupportLevel-1 cores, and JCCARD_TP_LINK_OK follows the
+    # post-route audit's refusal
+    t = _build_card_text()
+    assert t.count("if {!$::tplink} {") + t.count("if {!([info exists ::tplink] && $::tplink)} {") >= 3
+    for s in ("jlk_tp_cdc_audit $CORE_TPL", "jlk_tp_cdc $CORE_TPL", "jlk_tp_exc_audit $aclk_clk",
+              "set ::JC_AUR_CELLS $_ac", "set ::JC_AUR_NCOMMON 4",
+              "jccard_gt_loc_verdict $::tplink", "foreach k [jlk_tp_allowed $CORE_TPL]",
+              "set TP_TOPS { rtl/jc_tp_top.vhd }"):
+        assert s in t, s
+    i = t.index('if {$lk_exc != 0} { jcc_fail "link cdc bounds not in force after route')
+    assert i < t.index('puts "JCCARD_TP_LINK_OK cores=8')
+    # the stamp regex is anchored at both ends of the line
+    assert "regexp -line {^#\\s+env\\s+JC_TP_LINK\\s*=\\s*1\\s*$} $t" in t

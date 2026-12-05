@@ -403,6 +403,25 @@ proc jccard_tp_link_checks {tpl mhz text} {
   return $out
 }
 
+# jccard_gt_loc_verdict <tpl> <channel LOCs> <COMMON LOCs>: {ok detail}.  Without the TP link: one
+# GTYE4_CHANNEL at GTYE4_CHANNEL_X0Y0 (the PP lane, spec 1b.2).  Under it: exactly the eight measured
+# channels GTYE4_CHANNEL_X0Y0, Y2, .., Y14 and one GTYE4_COMMON per quad, X0Y0..X0Y3 (the four
+# SupportLevel-1 cores' QPLLs; an SL0 core carrying its own would be a fifth).  Pure Tcl, so the
+# test runs it under tclsh on the lists a placed netlist would give.
+proc jccard_gt_loc_verdict {tpl chs cms} {
+  set chs [lsort -dictionary $chs]; set cms [lsort -dictionary $cms]
+  if {!$tpl} {
+    set ok [expr {[llength $chs] == 1 && [lindex $chs 0] eq "GTYE4_CHANNEL_X0Y0"}]
+    return [list $ok "channels {$chs}, want {GTYE4_CHANNEL_X0Y0}"]
+  }
+  set wch {}; set wcm {}
+  for {set k 0} {$k < 8} {incr k} { lappend wch "GTYE4_CHANNEL_X0Y[expr {2 * $k}]" }
+  for {set q 0} {$q < 4} {incr q} { lappend wcm "GTYE4_COMMON_X0Y$q" }
+  set wch [lsort -dictionary $wch]
+  set ok [expr {$chs eq $wch && $cms eq $wcm}]
+  return [list $ok "channels {$chs} commons {$cms}, want {$wch} {$wcm}"]
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -418,6 +437,12 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
   }
   # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
   # `tclsh jccard_levers.tcl n1_checks <bw> <cw> <ah> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl gt_loc <tpl> <channels> <commons>`: one VERDICT line
+  if {[llength $argv] == 4 && [lindex $argv 0] eq "gt_loc"} {
+    lassign $argv - tpl chs cms
+    puts "VERDICT [join [jccard_gt_loc_verdict $tpl [split $chs ,] [split $cms ,]] { }]"
+    exit 0
+  }
   # `tclsh jccard_levers.tcl tp_link_checks <tpl> <mhz> <file>`: one CHECK line per check
   if {[llength $argv] == 4 && [lindex $argv 0] eq "tp_link_checks"} {
     lassign $argv - tpl mhz f

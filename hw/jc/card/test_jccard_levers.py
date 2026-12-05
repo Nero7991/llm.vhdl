@@ -859,3 +859,33 @@ def test_tp_link_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp
     assert not c["tp_card_link.NCORE"][1] and not c["tok_loop.HAS_LINK"][1], c
     # control: the real proc passes the same trace
     assert all(v[1] for v in _tpl(tmp_path, 1, 200, _tp3_trace()).values())
+
+
+# ---- Task 7: the GT placement rule (jccard_gt_loc_verdict) ------------------------------------
+def _gt(tpl, chs, cms, tcl=None):
+    r = subprocess.run(["tclsh", tcl or TCL, "gt_loc", str(tpl), ",".join(chs), ",".join(cms)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    line = r.stdout.strip()
+    assert line.startswith("VERDICT "), line
+    return line.split()[1] == "1"
+
+
+_TP_CH = ["GTYE4_CHANNEL_X0Y%d" % (2 * k) for k in range(8)]
+_TP_CM = ["GTYE4_COMMON_X0Y%d" % q for q in range(4)]
+
+
+def test_gt_loc_pp_card_one_channel_at_x0y0():
+    assert _gt(0, ["GTYE4_CHANNEL_X0Y0"], ["GTYE4_COMMON_X0Y0"])
+    assert not _gt(0, ["GTYE4_CHANNEL_X0Y2"], ["GTYE4_COMMON_X0Y0"])
+    assert not _gt(0, _TP_CH, _TP_CM)
+
+
+def test_gt_loc_tp_card_eight_measured_channels_and_four_commons():
+    assert _gt(1, list(reversed(_TP_CH)), _TP_CM)               # order does not matter
+    assert not _gt(1, ["GTYE4_CHANNEL_X0Y0"], ["GTYE4_COMMON_X0Y0"])
+    assert not _gt(1, _TP_CH[:7] + ["GTYE4_CHANNEL_X0Y15"], _TP_CM)   # one channel off the set
+    assert not _gt(1, _TP_CH[:7] + ["GTYE4_CHANNEL_X0Y1"], _TP_CM)
+    assert not _gt(1, _TP_CH, _TP_CM + ["GTYE4_COMMON_X0Y4"])          # a fifth COMMON
+    assert not _gt(1, _TP_CH, _TP_CM[:3])                                # a quad without one
+    assert not _gt(1, _TP_CH + ["GTYE4_CHANNEL_X0Y1"], _TP_CM)          # nine channels

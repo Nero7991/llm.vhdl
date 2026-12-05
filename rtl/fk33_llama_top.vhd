@@ -1338,6 +1338,59 @@ entity fk33_llama_top is
     -- right over the wrong number of rows".
     smp_n     : out unsigned(31 downto 0);
 
+    -- TP_RES3's TX TAP (phase 3's hook for tp_link's TX buffer, spec 5.3 "a write port the
+    -- A y drain drives in parallel with the region file").  Every group write of an FLG_TP
+    -- A job into R_ER, in group form (an element write becomes a one-lane group write), the
+    -- slot it names, and at that job's done one `tp_tx_done` cycle with its exponent.  Constant
+    -- zero unless TP_RES3.  THE CARD TOP HAS NONE OF THESE PORTS: tools/gen_cardtop.py turns
+    -- this block (through `err_tp`) into internal signals of fk33_llama_top, so the card
+    -- wrapper is byte-identical with the TP lever off; phase 3 wires tp_link inside.
+    tp_tx_we      : out std_logic;
+    tp_tx_slot    : out std_logic;
+    tp_tx_gaddr   : out unsigned(VN_W - clog2(LANES) - 1 downto 0);
+    tp_tx_be      : out std_logic_vector(LANES-1 downto 0);
+    tp_tx_data    : out std_logic_vector(LANES*MANT_W-1 downto 0);
+    tp_tx_done    : out std_logic;
+    tp_tx_exp     : out signed(EXP_W-1 downto 0);
+    -- TP_RES3's RX OBSERVATION (phase 1 only; a bench port, open on the card): the same view
+    -- of an RX job's writes as A produced them (before the RX buffer), its slot, and at its
+    -- done one `tp_rx_done` cycle with the exponent.  A bench that shadows these and checks
+    -- every VEC_RES3 against the C reference sees a mis-stored or mis-read RX buffer.
+    -- TP_RES3's sticky refusal: an FLG_TP job the RX/TX/VEC_RES3 contract does not allow (also
+    -- reported as the offending A job's error, so D stops with ERR_UNIT).
+    err_tp        : out std_logic;
+    -- TP_LINK's face (phase 3): the card link wrapper rtl/tp_card_link.vhd.  Inputs default to
+    -- idle, so nothing changes without TP_LINK.  THE CARD TOP HAS NONE OF THESE PORTS either
+    -- (tools/gen_cardtop.py strip_tpl_ports turns them into internal signals with these
+    -- defaults; Task 7 wires the wrapper to them inside the card).
+    tpl_rxm_we      : in  std_logic := '0';
+    tpl_rxm_wa      : in  unsigned(15 downto 0) := (others => '0');
+    tpl_rxm_wd      : in  std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    tpl_rx_set      : in  std_logic_vector(1 downto 0) := (others => '0');
+    tpl_rx_set_exp  : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_rx_set_rcrc : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_rx_free     : out std_logic_vector(1 downto 0);
+    tpl_rx_arm      : out std_logic;
+    tpl_rx_arm_slot : out std_logic;
+    tpl_rx_arm_key  : out unsigned(31 downto 0);
+    tpl_rx_arm_rdy  : in  std_logic := '1';
+    tpl_tx_free     : in  std_logic_vector(1 downto 0) := (others => '1');
+    tpl_tx_key      : out unsigned(31 downto 0);
+    tpl_tx_rcrc     : out std_logic_vector(31 downto 0);
+    tpl_ax_send     : out std_logic;
+    tpl_ax_key      : out unsigned(31 downto 0);
+    tpl_ax_val      : out std_logic_vector(31 downto 0);
+    tpl_ax_idx      : out std_logic_vector(31 downto 0);
+    tpl_ax_exp      : out std_logic_vector(15 downto 0);
+    tpl_ax_rx_valid : in  std_logic := '0';
+    tpl_ax_rx_key   : in  unsigned(31 downto 0) := (others => '0');
+    tpl_ax_rx_val   : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_ax_rx_idx   : in  std_logic_vector(31 downto 0) := (others => '0');
+    tpl_ax_rx_exp   : in  std_logic_vector(15 downto 0) := (others => '0');
+    tpl_row_base    : in  unsigned(31 downto 0) := (others => '0');
+    tpl_fatal       : in  std_logic := '0';
+    tpl_diverge     : out std_logic;
+    tpl_div_key     : out unsigned(31 downto 0);
 
     -- Sticky seam-fault counters.  Every one of these is a defect, not a
     -- statistic, and every one is silent in the arithmetic.
@@ -1785,50 +1838,13 @@ architecture rtl of fk33_llama_top is
                  := (others => '0');
   -- ---- TP_RES3 / TP_EMU (plan 2026-12-03-jc-tp-phase1) -------------------------------
   -- The shape B and C are elaborated with (blocks doubled under TP_EMU, else SHAPE).
-  -- llama_top's TP_RES3 ports, internal on the card top (tools/gen_cardtop.py strip_tp_ports)
-  signal tp_tx_we : std_logic;
-  signal tp_tx_slot : std_logic;
-  signal tp_tx_gaddr : unsigned(VN_W - clog2(LANES) - 1 downto 0);
-  signal tp_tx_be : std_logic_vector(LANES-1 downto 0);
-  signal tp_tx_data : std_logic_vector(LANES*MANT_W-1 downto 0);
-  signal tp_tx_done : std_logic;
-  signal tp_tx_exp : signed(EXP_W-1 downto 0);
+  -- llama_top's TP_RES3 RX observation ports, internal on the card top (tools/gen_cardtop.py strip_tp_ports)
   signal tp_rx_we : std_logic;
   signal tp_rx_gaddr : unsigned(VN_W - clog2(LANES) - 1 downto 0);
   signal tp_rx_be : std_logic_vector(LANES-1 downto 0);
   signal tp_rx_data : std_logic_vector(LANES*MANT_W-1 downto 0);
   signal tp_rx_done : std_logic;
   signal tp_rx_exp : signed(EXP_W-1 downto 0);
-  signal err_tp : std_logic;
-  -- llama_top's TP_LINK ports, internal on the card top (tools/gen_cardtop.py strip_tpl_ports)
-  signal tpl_rxm_we : std_logic := '0';
-  signal tpl_rxm_wa : unsigned(15 downto 0) := (others => '0');
-  signal tpl_rxm_wd : std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
-  signal tpl_rx_set : std_logic_vector(1 downto 0) := (others => '0');
-  signal tpl_rx_set_exp : std_logic_vector(31 downto 0) := (others => '0');
-  signal tpl_rx_set_rcrc : std_logic_vector(31 downto 0) := (others => '0');
-  signal tpl_rx_free : std_logic_vector(1 downto 0);
-  signal tpl_rx_arm : std_logic;
-  signal tpl_rx_arm_slot : std_logic;
-  signal tpl_rx_arm_key : unsigned(31 downto 0);
-  signal tpl_rx_arm_rdy : std_logic := '1';
-  signal tpl_tx_free : std_logic_vector(1 downto 0) := (others => '1');
-  signal tpl_tx_key : unsigned(31 downto 0);
-  signal tpl_tx_rcrc : std_logic_vector(31 downto 0);
-  signal tpl_ax_send : std_logic;
-  signal tpl_ax_key : unsigned(31 downto 0);
-  signal tpl_ax_val : std_logic_vector(31 downto 0);
-  signal tpl_ax_idx : std_logic_vector(31 downto 0);
-  signal tpl_ax_exp : std_logic_vector(15 downto 0);
-  signal tpl_ax_rx_valid : std_logic := '0';
-  signal tpl_ax_rx_key : unsigned(31 downto 0) := (others => '0');
-  signal tpl_ax_rx_val : std_logic_vector(31 downto 0) := (others => '0');
-  signal tpl_ax_rx_idx : std_logic_vector(31 downto 0) := (others => '0');
-  signal tpl_ax_rx_exp : std_logic_vector(15 downto 0) := (others => '0');
-  signal tpl_row_base : unsigned(31 downto 0) := (others => '0');
-  signal tpl_fatal : std_logic := '0';
-  signal tpl_diverge : std_logic;
-  signal tpl_div_key : unsigned(31 downto 0);
   constant SHAPE_BC : shape_t := tp_bc_shape(SHAPE, TP_EMU);
   -- The current A job's TP route, latched at its issue (`gtp`): an RX job (FLG_TP, dst
   -- R_NONE, FLG_TO_E) or a TX job (FLG_TP, dst R_ER), its slot, and its refusal.  Constant

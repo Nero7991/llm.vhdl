@@ -322,6 +322,31 @@ sys.path.insert(0, os.path.join(REPO, "hw", "jc", "link"))
 import aurora_ties  # noqa: E402
 
 
+def gt_top_ports(env=None):
+    """The card top's GT ports: the single PP core's, or under JC_TP_LINK the eight TP cores'
+    (gt_tx<k>, gt_rx<k>) and the four quads' refclks (gt_refclk<q>), Vivado's <intf>_<member> names."""
+    if not tp_link(env):
+        return GT_TOP_PORTS
+    out = []
+    for k in range(TP_NCORE):
+        out += [("gt_tx%d_txp" % k, "out", 1), ("gt_tx%d_txn" % k, "out", 1),
+                ("gt_rx%d_rxp" % k, "in", 1), ("gt_rx%d_rxn" % k, "in", 1)]
+    for q in range(TP_NCORE // 2):
+        out += [("gt_refclk%d_clk_p" % q, "in", None), ("gt_refclk%d_clk_n" % q, "in", None)]
+    return out
+
+
+def tp_refclk_pins():
+    """{q: [P, N]} of MGTREFCLK0 of quad X0Y<q>, read from aurora_cfg.tcl's JC_TP_REFCLK_PINS."""
+    m = re.search(r"^set JC_TP_REFCLK_PINS \{(.*)\}$", open(AURORA_CFG).read(), re.M)
+    if not m:
+        sys.exit("ABORT: no `set JC_TP_REFCLK_PINS {...}` in %s" % AURORA_CFG)
+    pins = dict((int(q), [p, n]) for q, p, n in re.findall(r"(\d+) \{(\w+) (\w+)\}", m.group(1)))
+    if sorted(pins) != list(range(TP_NCORE // 2)):
+        sys.exit("ABORT: JC_TP_REFCLK_PINS names quads %s" % sorted(pins))
+    return pins
+
+
 def refclk_pins():
     """[P, N] package pins of the Aurora core's nominal refclk, read from aurora_cfg.tcl's
     JC_REFCLK_PINS (Task 5 ruling: MGTREFCLK0 of quad X0Y0, AK38/AK39, UNDRIVEN on the board;
@@ -575,6 +600,10 @@ def tp_link(env=None):
     if lv and not tp_levers(env):
         sys.exit("ABORT: %s=1 needs %s=1: the phase 3 card is the TP die's half shape with TP_RES3"
                  % (TP_LINK_ENV, TP_LEVERS_ENV))
+    if lv and _flag(env, IDLE_PWR_ENV):
+        sys.exit("ABORT: %s=1 with %s=1: the idle-power controller's address rewrite and GT power-"
+                 "down target the single PP core `aur`, which a phase 3 card does not have"
+                 % (TP_LINK_ENV, IDLE_PWR_ENV))
     if lv and clk_core_mhz(env) < TP_LINK_MIN_MHZ:
         sys.exit("ABORT: %s=1 needs %s >= %d (got %d): the Aurora RX side has no tready, so a "
                  "tp_link slower than the 161.13 MHz user clock overflows the lane FIFO (plan D1)"
@@ -926,8 +955,41 @@ def idle_pwr_addr(L, env=None):
     return out
 
 
+def tp_link_transform(body, P, env=None):
+    """JC_TP_LINK's edits to the rendered block design, each at an anchor that must appear once:
+    axil2eng's next MI to tpl/s_ctl, its address (TP_CTL_BASE, 4K) and the segment count, and the
+    card face after the card."""
+    if not tp_link(env):
+        return body
+    b = list(body)
+    sp = "%s/%s" % (CTL_CELL, CTL_AXIL_INTF)
+
+    def anchor(line):
+        if b.count(line) != 1:
+            sys.exit("ABORT: JC_TP_LINK anchor found %d times: %s" % (b.count(line), line))
+        return b.index(line)
+    i = anchor("set_property CONFIG.NUM_MI %d [get_bd_cells axil2eng]" % (TOK_CTL_MI + 1))
+    b[i] = "set_property CONFIG.NUM_MI %d [get_bd_cells axil2eng]" % (TOK_CTL_MI + 2)
+    i = anchor("connect_bd_intf_net [get_bd_intf_pins axil2eng/M%02d_AXI] [get_bd_intf_pins %s/s_ctl]"
+               % (TOK_CTL_MI, TOK_CELL))
+    b[i + 1:i + 1] = ["# JC_TP_LINK: the TP link cell's host registers on the next MI",
+                      "connect_bd_intf_net [get_bd_intf_pins axil2eng/M%02d_AXI] [get_bd_intf_pins %s/s_ctl]"
+                      % (TOK_CTL_MI + 1, TP_CELL)]
+    i = anchor("assign_bd_address -offset 0x%08X -range 64K -target_address_space "
+               "[get_bd_addr_spaces %s] [get_bd_addr_segs {%s/s_ctl/reg0}]" % (TOK_CTL_BASE, sp, TOK_CELL))
+    b[i + 1:i + 1] = ["assign_bd_address -offset 0x%08X -range 4K -target_address_space "
+                      "[get_bd_addr_spaces %s] [get_bd_addr_segs {%s/s_ctl/reg0}]" % (TP_CTL_BASE, sp, TP_CELL)]
+    chk = [k for k, l in enumerate(b) if l.startswith("foreach {sp want} {") and (" %s 4 " % sp) in l]
+    if len(chk) != 1:
+        sys.exit("ABORT: JC_TP_LINK segment-count anchor found %d times" % len(chk))
+    b[chk[0]] = b[chk[0]].replace(" %s 4 " % sp, " %s 5 " % sp)
+    i = anchor("# ---- address map ------------------------------------------------------------------")
+    b[i:i] = tp_late_lines(P)
+    return b
+
+
 def n_module_refs(env=None):
-    return N_MODULE_REFS + (1 if idle_pwr(env) else 0)
+    return N_MODULE_REFS + (1 if idle_pwr(env) else 0) + (1 if tp_link(env) else 0)
 
 
 # bclk (plan 2026-11-23-b-lanes-nwide Task 16): the split B's block clock, clk_wiz_a's
@@ -1029,7 +1091,7 @@ def aurora_core_ports():
     return out
 
 
-def link_lines(env=None, mhz=CLK_CORE_DEFAULT):
+def link_lines(env=None, mhz=CLK_CORE_DEFAULT, P=None):
     """tok, gtgclk, aur and the ties. Emitted BEFORE the seam block, which then connects
     axil2eng's new MI to tok/s_host instead of fk33_seam_0/s_axi (render_tcl)."""
     rate, T = link_rate(), aurora_ties
@@ -1190,6 +1252,199 @@ def link_lines(env=None, mhz=CLK_CORE_DEFAULT):
         "puts \"JCCARD_BD %s inputs=$_nin open=[llength $_open] $_open\"" % AUR_CELL,
         "if {[llength $_open]} { error \"JCCARD_BD FAIL: %s inputs with no net: $_open\" }" % AUR_CELL,
     ]
+    if tp_link(env):
+        i = L.index("create_bd_cell -type ip -vlnv %s %s" % (AUR_VLNV, AUR_CELL))
+        if P is None:
+            sys.exit("ABORT: link_lines under JC_TP_LINK needs the gen_pcieep module (P)")
+        L = L[:i] + tp_core_lines(P, mhz, rate)
+    return L
+
+
+# ==== TP phase 3: the card link cell and eight Aurora cores (plan 2026-12-05-jc-tp-phase3 Task 7) ===
+# Under JC_TP_LINK=1 the single PP core `aur` is NOT emitted (GT channel 0 is the TP link's; tok is
+# built HAS_LINK false, its link inputs tied), and the BD gets:
+#   tpl (rtl/jc_tp_top.vhd)  tp_card_link + the host register page on axil2eng's next MI at
+#                            TP_CTL_BASE (4K) + the cores' resets; its card face joins the card's
+#                            36 TP face pins (tp_tx_*, err_tp, tpl_*) name for name
+#   aurtp0..aurtp7           Aurora 64B66B, 1 lane, TX/RX_Simplex, core k on GTYE4_CHANNEL_X0Y<2k>
+#                            (aurora_cfg.tcl JC_TP_CORES); cores 2q at SupportLevel 1 own quad q's
+#                            GTYE4_COMMON and user clock, cores 2q+1 at SupportLevel 0 take both
+#                            (MEASURED by IP generation, tp1-ledger ninth agent)
+TP_MODULE, TP_CELL = "jc_tp_top", "tpl"
+TP_AUR = "aurtp%d"
+TP_NCORE = 4 * 2
+TP_CTL_BASE = 0x00030000
+TP_FACE_RE = re.compile(r"^\s+((?:tp_tx_\w+)|err_tp|(?:tpl_\w+))\s*:\s*(in|out)\b", re.M)
+TP_FACE_N = 36
+# the Aurora pins an SL0 core takes from its quad's SL1 core: (SL1 output pattern, SL0 input pattern);
+# the quad index in the QPLL pin names is matched by glob and must match exactly one pin each side
+TP_SHARE = (("gt_refclk1_out", "refclk1_in"), ("user_clk_out", "user_clk"),
+            ("sync_clk_out", "sync_clk"), ("mmcm_not_locked_out", "mmcm_not_locked"),
+            ("gt_qpllclk_quad*_out", "gt_qpllclk_quad*_in"),
+            ("gt_qpllrefclk_quad*_out", "gt_qpllrefclk_quad*_in"),
+            ("gt_qplllock_quad*_out", "gt_qplllock_quad*_in"),
+            ("gt_qpllrefclklost_quad*_out", "gt_qpllrefclklost_quad*"))
+# tok's link inputs under HAS_LINK false: tied (user_clk gets init_clk, a running clock)
+TP_TOK_TIES = (("m_axis_tx_tready", 1), ("s_axis_rx_tdata", 64), ("s_axis_rx_tkeep", 8),
+               ("s_axis_rx_tlast", 1), ("s_axis_rx_tvalid", 1), ("tx_channel_up", 1),
+               ("rx_channel_up", 1), ("gt_pll_lock", 1))
+
+
+def tp_face(path=None):
+    """[(name, dir)] of fk33_llama_top's TP face, read from the card top (the card wrapper exports
+    exactly these under FK33_TP_LINK)."""
+    path = path or os.path.join(REPO, "rtl", "fk33_llama_top.vhd")
+    ports = TP_FACE_RE.findall(open(path).read())
+    if len(ports) != TP_FACE_N:
+        sys.exit("ABORT: %s has %d TP face ports, expected %d" % (path, len(ports), TP_FACE_N))
+    return ports
+
+
+def tp_gaddr_w(P):
+    """tp_tx_gaddr's width on the card: VN_W - clog2(LANES), VN_W = maximum(13, clog2(REGMAX+1))."""
+    return max(13, P.MODEL_REGMAX.bit_length()) - 3
+
+
+def tp_core_lines(P, mhz, rate):
+    """Replaces the `aur` block of link_lines under JC_TP_LINK: tok's ties, tpl, eight cores."""
+    T = aurora_ties
+    L = [
+        "# ---- TP phase 3 (JC_TP_LINK=1): no PP core; tok without its link; tpl and eight cores ----",
+        "set_property CONFIG.HAS_LINK {false} [get_bd_cells %s]" % TOK_CELL,
+        "jcc_want %s HAS_LINK false" % TOK_CELL,
+        _c("%s/init_clk" % GTG_CELL, "%s/init_clk" % TOK_CELL),
+        _c("%s/init_clk" % GTG_CELL, "%s/user_clk" % TOK_CELL),
+        _c("%s/locked" % GTG_CELL, "%s/gtg_locked" % TOK_CELL),
+    ]
+    for name, w in TP_TOK_TIES:
+        cell = "tie_tok_%s" % name
+        L += ["create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 %s" % cell,
+              "set_property -dict [list CONFIG.CONST_WIDTH {%d} CONFIG.CONST_VAL {0}] [get_bd_cells %s]"
+              % (w, cell),
+              _c("%s/dout" % cell, "%s/%s" % (TOK_CELL, name))]
+    L += [
+        "create_bd_cell -type module -reference %s %s" % (TP_MODULE, TP_CELL),
+        "set_property -dict [list CONFIG.CLK_MHZ {%d} CONFIG.GADDR_W {%d}] [get_bd_cells %s]"
+        % (mhz, tp_gaddr_w(P), TP_CELL),
+        "foreach {k v} {CLK_MHZ %d GADDR_W %d} { jcc_want %s $k $v }" % (mhz, tp_gaddr_w(P), TP_CELL),
+        "foreach i {s_ctl %s %s} {" % (" ".join("m_axis_tx%d" % k for k in range(TP_NCORE)),
+                                       " ".join("s_axis_rx%d" % k for k in range(TP_NCORE))),
+        "  if {[llength [get_bd_intf_pins -quiet %s/$i]] != 1} {" % TP_CELL,
+        "    error \"JCCARD_TP_LINK FAIL: no inferred interface %s/$i\"" % TP_CELL,
+        "  }",
+        "}",
+        _c(CORE_CLK, "%s/aclk" % TP_CELL),
+        "if {[get_property TYPE [get_bd_pins %s/arst]] eq \"rst\"} {" % TP_CELL,
+        "  set_property CONFIG.POLARITY ACTIVE_HIGH [get_bd_pins %s/arst]" % TP_CELL,
+        "}",
+        _c(CORE_RST, "%s/arst" % TP_CELL),
+        _c("%s/init_clk" % GTG_CELL, "%s/init_clk" % TP_CELL),
+        _c("%s/locked" % GTG_CELL, "%s/gtg_locked" % TP_CELL),
+    ]
+    for k in range(TP_NCORE):
+        cell, sl1 = TP_AUR % k, TP_AUR % (k - k % 2)
+        L += [
+            "create_bd_cell -type ip -vlnv %s %s" % (AUR_VLNV, cell),
+            "set _acfg [jc_tp_aurora_config %d %s card]" % (k, rate),
+            "set_property -dict $_acfg [get_bd_cells %s]" % cell,
+            "jc_tp_aurora_refclk [get_bd_cells %s] %d" % (cell, k),
+            "jc_aurora_check [get_bd_cells %s] $_acfg" % cell,
+            "if {abs([get_property CONFIG.C_INIT_CLK [get_bd_cells %s]] - 1250.0 / [get_property CONFIG.INIT_DIV [get_bd_cells %s]]) > 0.001} {"
+            % (cell, GTG_CELL),
+            "  error \"JCCARD_TP_LINK FAIL: %s C_INIT_CLK does not match %s INIT_DIV\"" % (cell, GTG_CELL),
+            "}",
+            "make_bd_intf_pins_external [get_bd_intf_pins %s/GT_SERIAL_TX]" % cell,
+            "set_property name gt_tx%d [get_bd_intf_ports GT_SERIAL_TX_0]" % k,
+            "make_bd_intf_pins_external [get_bd_intf_pins %s/GT_SERIAL_RX]" % cell,
+            "set_property name gt_rx%d [get_bd_intf_ports GT_SERIAL_RX_0]" % k,
+        ]
+        if k % 2 == 0:
+            q = k // 2
+            L += [
+                "make_bd_intf_pins_external [get_bd_intf_pins %s/GT_DIFF_REFCLK1]" % cell,
+                "set_property name gt_refclk%d [get_bd_intf_ports GT_DIFF_REFCLK1_0]" % q,
+                "set_property CONFIG.FREQ_HZ 156250000 [get_bd_intf_ports gt_refclk%d]" % q,
+            ]
+        else:
+            L += ["# %s (SupportLevel 0) takes %s's COMMON, refclk and user clock" % (cell, sl1),
+                  "foreach {o i} {%s} {" % " ".join("%s %s" % s for s in TP_SHARE),
+                  "  set po [get_bd_pins -quiet %s/$o]" % sl1,
+                  "  set pi [get_bd_pins -quiet %s/$i]" % cell,
+                  "  if {[llength $po] != 1 || [llength $pi] != 1} {",
+                  "    error \"JCCARD_TP_LINK FAIL: %s/$o ([llength $po]) -> %s/$i ([llength $pi]), want one each\""
+                  % (sl1, cell),
+                  "  }",
+                  "  connect_bd_net $po $pi",
+                  "}"]
+        L += [
+            "connect_bd_intf_net [get_bd_intf_pins %s/m_axis_tx%d] [get_bd_intf_pins %s/USER_DATA_S_AXIS_TX]"
+            % (TP_CELL, k, cell),
+            "connect_bd_intf_net [get_bd_intf_pins %s/USER_DATA_M_AXIS_RX] [get_bd_intf_pins %s/s_axis_rx%d]"
+            % (cell, TP_CELL, k),
+            _c("%s/user_clk_out" % sl1, "%s/aur%d_user_clk" % (TP_CELL, k)),
+            _c("%s/init_clk" % GTG_CELL, "%s/init_clk" % cell),
+            _c("%s/tx_channel_up" % cell, "%s/aur%d_tx_up" % (TP_CELL, k)),
+            _c("%s/rx_channel_up" % cell, "%s/aur%d_rx_up" % (TP_CELL, k)),
+            _c("%s/aur%d_reset_pb" % (TP_CELL, k), "%s/tx_reset_pb" % cell),
+            _c("%s/aur%d_reset_pb" % (TP_CELL, k), "%s/rx_reset_pb" % cell),
+            _c("%s/aur_pma_init" % TP_CELL, "%s/pma_init" % cell),
+        ]
+    # every other Aurora input: ONE tie cell per port, on every core that has the pin
+    L += ["# Every other Aurora input, tied from hw/jc/link/aurora_ties.py, one tie per port on every",
+          "# core that has the pin (the SL0 cores lack some); gt_txpolarity 0 on all eight (MEASURED",
+          "# lane map: polarity 0)."]
+    cells = " ".join(TP_AUR % k for k in range(TP_NCORE))
+    for name, d, w in aurora_core_ports():
+        if d != "in" or name in T.MAPPED or name.startswith("s_axi_"):
+            continue
+        v = T.tie_value(name, w or 1, 1)
+        if v is None:
+            sys.exit("ABORT: Aurora input %s is not in hw/jc/link/aurora_ties.py" % name)
+        cell = "tie_tp_%s" % name
+        L += ["create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 %s" % cell,
+              "set_property -dict [list CONFIG.CONST_WIDTH {%d} CONFIG.CONST_VAL {0x%X}] [get_bd_cells %s]"
+              % (w or 1, int(v, 2), cell),
+              "foreach c {%s} {" % cells,
+              "  if {[llength [get_bd_pins -quiet $c/%s]] == 1 && ![llength [get_bd_nets -quiet -of_objects [get_bd_pins $c/%s]]]} {"
+              % (name, name),
+              "    connect_bd_net [get_bd_pins %s/dout] [get_bd_pins $c/%s]" % (cell, name),
+              "  }",
+              "}"]
+    L += [
+        "# THE ORACLE FOR THE CORES: every input pin of each core carries a net, except the members",
+        "# of the interfaces connected as interfaces; the DRP slave must not exist (drp_mode Disabled).",
+        "foreach c {%s} {" % cells,
+        "  if {[get_property CONFIG.drp_mode [get_bd_cells $c]] ne \"Disabled\"} {",
+        "    error \"JCCARD_TP_LINK FAIL: $c drp_mode [get_property CONFIG.drp_mode [get_bd_cells $c]], the ties assume Disabled\"",
+        "  }",
+        "  set _open {}",
+        "  foreach p [get_bd_pins -of_objects [get_bd_cells $c] -filter {DIR == I}] {",
+        "    set n [file tail $p]",
+        "    if {[llength [get_bd_nets -quiet -of_objects $p]]} { continue }",
+        "    if {$n in {gt_refclk1_p gt_refclk1_n rxp rxn s_axi_tx_tdata s_axi_tx_tkeep s_axi_tx_tlast s_axi_tx_tvalid}} { continue }",
+        "    lappend _open $n",
+        "  }",
+        "  if {[llength $_open]} { error \"JCCARD_TP_LINK FAIL: $c inputs with no net: $_open\" }",
+        "}",
+        "puts \"JCCARD_TP_LINK cores=%d sl1=%s\"" % (TP_NCORE, " ".join(TP_AUR % k for k in range(0, TP_NCORE, 2))),
+    ]
+    return L
+
+
+def tp_late_lines(P):
+    """After the card: the card's TP face to tpl's, name for name, every pin present on both."""
+    face = tp_face()
+    L = ["",
+         "# ---- TP phase 3: the card's TP face (fk33_card under FK33_TP_LINK) to tpl ---------------",
+         "foreach n {%s} {" % " ".join(n for n, _ in face),
+         "  set a [get_bd_pins -quiet %s/$n]" % P.CARD_CELL,
+         "  set b [get_bd_pins -quiet %s/$n]" % TP_CELL,
+         "  if {[llength $a] != 1 || [llength $b] != 1} {",
+         "    error \"JCCARD_TP_LINK FAIL: face pin $n: card [llength $a], tpl [llength $b]\"",
+         "  }",
+         "  connect_bd_net $a $b",
+         "}",
+         "puts \"JCCARD_TP_LINK face=%d\"" % len(face)]
     return L
 
 
@@ -1995,7 +2250,7 @@ def render_tcl(P, mhz, env=None):
     body += jtag_hbm_lines(env)
     body += ctl_lines()
     body += eng_lines(P, env)
-    body += link_lines(env, mhz)
+    body += link_lines(env, mhz, P)
     seam = P._seam_block(one_clock=True)
     hook = "                    [get_bd_intf_pins %s/s_axi]" % P.SEAM_CELL
     if seam.count(hook) != 1:
@@ -2009,6 +2264,7 @@ def render_tcl(P, mhz, env=None):
     body += idle_pwr_addr(addr_lines(P), env)
     body += check_lines(P, env)
     body = idle_pwr_transform(body, P, mhz, env)
+    body = tp_link_transform(body, P, env)
     return ("\n".join(head) + "\n" + stamp_block("#", env) + "\n".join(body) + "\n")
 
 
@@ -2043,6 +2299,18 @@ def render_xdc(env=None):
         "set_property CLOCK_DEDICATED_ROUTE BACKBONE "
         "[get_nets -of_objects [get_pins -hier -filter {NAME =~ %s/CLKIN1}]]" % GTG_MMCM_PAT,
     ]
+    if tp_link(env):
+        # JC_TP_LINK: four quads' refclk pins in place of the single core's (the MMCM lines stay)
+        k = code2.index("set_property PACKAGE_PIN %s [get_ports gt_refclk_clk_p]" % pp)
+        tpp = tp_refclk_pins()
+        code2[k - 4:k + 2] = (
+            ["# TP phase 3 (JC_TP_LINK): each quad's SupportLevel-1 core's nominal refclk, MGTREFCLK0 of",
+             "# quad X0Y<q> (aurora_cfg.tcl JC_TP_REFCLK_PINS, MEASURED from Xilinx's BSDL). UNDRIVEN on",
+             "# the board: the gtg ECO moves each quad's running QPLL to GTGREFCLK; these pins only give",
+             "# the IBUFDS_GTE4s legal sites."]
+            + sum((["set_property PACKAGE_PIN %s [get_ports gt_refclk%d_clk_p]" % (tpp[q][0], q),
+                    "create_clock -name gt_refclk%d -period 6.400 [get_ports gt_refclk%d_clk_p]" % (q, q)]
+                   for q in sorted(tpp)), []))
     out += code2
     if sysmon_on(env):
         out += [
@@ -2056,12 +2324,13 @@ def render_xdc(env=None):
 
 
 def render_top(env=None):
+    gtp = gt_top_ports(env)
     w = max(len(n) for n, _ in TOP_PORTS + [(p, d) for _, d, p, _ in CTL_JTAG]
-            + [(n, d) for n, d, _ in GT_TOP_PORTS])
+            + [(n, d) for n, d, _ in gtp])
 
     def gt(indent):
         return [indent + "%-*s : %-3s %s" % (w, n, d, "std_logic_vector(0 downto 0)" if wd else "std_logic")
-                for n, d, wd in GT_TOP_PORTS]
+                for n, d, wd in gtp]
     L = [
         "-- hw/jc/card/jc_card_top.vhd -- GENERATED by hw/jc/card/gen_jc_card.py.",
         "-- DO NOT HAND-EDIT; edit the generator.",
@@ -2097,7 +2366,7 @@ def render_top(env=None):
                "    port map(" + ",\n             ".join(maps) + ");", ""]
     bmaps = (["%s => %s" % (n, n) for n, _ in TOP_PORTS]
              + ["%s => %s" % (p, p) for _, _, p, _ in CTL_JTAG]
-             + ["%s => %s" % (n, n) for n, _, _ in GT_TOP_PORTS])
+             + ["%s => %s" % (n, n) for n, _, _ in gtp])
     L2 += ["  u_bd : %s_wrapper" % BD_NAME,
            "    port map(" + ",\n             ".join(bmaps) + ");",
            "end architecture;"]

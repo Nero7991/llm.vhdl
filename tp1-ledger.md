@@ -938,3 +938,63 @@ the end is exact.
   core, M3 write strobes ignored, M4 START never pulses ("running after START"), M5 LINK tx/rx
   swapped, M6 resets not held while gtg is unlocked ("resets while gtg unlocked").
   check_elab_rows ELABROWS PASS (no boolean generic added).
+
+## 2026-12-05 (ninth agent): phase 3 Task 7, part 3: the card face, the eight cores, the checks
+
+- The card face: tools/gen_cardtop.py now makes only the phase 1 RX observation ports (tp_rx_*, 6)
+  internal; the TX tap (tp_tx_*, 7), err_tp and the 28 tpl_* stay PORTS of rtl/fk33_llama_top.vhd
+  (regenerated, exit 0, `--check --bench` OK; tb_fk33_cardtop_ident unchanged).
+  tools/gen_bd_wrapper.py gains `--omit-out PORT` (an output left open; inputs refused; unknown
+  refused).  hw/fk33/gen_fk33_card.py reads the 36-port face from the card top and OMITS every one
+  (`--omit` / `--omit-out`) unless FK33_TP_LINK=1, where it exports them (VN_W 14 and clog2(LANES) 3
+  given as consts for the widths: tp_tx_gaddr 11 bits).  MEASURED: every hash pin in
+  test_gen_fk33_card.py still passes (levers-off, every lever card, the phase 1 TP card
+  64930de9394fc6df) and `gen_fk33_card.py --check` OK on the committed 9B wrapper; the TP_LINK
+  wrapper exports exactly the 36 at rtl/jc_tp_top.vhd's widths, opposite directions (test).
+  test_without_omit_the_b_clocks_are_exported's helper now drops only the --omit before a dropped
+  port (it dropped every --omit token, leaving the face's port names as stray arguments).
+- Ruling: the TP face goes THROUGH the card wrapper into a BD cell, not a tp_card_link instance
+  inside fk33_llama_top.  Why: the host registers need an AXI-Lite slave on axil2eng, which a BD
+  cell has and the card top has not; the face omission keeps every non-TP wrapper byte-identical.
+  Cost if wrong: 36 BD nets and one module reference.
+- rtl/jc_tok_top.vhd: generic HAS_LINK (default true, passed to tok_loop; tok_loop*.vhd untouched).
+- gen_jc_card.py under JC_TP_LINK (link_lines cuts at the `aur` cell and emits tp_core_lines;
+  tp_link_transform after idle_pwr_transform): tok HAS_LINK false (read back), its link inputs tied
+  (user_clk from init_clk); `tpl` (jc_tp_top, CLK_MHZ = clk_core, GADDR_W 11, read back; its 17
+  interfaces checked inferred); aurtp0..7 configured by aurora_cfg.tcl jc_tp_aurora_config (core k
+  on X0Y<2k>, SupportLevel 1 on even k, 0 on odd, no C_GT_LOC), refclk MGTREFCLK0 of its own quad
+  (read back), GT_SERIAL_TX/RX external as gt_tx<k> / gt_rx<k>, the SL1 cores' GT_DIFF_REFCLK1 as
+  gt_refclk<q>; each SL0 core takes refclk1_in, user_clk, sync_clk, mmcm_not_locked and the four
+  gt_qpll*_quad* pins from its quad's SL1 core (exactly one pin each side, else refused); every core's
+  user clock is its quad's SL1 user_clk_out; channel_up, reset_pb, pma_init to tpl; every other input
+  tied from aurora_ties.py (one tie per port on every core that has the pin), and an oracle refusing
+  any core input without a net or a drp_mode other than Disabled; axil2eng NUM_MI 5, tpl/s_ctl at
+  0x30000 (4K), segment count 5; after the card, the 36 face nets name for name (each pin present on
+  both cells, else refused); module references +1.  jc_card_top.vhd: 32 GT data ports + 8 refclk
+  ports; jc_card.xdc: the four refclk pins AK38 / AF38 / AD38 / AB38 (MGTREFCLK0P_124..127, MEASURED
+  from Xilinx's BSDL; the test re-reads the BSDL as its oracle).  JC_TP_LINK with JC_IDLE_PWR is
+  refused (Ruling: the idle-power rewrite and JC_GT_PD target `aur`, which a phase 3 card lacks;
+  the phase 1 card was built without idle power, PROVENANCE jc_idle_pwr=(unset)).
+- hw/jc/link/eco_aurora_gtg.tcl: ::JC_AUR_CELLS (a list) and ::JC_AUR_NCOMMON (exact count);
+  build_card.tcl passes the four SL1 cells and 4.  NOT TESTED (needs a netlist).
+- hw/jc/link/jc_link_timing.tcl: jlk_tp_clocks (each core's user clock from its rxf register; cores
+  2q / 2q+1 on one clock; each a GTYE4_CHANNEL TXOUTCLK clock), jlk_tp_cdc (per core the FIFO
+  pointers datapath-only + bus skew at min(aclk, user), the clear handshakes optional, ut_rst_s /
+  ur_rst_s at the user period, s_t / s_r / s_o at aclk's, plus tpl's i_rpb1 / i_pma1 into init_clk;
+  the set Task 8's OOC harness bounds), jlk_tp_allowed, jlk_tp_cdc_audit, jlk_tp_exc_audit.
+  build_card.tcl under the stamp (::tplink, read once at the top from the BD's GENSTAMP with a regex
+  anchored at both ends): the tok-link audit / bounds / post-route audit replaced by the TP ones
+  (the bounds refused below 8 x 9 + 2), the report_cdc allowed list extended by jlk_tp_allowed, the
+  TP sources added (TP_2008 VHDL-2008, jc_tp_top plain, read back), jcc_gt_loc_check through
+  jccard_levers.tcl jccard_gt_loc_verdict (eight channels X0Y0..14 even and four COMMONs X0Y0..3;
+  tclsh tests with teeth: a channel off the set, nine channels, a fifth COMMON, a quad without one),
+  and `JCCARD_TP_LINK_OK` printed only after the post-route audit's refusal.  The vivado-side
+  procs are NOT executed by any test (structural tests only), and the COMMON site names
+  GTYE4_COMMON_X0Y<q> are an ESTIMATE until a placed netlist reads them.
+- Stamp regex teeth: the test runs build_card's jcc_tp_link_on regex in tclsh on the REAL rendered
+  phase 3 BD (1), the phase 1 BD (0) and the phase 1 BD with a comment mentioning JC_TP_LINK=1 (0);
+  the unanchored mutant reads the decoy as 1.
+- Tests (MEASURED): hw/jc/card + hw/fk33/test_gen_fk33_card.py 678 pass, 4 fail (test_exactly_once,
+  the Task 8 Vivado; environmental).  Six test_jccard_post rows first failed on `$::tplink` in the
+  post-route section (their tclsh stubs run that section without the head): the post-route reads
+  are now `[info exists ::tplink] && $::tplink`, and the OK line names no full-flow-only variable.

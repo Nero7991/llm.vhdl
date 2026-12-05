@@ -303,16 +303,18 @@ def generate_rtl(src_text):
 TP_PORTS_START = "    -- TP_RES3's TX TAP (phase 3's hook for tp_link's TX buffer"
 TP_PORTS_END = "    err_tp        : out std_logic;\n"
 TP_SIG_ANCHOR = "  constant SHAPE_BC : shape_t := tp_bc_shape(SHAPE, TP_EMU);\n"
-# TP PHASE 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 6): llama_top's
-# TP_LINK ports (the card link wrapper's face) are internal signals on the card top for the
-# same reason; inputs keep their port defaults as the signals' initial values (idle), so a
-# card top without the wrapper is the levers-off top.  Task 7 wires rtl/tp_card_link.vhd to them.
-TPL_PORTS_START = "    -- TP_LINK's face (phase 3): the card link wrapper rtl/tp_card_link.vhd."
-TPL_PORTS_END = "    tpl_div_key     : out unsigned(31 downto 0);\n"
-TPL_NPORTS = 28
+# TP PHASE 3 (Task 6 made llama_top's TP_LINK ports internal signals here; Task 7 keeps them, the
+# TX tap and err_tp as PORTS, see strip_tp_ports).
+TP_RX_NPORTS = 6
 
 
 def strip_tp_ports(t):
+    """TP PHASE 3 (plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 7): only the RX
+    OBSERVATION ports (tp_rx_*, phase 1's bench view of an RX job's writes) become internal signals.
+    The TX tap, err_tp and the 28 TP_LINK ports stay PORTS of the card top: the Jungle Cat's link cell
+    (rtl/jc_tp_top.vhd, the BD's `tpl`) reaches them through the card wrapper, which exports them
+    only under FK33_TP_LINK (hw/fk33/gen_fk33_card.py TP_FACE; every other wrapper omits them, so
+    its bytes and hash pins do not move)."""
     import re
     if t.count(TP_PORTS_START) != 1 or t.count(TP_PORTS_END) != 1:
         sys.stderr.write("gen_cardtop: ANCHOR TP ports (start %d, end %d), expected 1 and 1\n"
@@ -325,36 +327,20 @@ def strip_tp_ports(t):
     if len(sigs) != 14:
         sys.stderr.write("gen_cardtop: the TP port block has %d ports, expected 14\n" % len(sigs))
         sys.exit(2)
-    decl = ("  -- llama_top's TP_RES3 ports, internal on the card top (tools/gen_cardtop.py "
+    rx = [(n, ty) for n, ty in sigs if n.startswith("tp_rx_")]
+    if len(rx) != TP_RX_NPORTS:
+        sys.stderr.write("gen_cardtop: the TP block has %d tp_rx_ ports, expected %d\n"
+                         % (len(rx), TP_RX_NPORTS))
+        sys.exit(2)
+    kept = block
+    for n, ty in rx:
+        line = re.search(r"^\s+%s\s*: out .+;\n" % re.escape(n), kept, re.M)
+        kept = kept[:line.start()] + kept[line.end():]
+    decl = ("  -- llama_top's TP_RES3 RX observation ports, internal on the card top (tools/gen_cardtop.py "
             "strip_tp_ports)\n"
-            + "".join("  signal %s : %s;\n" % (n, ty.strip()) for n, ty in sigs))
-    t = t[:i] + t[j:]
-    t = sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP signal declarations")
-    return strip_tpl_ports(t)
-
-
-def strip_tpl_ports(t):
-    import re
-    if t.count(TPL_PORTS_START) != 1 or t.count(TPL_PORTS_END) != 1:
-        sys.stderr.write("gen_cardtop: ANCHOR TP_LINK ports (start %d, end %d), expected 1 and 1\n"
-                         % (t.count(TPL_PORTS_START), t.count(TPL_PORTS_END)))
-        sys.exit(2)
-    i = t.index(TPL_PORTS_START)
-    j = t.index(TPL_PORTS_END) + len(TPL_PORTS_END)
-    block = t[i:j]
-    ports = re.findall(r"^\s+(tpl_\w+)\s*: (in|out)\s+(.+?)(?:\s*:=\s*(.+))?;$", block, re.M)
-    if len(ports) != TPL_NPORTS:
-        sys.stderr.write("gen_cardtop: the TP_LINK port block has %d ports, expected %d\n"
-                         % (len(ports), TPL_NPORTS))
-        sys.exit(2)
-    decl = "  -- llama_top's TP_LINK ports, internal on the card top (tools/gen_cardtop.py strip_tpl_ports)\n"
-    for n, d, ty, dv in ports:
-        if d == "in":
-            decl += "  signal %s : %s := %s;\n" % (n, ty.strip(), dv.strip())
-        else:
-            decl += "  signal %s : %s;\n" % (n, ty.strip())
-    t = t[:i] + t[j:]
-    return sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP_LINK signal declarations")
+            + "".join("  signal %s : %s;\n" % (n, ty.strip()) for n, ty in rx))
+    t = t[:i] + kept + t[j:]
+    return sub_once(t, TP_SIG_ANCHOR, decl + TP_SIG_ANCHOR, "TP signal declarations")
 
 
 D12_PORT_OLD = """    err_e_coll    : out std_logic    -- OP_E_COLL issued at NCARDS=1
