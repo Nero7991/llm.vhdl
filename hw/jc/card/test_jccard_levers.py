@@ -637,3 +637,80 @@ def test_n2_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path
     mut.write_text(src.replace(anchor, "{synthesizing module '([^']+)'}"))
     c = _n2(tmp_path, 1, _real_n2(open(_REAL_N2_OFF).read()), tcl=str(mut))
     assert not c["gdn_job_seq.BG"][1], c
+
+
+# ---- plan 2026-12-03-jc-tp-phase1 Task 15: the TP phase 1 lever's build-log check -------------
+_REAL_TP_OFF = os.path.join(DATA, "vds_jccard_n2a_tp_off.txt")
+_TP_NAMES = ("fk33_llama_top.TP_RES3", "fk33_llama_top.TP_EMU", "seq_vec_res.RES3")
+
+
+def _tp(tmp_path, tp, text, tcl=None):
+    f = tmp_path / "tp.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", tcl or TCL, "tp_checks", str(tp), str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_TP_NAMES), out
+    return out
+
+
+def _real_tp(text, tp="1"):
+    """The real jccard_n2a trace with the TP bind lines as a tree with the generics prints them:
+    under fk33_llama_top (after B_BG_MOVE) and seq_vec_res (after STRICT, its last)."""
+    def put(t, mod, after, line):
+        i = t.index("] synthesizing module '%s'" % mod)
+        j = t.index(after, i)
+        return t[:j + len(after)] + line + t[j + len(after):]
+    text = put(text, "fk33_llama_top", "\tParameter B_BG_MOVE bound to: 1 - type: bool \n",
+               "\tParameter TP_RES3 bound to: %s - type: bool \n"
+               "\tParameter TP_EMU bound to: %s - type: bool \n" % (tp, tp))
+    text = put(text, "seq_vec_res", "\tParameter STRICT bound to: 1 - type: bool \n",
+               "\tParameter RES3 bound to: %s - type: bool \n" % tp)
+    return text
+
+
+def test_tp_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_TP_OFF).read()
+    assert "done synthesizing module 'seq_vec_res'" in text
+    c = _tp(tmp_path, 0, text)
+    assert all(v[1] for v in c.values()), c
+    c = _tp(tmp_path, 1, text)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_tp_shaped_on_trace_passes_on_and_is_refused_off(tmp_path):
+    on = _real_tp(open(_REAL_TP_OFF).read())
+    c = _tp(tmp_path, 1, on)
+    assert all(v[1] for v in c.values()), c
+    c = _tp(tmp_path, 0, on)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_tp_shaped_tree_with_generics_at_zero_passes_off(tmp_path):
+    c = _tp(tmp_path, 0, _real_tp(open(_REAL_TP_OFF).read(), "0"))
+    assert all(v[1] for v in c.values()), c
+
+
+def test_tp_each_module_is_its_own_check(tmp_path):
+    # the top bound on but seq_vec_res's RES3 off (a generic not threaded through): refused there
+    mixed = _real_tp(open(_REAL_TP_OFF).read()).replace(
+        "\tParameter RES3 bound to: 1 - type: bool \n", "\tParameter RES3 bound to: 0 - type: bool \n")
+    c = _tp(tmp_path, 1, mixed)
+    assert c["fk33_llama_top.TP_RES3"][1] and c["fk33_llama_top.TP_EMU"][1], c
+    assert not c["seq_vec_res.RES3"][1], c
+
+
+def test_tp_teeth_the_unanchored_module_regex_would_count_the_done_line(tmp_path):
+    # attribution control: with the `] synthesizing module` anchor dropped, seq_vec_res's done
+    # line opens a second (empty) elaboration and the lever-on check must refuse it
+    src = open(TCL).read()
+    anchor = "{\\] synthesizing module '([^']+)'}"
+    assert src.count(anchor) == 1
+    mut = tmp_path / "mut.tcl"
+    mut.write_text(src.replace(anchor, "{synthesizing module '([^']+)'}"))
+    c = _tp(tmp_path, 1, _real_tp(open(_REAL_TP_OFF).read()), tcl=str(mut))
+    assert not c["seq_vec_res.RES3"][1], c

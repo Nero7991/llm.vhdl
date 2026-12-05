@@ -1348,3 +1348,75 @@ def test_n2_build_card_checks_the_trace_before_levers_ok():
     i = t.index("jccard_n2_lever_checks $_n2bg $logtxt")
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
     assert i < j < t.index('puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg')
+
+
+# ---- plan 2026-12-03-jc-tp-phase1 Task 14: JC_TP_LEVERS ---------------------------------------
+_N2_ON = dict(_N1_NORM, JC_BW_LEVERS="1", JC_CW_LEVERS="1", JC_AH_LEVERS="1", JC_BG_LEVERS="1")
+
+
+def _dry_tp(root, env):
+    e = dict(env)
+    for k in ("JC_SWG_LEVERS", "JC_NORM_LEVERS", "JC_BG_LEVERS", "JC_TP_LEVERS") + _N1_KNOBS:
+        e.setdefault(k, "")
+    return _dry_env(root, e)
+
+
+def test_tp_lever_reaches_the_generators_with_its_plan_line_and_the_half_model(tmp_path):
+    r = _dry_tp(str(tmp_path / "a"), dict(_N2_ON, JC_TP_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_TP_LEVERS JC_TP_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1 "
+                     r"check=every_occurrence\(refuse\) seq_vec_res=RES3:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_MODEL=QWEN38_27B_TP2 .*FK33_BG_LEVERS=1 FK33_TP_LEVERS=1 "
+                     r"python3 hw/fk33/gen_fk33_card\.py", r.stdout), r.stdout
+
+
+def test_tp_lever_off_keeps_the_27b_model_and_no_plan(tmp_path):
+    r = _dry_tp(str(tmp_path / "c"), _N2_ON)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_TP_LEVERS JC_TP_LEVERS=\(unset\)$", r.stdout, re.M)
+    assert "JCCARD_TP_PLAN" not in r.stdout and "FK33_TP_LEVERS=1" not in r.stdout
+    assert re.search(r"FK33_MODEL=QWEN38_27B .*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert "QWEN38_27B_TP2" not in r.stdout
+
+
+def test_tp_lever_refusals(tmp_path):
+    for n, (env, msg) in enumerate((
+            (dict(_N1_NORM, JC_TP_LEVERS="1"), "JC_TP_LEVERS=1 needs JC_BG_LEVERS=1"),
+            ({"JC_TP_LEVERS": "1"}, "JC_TP_LEVERS=1 needs JC_BG_LEVERS=1"),
+            (dict(_N2_ON, JC_TP_LEVERS="2"), "JC_TP_LEVERS=2 is 0 or 1"))):
+        r = _dry_tp(str(tmp_path / ("r%d" % n)), env)
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL " + re.escape(msg), r.stdout,
+                                               re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+
+
+def test_tp_lever_unset_in_both_generator_commands_and_recorded(tmp_path):
+    r = _dry_tp(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_TP_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert re.search(r"-u FK33_TP_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout)
+    t = _run_card_text()
+    assert 'echo "jc_tp_levers=${JC_TP_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_TP_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t)
+
+
+def test_tp_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    i = t.index("foreach chk [jccard_tp_lever_checks $_tp $logtxt] {")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert i < j < t.index('puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp')
+
+
+
+def test_tp_lever_real_build_is_refused_until_the_image_plumbing_lands():
+    # STRUCTURAL ONLY, deliberately: a non-dry run_card.sh in a test would start a real build if
+    # the guard were missing (and needs vivado on PATH before it gets here).  The guard must
+    # sit inside the JC_TP_LEVERS=1 branch, apply to every non-dry, non-resume run, and come
+    # before the generator commands are built.
+    t = _run_card_text()
+    g = t.index('jccard_fail "JC_TP_LEVERS=1: the TP image plumbing')
+    assert t.rfind('if [ "${JC_TP_LEVERS:-0}" = 1 ]; then', 0, g) > t.rfind("\nfi\n", 0, g)
+    assert 'if [ "$DRY_RUN" != 1 ] && [ "$RESUME" != 1 ]; then' in t[t.rfind("\n", 0, g - 60):g]
+    assert g < t.index("GEN_FK33_CARD_CMD=(")

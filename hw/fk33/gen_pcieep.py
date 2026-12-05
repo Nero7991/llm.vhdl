@@ -1379,7 +1379,9 @@ def _refuse_card_levers_mismatch(env=None):
     # the same way.
     for lv, what in (("FK33_BW_LEVERS", "unit B's adapter on the group ports (B_GRP_WIDE)"),
                      ("FK33_CW_LEVERS", "unit C's adapter on the group ports (C_GRP_WIDE)"),
-                     ("FK33_BG_LEVERS", "unit B's background state movers (B_BG_MOVE)")):
+                     ("FK33_BG_LEVERS", "unit B's background state movers (B_BG_MOVE)"),
+                     # plan 2026-12-03-jc-tp-phase1 Task 12: the TP phase 1 lever the same way
+                     ("FK33_TP_LEVERS", "TP phase 1, single-die emulation (TP_RES3, TP_EMU)")):
         card_v = genstamp.value(rows, "env", lv, default=None)
         env_v = env.get(lv) or None
         if "1" in (card_v, env_v) and (env.get(JC_IMPORT_MARKER) or None) != "1":
@@ -5394,12 +5396,13 @@ def n1_levers_teeth():
     def _clean():
         e = {k: v for k, v in os.environ.items() if k not in STAMP_ENV_NAMES}
         for k in ("FK33_A_LEVERS", "FK33_B_LEVERS", "FK33_SWG_LEVERS", "FK33_NORM_LEVERS",
-                  "FK33_BW_LEVERS", "FK33_CW_LEVERS", "FK33_BG_LEVERS", JC_IMPORT_MARKER):
+                  "FK33_BW_LEVERS", "FK33_CW_LEVERS", "FK33_BG_LEVERS", "FK33_TP_LEVERS",
+                  JC_IMPORT_MARKER):
             e.pop(k, None)
         return e
 
     for lv, gen in (("FK33_BW_LEVERS", "B_GRP_WIDE"), ("FK33_CW_LEVERS", "C_GRP_WIDE"),
-                    ("FK33_BG_LEVERS", "B_BG_MOVE")):
+                    ("FK33_BG_LEVERS", "B_BG_MOVE"), ("FK33_TP_LEVERS", "TP_RES3")):
         tmp = tempfile.mkdtemp(prefix="n1leversteeth_")
         r = subprocess.run([sys.executable, me, "--emit-to", tmp],
                            env=dict(_clean(), **{lv: "1"}, **base),
@@ -5419,6 +5422,9 @@ def n1_levers_teeth():
         shutil.copytree(os.path.join(REPO, "hw", "fk33"), os.path.join(root, "hw", "fk33"),
                         ignore=shutil.ignore_patterns("results", "__pycache__"))
         lvs = {"FK33_B_LEVERS": "1", "FK33_SWG_LEVERS": "1", "FK33_NORM_LEVERS": "1", lv: "1"}
+        if lv == "FK33_TP_LEVERS":
+            # the TP lever is built on the N2 card at the TP die's half shape
+            lvs.update(FK33_BG_LEVERS="1", FK33_MODEL="QWEN38_27B_TP2")
         r = subprocess.run([sys.executable, os.path.join(root, "hw", "fk33", "gen_fk33_card.py")],
                            cwd=root, env=dict(_clean(), **lvs),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

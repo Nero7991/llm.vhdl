@@ -450,3 +450,63 @@ def test_n2_lever_attribution_control_renders():
     r = _gen("--check", **dict(_JC27_ABSN_BC, FK33_BG_LEVERS="1"))
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- plan 2026-12-03-jc-tp-phase1 Task 11: FK33_TP_LEVERS ------------------------------------
+# The TP phase 1 lever sits on top of the N2 card at the TP die's half shape.  Levers-off pins:
+# every N2 render above plus the N2 card itself (N1 card + FK33_BG_LEVERS=1), all with
+# FK33_TP_LEVERS unset, hashed from the generator BEFORE this change (tp1's base 568de9bb, in a
+# detached worktree of that commit, through its own helper; MEASURED 2026-12-03:
+# jc27_n2on 1aa4b336c3d6f538).
+_JC27_N2ON = dict(_JC27_ABSN_BC, FK33_BG_LEVERS="1")
+_TP_OFF_SHA = dict(_N2_OFF_SHA, jc27_n2on=("1aa4b336c3d6f538", _JC27_N2ON))
+_JC27_TP = dict(_JC27_N2ON, FK33_TP_LEVERS="1", FK33_MODEL="QWEN38_27B_TP2")
+
+
+@pytest.mark.parametrize("name", sorted(_TP_OFF_SHA))
+def test_tp_lever_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _TP_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "TP_RES3" not in text and "TP_EMU" not in text and "FK33_TP_LEVERS" not in text
+
+
+def test_tp_lever_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path):
+    # attribution control: a levers-off render that bound TP_RES3 alone fails the pin
+    got, text = _stamped_at(tmp_path, "B_BG_MOVE=true", extra=["--generic", "TP_RES3=true"],
+                            **_JC27_N2ON)
+    assert got != _TP_OFF_SHA["jc27_n2on"][0]
+    assert re.search(r"^\s+TP_RES3\s+=> true,$", text, re.M)
+
+
+def test_tp_lever_on_binds_both_generics_at_the_half_shape_and_stamps_only_then(tmp_path):
+    (tmp_path / "on").mkdir()
+    _, on = _stamped_at(tmp_path / "on", "SWG_REAL=true", **_JC27_TP)
+    assert re.search(r"^\s+TP_RES3\s+=> true,$", on, re.M)
+    assert re.search(r"^\s+TP_EMU\s+=> true,$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_TP_LEVERS\s*=\s*1$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_MODEL\s*=\s*QWEN38_27B_TP2$", on, re.M)
+    # the half shape's region size reaches the wrapper (REGMAX 8704 for QWEN38_27B_TP2)
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **_JC27_N2ON)
+    assert off != on
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(FK33_TP_LEVERS="1"), "FK33_TP_LEVERS=1 needs FK33_BG_LEVERS=1"),
+    (dict(_JC27_ABSN_BC, FK33_TP_LEVERS="1", FK33_MODEL="QWEN38_27B_TP2"),
+     "FK33_TP_LEVERS=1 needs FK33_BG_LEVERS=1"),
+    (dict(_JC27_N2ON, FK33_TP_LEVERS="1"), "FK33_TP_LEVERS=1 needs FK33_MODEL=QWEN38_27B_TP2"),
+    (dict(_JC27_N2ON, FK33_MODEL="QWEN38_27B_TP2"),
+     "FK33_MODEL=QWEN38_27B_TP2 without FK33_TP_LEVERS=1"),
+    (dict(_JC27_N2ON, FK33_TP_LEVERS="0"), "FK33_TP_LEVERS must be unset or 1"),
+], ids=["alone", "without_bg", "whole_model", "half_model_without_lever", "value_0"])
+def test_tp_lever_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_tp_lever_attribution_control_renders():
+    r = _gen("--check", **_JC27_TP)
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

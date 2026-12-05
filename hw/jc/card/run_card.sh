@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -347,6 +347,28 @@ for _n1 in BW CW AH BG; do
     jccard_fail "$_v=1 needs JC_NORM_LEVERS=1 (the N1 levers are built on top of the norm lever)"
   fi
 done
+# plan 2026-12-03-jc-tp-phase1 Task 14: TP, phase 1's single-die emulation (FK33_TP_LEVERS=1:
+# TP_RES3=true TP_EMU=true at FK33_MODEL=QWEN38_27B_TP2, the TP die's half shape), built on the N2
+# card.  A TP card runs ONLY a TP program (gen_layer_program --tp-emu) and its numerics are judged
+# by the spec's section 14 gate, not by bit identity with PP.
+[ "$RESUME" = 1 ] || echo "JCCARD_TP_LEVERS JC_TP_LEVERS=${JC_TP_LEVERS:-(unset)}"
+case "${JC_TP_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_TP_LEVERS=${JC_TP_LEVERS} is 0 or 1" ;; esac
+if [ "${JC_TP_LEVERS:-0}" = 1 ] && [ "${JC_BG_LEVERS:-0}" != 1 ]; then
+  jccard_fail "JC_TP_LEVERS=1 needs JC_BG_LEVERS=1 (the TP phase 1 lever is built on top of the N2 card)"
+fi
+FK33_MODEL_EFF=QWEN38_27B
+if [ "${JC_TP_LEVERS:-0}" = 1 ]; then
+  # THE TP CARD CANNOT RUN YET, so it is not built (tp1 ledger ruling, 2026-12-03): the TP
+  # program has 612 A jobs on die A (MEASURED, gen_layer_program --tp-emu) against A_N_JOBS 311
+  # and the 311-job descriptor arena, and the image tools (hbm_map's ordinal-doubled B/C arenas,
+  # pack_model_fk33's half tensors, pack_gdn_consts' sliced records) have no TP mode.  Remove
+  # this refusal in the change that lands them.  --dry-run still shows the plan.
+  if [ "$DRY_RUN" != 1 ] && [ "$RESUME" != 1 ]; then
+    jccard_fail "JC_TP_LEVERS=1: the TP image plumbing (A_N_JOBS >= 612, the descriptor arena, hbm_map ordinal doubling, TP packers) is not done; a TP bitstream could not run (tp1 open items)"
+  fi
+  FK33_MODEL_EFF=QWEN38_27B_TP2
+  echo "JCCARD_TP_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_EMU:1 check=every_occurrence(refuse) seq_vec_res=RES3:1"
+fi
 if [ "${JC_BG_LEVERS:-0}" = 1 ]; then
   echo "JCCARD_BG_PLAN generics=B_BG_MOVE:1 check=every_occurrence(refuse) gdn_bsplit=BG_MOVE:1 gdn_job_seq=BG:1"
 fi
@@ -460,6 +482,7 @@ else
     echo "jc_cw_levers=${JC_CW_LEVERS:-(unset)}"
     echo "jc_ah_levers=${JC_AH_LEVERS:-(unset)}"
     echo "jc_bg_levers=${JC_BG_LEVERS:-(unset)}"
+    echo "jc_tp_levers=${JC_TP_LEVERS:-(unset)}"
     echo "impl=$IMPL"
     echo "impl_directives=$IMPL_DIRECTIVES"
     echo "overconstrain_ns=$OC"
@@ -497,11 +520,14 @@ FK33_N1_LEVERS_SET=()
 [ "${JC_CW_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_CW_LEVERS=1)
 # JC_BG_LEVERS=1 adds FK33_BG_LEVERS=1 (plan 2026-12-02-jc-n2-b-movers Task 12)
 [ "${JC_BG_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_BG_LEVERS=1)
+# JC_TP_LEVERS=1 adds FK33_TP_LEVERS=1 and the half-shape model (plan 2026-12-03-jc-tp-phase1)
+[ "${JC_TP_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_TP_LEVERS=1)
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
   -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG \
   -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS \
-  FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B "${FK33_A_LEVERS_SET[@]}" \
+  -u FK33_TP_LEVERS \
+  FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=$FK33_MODEL_EFF "${FK33_A_LEVERS_SET[@]}" \
   "${FK33_B_LEVERS_SET[@]}" "${FK33_SWG_LEVERS_SET[@]}" "${FK33_NORM_LEVERS_SET[@]}" \
   "${FK33_N1_LEVERS_SET[@]}" \
   python3 hw/fk33/gen_fk33_card.py)
@@ -509,7 +535,7 @@ GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS \
   -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
   -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS \
-  -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS \
+  -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS -u FK33_TP_LEVERS \
   JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"

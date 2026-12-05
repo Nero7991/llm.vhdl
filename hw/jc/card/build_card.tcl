@@ -613,12 +613,34 @@ foreach chk [jccard_n2_lever_checks $_n2bg $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+# plan 2026-12-03-jc-tp-phase1 Task 15: JC_TP_LEVERS, read from the same GENSTAMP, stamped only
+# when set, needing the N2 lever.  jccard_tp_lever_checks: fk33_llama_top's own TP_RES3 and TP_EMU
+# and every seq_vec_res's RES3, 1 under the lever with a missing line refused, absent or 0
+# otherwise.
+set _tp 0
+if {[regexp -line "^#\\s+env\\s+JC_TP_LEVERS\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
+  if {$_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_TP_LEVERS='$_t', not 0/1" }
+  set _tp [expr {$_t eq "1"}]
+}
+puts "JCCARD_TP_LEVERS_STAMP $_tp"
+if {$_tp && !$_n2bg} { jcc_fail "JC_TP_LEVERS=1 on a BD without JC_BG_LEVERS=1: the TP phase 1 lever is built on top of the N2 card" }
+set tp_ok {}
+foreach chk [jccard_tp_lever_checks $_tp $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend tp_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
 puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
+puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp [join $tp_ok { }]"
 
 # ---- clocks and CDC -----------------------------------------------------------------
 source $repo/hw/jc/loader/jc_loader_timing.tcl

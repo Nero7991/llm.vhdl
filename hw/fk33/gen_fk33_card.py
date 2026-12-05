@@ -703,6 +703,32 @@ if BG_LEVERS_ENV == "1":
     _i = ARGS.index("B_GRP_WIDE=true") if "B_GRP_WIDE=true" in ARGS else ARGS.index("B_CONST_HBM=true")
     ARGS[_i + 1:_i + 1] = ["--generic", "B_BG_MOVE=true"]
 
+# THE TP PHASE 1 LEVER (plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md, spec
+# docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md section 8 phase 1):
+# FK33_TP_LEVERS=1 binds TP_RES3 => true (the RX buffer, the TX tap, VEC_RES3) and TP_EMU => true
+# (units B and C at doubled ordinal ranges: one die runs both TP halves of every block).  The
+# card is the TP die's HALF shape, so it needs FK33_MODEL=QWEN38_27B_TP2 (REGMAX 8704), and it
+# is built on the N2 card, so it needs FK33_BG_LEVERS=1.  A TP program (gen_layer_program
+# --tp-emu) is NOT bit-identical to PP: the numerics gate of the spec's section 14 judges it.
+# The Jungle Cat card only (gen_jc_card.py JC_TP_LEVERS); gen_pcieep.py refuses it on the
+# plain FK33 path.  Bound after B_BG_MOVE.  STAMPED ONLY WHEN SET, for FK33_SWG_LEVERS's reason.
+TP_LEVERS_ENV = os.environ.get("FK33_TP_LEVERS") or None
+if TP_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_TP_LEVERS must be unset or 1, got %r" % TP_LEVERS_ENV)
+if TP_LEVERS_ENV == "1" and BG_LEVERS_ENV != "1":
+    sys.exit("FK33_TP_LEVERS=1 needs FK33_BG_LEVERS=1: the TP phase 1 lever is built on the "
+             "Jungle Cat N2 card only (JC_TP_LEVERS needs JC_BG_LEVERS=1)")
+if TP_LEVERS_ENV == "1" and MODEL_NAME != "QWEN38_27B_TP2":
+    sys.exit("FK33_TP_LEVERS=1 needs FK33_MODEL=QWEN38_27B_TP2 (the TP die's half shape), "
+             "got %s: TP_EMU at a whole-model shape would double B's and C's ordinals at the "
+             "full head count" % MODEL_NAME)
+if TP_LEVERS_ENV != "1" and MODEL_NAME == "QWEN38_27B_TP2":
+    sys.exit("FK33_MODEL=QWEN38_27B_TP2 without FK33_TP_LEVERS=1 would build a card that runs "
+             "one TP half of every block and nothing else")
+if TP_LEVERS_ENV == "1":
+    _i = ARGS.index("B_BG_MOVE=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "TP_RES3=true", "--generic", "TP_EMU=true"]
+
 # THE STAMP.  The banner two lines into the generated file says it is
 # GENERATED; it does not say WITH WHAT, and this generator's output depends on
 # the environment above.  MEASURED 2026-09-20 (TRACK BUILDREPORT), on the
@@ -731,6 +757,8 @@ if CW_LEVERS_ENV == "1":
     STAMP_INPUTS.append(("env", "FK33_CW_LEVERS", CW_LEVERS_ENV))
 if BG_LEVERS_ENV == "1":                      # stamped only when set: see the N2 lever
     STAMP_INPUTS.append(("env", "FK33_BG_LEVERS", BG_LEVERS_ENV))
+if TP_LEVERS_ENV == "1":                      # stamped only when set: see the TP lever
+    STAMP_INPUTS.append(("env", "FK33_TP_LEVERS", TP_LEVERS_ENV))
 
 
 def stamp_cmd(inputs):

@@ -1629,3 +1629,75 @@ def test_n2_lever_card_is_jc_compares_with_the_stamp_row_present_only_when_on(tm
         f = tmp_path / "c.vhd"
         f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
         assert G.card_is_jc(str(f), env)[0] is want, (env, want)
+
+
+# ---- plan 2026-12-03-jc-tp-phase1 Task 13: JC_TP_LEVERS ----------------------------------------
+# sha256[:16] of every output of the N2 card (_N1ON + JC_BG_LEVERS=1) with the TP knob off, from
+# the generator BEFORE this change (tp1's base 568de9bb, MEASURED 2026-12-03 in a detached
+# worktree of that commit, through that commit's own test helpers); with the pins above they pin
+# every TP-lever-off card.
+_N2ON = dict(_N1ON, JC_BG_LEVERS="1")
+_TP_OFF_SHA = {("n2on", "tcl"): "5e2e291e1c0d56a3", ("n2on", "xdc"): "0a384216064f0e61",
+               ("n2on", "top"): "2cff8cfe73de4854"}
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_tp_lever_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + list(_SWG_OFF_ENVS.items()) + [("swgon", _SWGON)]
+            + [("normon", _NORMON), ("n1on", _N1ON), ("n2on", _N2ON)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, JC_TP_LEVERS=value)
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA.get((name, kind))
+                    or _N2_OFF_SHA.get((name, kind)) or _TP_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_tp_lever_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs",
+                        lambda env=None: real(env) + [("env", "JC_TP_LEVERS", None)])
+    for kind, t in _outputs(_N2ON).items():
+        assert _sha16(t) != _TP_OFF_SHA[("n2on", kind)], kind
+
+
+def test_tp_lever_on_differs_in_the_stamp_and_the_model_package_only():
+    # TP_RES3 / TP_EMU reach the card top through gen_fk33_card.py (FK33_TP_LEVERS); in
+    # gen_jc_card.py's own outputs the lever is a stamp row plus the BD's model package, which
+    # is the TP die's half shape (model_cfg_pkg_QWEN38_27B_TP2.vhd)
+    on, off = _outputs(dict(_N2ON, JC_TP_LEVERS="1")), _outputs(_N2ON)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        code = [l for l in added + removed if not re.match(r"^(#|--)", l)]
+        if kind == "tcl":
+            assert code and all("model_cfg_pkg_QWEN38_27B" in l for l in code), code
+            assert any("model_cfg_pkg_QWEN38_27B_TP2.vhd" in l for l in added), added
+        else:
+            assert code == [], (kind, code)
+        assert any(re.search(r"env\s+JC_TP_LEVERS\s*=\s*1$", l) for l in added), (kind, added)
+
+
+def test_tp_lever_reaches_jc_card_env_and_pcieep_env_and_needs_bg_levers():
+    on_env = dict(_N2ON, JC_TP_LEVERS="1")
+    assert G.tp_levers({}) is False and G.tp_levers(_N2ON) is False
+    assert G.tp_levers(on_env) is True
+    on = G.jc_card_env(on_env)
+    assert on["FK33_TP_LEVERS"] == "1" and on["FK33_MODEL"] == "QWEN38_27B_TP2"
+    assert ({k: v for k, v in on.items() if k not in ("FK33_TP_LEVERS", "FK33_MODEL")}
+            == {k: v for k, v in G.jc_card_env(_N2ON).items() if k != "FK33_MODEL"})
+    assert G.jc_card_env(_N2ON)["FK33_MODEL"] == "QWEN38_27B"
+    assert G.pcieep_env(200, on_env)["FK33_MODEL"] == "QWEN38_27B_TP2"
+    assert G.pcieep_env(200, _N2ON)["FK33_MODEL"] == "QWEN38_27B"
+    assert G.pkg_rel(on_env) == "hw/fk33/gen/model_cfg_pkg_QWEN38_27B_TP2.vhd"
+    assert G.pkg_rel(_N2ON) == G.PKG_REL
+    assert ("env", "JC_TP_LEVERS", "1") in G.stamp_inputs(on_env)
+    assert all(n != "JC_TP_LEVERS" for _, n, _ in G.stamp_inputs(_N2ON))
+    for bad, msg in ((dict(_N1ON, JC_TP_LEVERS="1"), "JC_TP_LEVERS=1 needs JC_BG_LEVERS=1"),
+                     ({"JC_TP_LEVERS": "1"}, "needs"),
+                     (dict(_N2ON, JC_TP_LEVERS="2"), "JC_TP_LEVERS='2'; it is 0 or 1")):
+        with pytest.raises(SystemExit) as e:
+            G.tp_levers(bad)
+        assert msg in str(e.value), (bad, e.value)

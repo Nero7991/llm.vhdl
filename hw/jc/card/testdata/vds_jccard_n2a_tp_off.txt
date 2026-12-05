@@ -1,0 +1,48 @@
+# verbatim excerpts of /mnt/storage/fk33_builds/jccard_n2a/proj/jc_card.runs/jcc_card_0_synth_1/jcc_card_0.vds (jccard_n2a, the N2 card build, 2026-12-02, no TP generic in its tree): lines 32-68 (fk33_llama_top's bind lines and the next module), 139-148 (seq_vec_res, its done line, the next module)
+INFO: [Synth 8-638] synthesizing module 'fk33_llama_top' [/mnt/storage/fk33_builds/jccard_n2a/src/rtl/fk33_llama_top.vhd:1390]
+	Parameter WDOG_LIMIT bound to: 4000000 - type: integer 
+	Parameter B_SRC_REAL bound to: 1 - type: bool 
+	Parameter NORM_REAL bound to: 1 - type: bool 
+	Parameter NORM_LANES bound to: 8 - type: integer 
+	Parameter NORM_WIDE bound to: 1 - type: bool 
+	Parameter NORM_HBM bound to: 1 - type: bool 
+	Parameter SWG_REAL bound to: 1 - type: bool 
+	Parameter SWG_LANES bound to: 8 - type: integer 
+	Parameter SWG_WIDE bound to: 1 - type: bool 
+	Parameter C_REAL bound to: 1 - type: bool 
+	Parameter C_KV_BLOCK bound to: 16 - type: integer 
+	Parameter C_N_ROT bound to: 64 - type: integer 
+	Parameter C_MAXPOS bound to: 16384 - type: integer 
+	Parameter C_KV_AXI bound to: 1 - type: bool 
+	Parameter C_CTXLEN bound to: 16384 - type: integer 
+	Parameter C_K_BASE_CH bound to: 282672640 - type: integer 
+	Parameter C_V_BASE_CH bound to: 318324224 - type: integer 
+	Parameter C_KV_ADDR_W bound to: 33 - type: integer 
+	Parameter C_QKN_IMAGE bound to: /mnt/storage/fk33_builds/jccard_n2a/src/hw/fk33/gen/qkn_27b.hex - type: string 
+	Parameter SMP_EN bound to: 1 - type: bool 
+	Parameter A_ROWS_IF bound to: 48 - type: integer 
+	Parameter A_JOB_STRIDE bound to: 262144 - type: integer 
+	Parameter A_DRAIN_WIDE bound to: 1 - type: bool 
+	Parameter A_X_WIDE bound to: 1 - type: bool 
+	Parameter B_RECUR_LANES bound to: 16 - type: integer 
+	Parameter B_NWIDE bound to: 1 - type: bool 
+	Parameter B_NB_ENG bound to: 1 - type: integer 
+	Parameter B_CLK_SPLIT bound to: 1 - type: bool 
+	Parameter B_GRP_WIDE bound to: 1 - type: bool 
+	Parameter C_GRP_WIDE bound to: 1 - type: bool 
+	Parameter B_BG_MOVE bound to: 1 - type: bool 
+	Parameter B_CONST_HBM bound to: 1 - type: bool 
+	Parameter B_STATE_AXI bound to: 1 - type: bool 
+	Parameter HOST_WINDOW bound to: 0 - type: bool 
+	Parameter A_DESC bound to: 1 - type: bool 
+	Parameter A_X_KEEP bound to: 1 - type: bool 
+INFO: [Synth 8-638] synthesizing module 'seq_vec_res' [/mnt/storage/fk33_builds/jccard_n2a/src/rtl/seq_vec_res.vhd:221]
+	Parameter LANES bound to: 8 - type: integer 
+	Parameter MANT_W bound to: 16 - type: integer 
+	Parameter ACC_W bound to: 32 - type: integer 
+	Parameter EXP_W bound to: 16 - type: integer 
+	Parameter ADDR_W bound to: 15 - type: integer 
+	Parameter STRICT bound to: 1 - type: bool 
+WARNING: [Synth 8-614] signal 'rst' is read in the process but is not in the sensitivity list [/mnt/storage/fk33_builds/jccard_n2a/src/rtl/seq_vec_res.vhd:644]
+INFO: [Synth 8-256] done synthesizing module 'seq_vec_res' (0#1) [/mnt/storage/fk33_builds/jccard_n2a/src/rtl/seq_vec_res.vhd:221]
+INFO: [Synth 8-638] synthesizing module 'rmsnorm_bf_mem' [/mnt/storage/fk33_builds/jccard_n2a/src/rtl/rmsnorm_bf_mem.vhd:279]

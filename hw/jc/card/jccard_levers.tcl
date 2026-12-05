@@ -320,6 +320,20 @@ proc jccard_n2_lever_checks {bg text} {
     [jccard_n1_mod_check {gdn_job_seq(?:__parameterized[0-9]+)?} BG $bg $text]]
 }
 
+# ---- plan 2026-12-03-jc-tp-phase1 Task 15: the TP phase 1 lever -------------------------------
+# jccard_tp_lever_checks <tp> <text>: JC_TP_LEVERS: fk33_llama_top's own TP_RES3 and TP_EMU, and
+# every seq_vec_res's RES3 (the VEC_RES3 datapath reached the unit), with jccard_n1_mod_check's
+# rules (want 1 needs at least one elaboration and every one bound to 1; want 0 refuses only a
+# 1).  The module regex is anchored on `] synthesizing module` (jccard_module_params), so the
+# `done synthesizing module` line cannot open a second, empty elaboration.
+proc jccard_tp_lever_checks {tp text} {
+  set top {fk33_llama_top(?:__parameterized[0-9]+)?}
+  return [list \
+    [jccard_n1_mod_check $top TP_RES3 $tp $text] \
+    [jccard_n1_mod_check $top TP_EMU $tp $text] \
+    [jccard_n1_mod_check {seq_vec_res(?:__parameterized[0-9]+)?} RES3 $tp $text]]
+}
+
 # CLI, for the test only: `tclsh jccard_levers.tcl <name> <file>` prints
 # "STATUS <status>" and "DETAIL <detail>". Guarded so sourcing this file from
 # build_card.tcl (inside Vivado, where argv0 is vivado's own) never runs it.
@@ -335,6 +349,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
   }
   # `tclsh jccard_levers.tcl swg_checks <levers 0|1> <file>`: one CHECK line per check
   # `tclsh jccard_levers.tcl n1_checks <bw> <cw> <ah> <file>`: one CHECK line per check
+  # `tclsh jccard_levers.tcl tp_checks <tp> <file>`: one CHECK line per check
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "tp_checks"} {
+    lassign $argv - tp f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach c [jccard_tp_lever_checks $tp $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
   # `tclsh jccard_levers.tcl n2_checks <bg> <file>`: one CHECK line per check
   if {[llength $argv] == 3 && [lindex $argv 0] eq "n2_checks"} {
     lassign $argv - bg f

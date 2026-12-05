@@ -156,6 +156,8 @@ def stamp_inputs(env=None):
     swg += [("env", AH_LEVERS_ENV, "1")] if ah_levers(env) else []
     # the N2 knob the same way (plan 2026-12-02-jc-n2-b-movers Task 11)
     swg += [("env", BG_LEVERS_ENV, "1")] if bg_levers(env) else []
+    # the TP phase 1 knob the same way (plan 2026-12-03-jc-tp-phase1 Task 13)
+    swg += [("env", TP_LEVERS_ENV, "1")] if tp_levers(env) else []
     return swg + [("env", A_LEVERS_ENV, env.get(A_LEVERS_ENV) or None),
             ("env", B_LEVERS_ENV, env.get(B_LEVERS_ENV) or None),
             ("env", B_NB_ENG_ENV, env.get(B_NB_ENG_ENV) or None),
@@ -188,10 +190,22 @@ JC_CARD_ENV = {
 }
 
 
-def pcieep_env(mhz):
+def model_name(env=None):
+    """The model record the card is built for: QWEN38_27B, or QWEN38_27B_TP2 (the TP die's
+    half shape) under JC_TP_LEVERS=1 (plan 2026-12-03-jc-tp-phase1)."""
+    return "QWEN38_27B_TP2" if tp_levers(env) else "QWEN38_27B"
+
+
+def pkg_rel(env=None):
+    """The committed model package the BD compiles (gen_pcieep.py's model_pkg_text)."""
+    return "hw/fk33/gen/model_cfg_pkg_%s.vhd" % model_name(env)
+
+
+def pcieep_env(mhz, env=None):
     """gen_pcieep.py's environment: build 20's card levers (FK33_CB_STYLE=distributed)
-    and the 27B model, with the core clock at clk_core.  Every one of gen_pcieep's
-    STAMP_ENV_NAMES is listed (checked after import), so none is left to the caller."""
+    and the 27B model (the TP2 half shape under JC_TP_LEVERS=1), with the core clock at
+    clk_core.  Every one of gen_pcieep's STAMP_ENV_NAMES is listed (checked after import),
+    so none is left to the caller."""
     return {
         "FK33_CARD": "1",
         "FK33_CB_STYLE": "distributed",
@@ -200,7 +214,7 @@ def pcieep_env(mhz):
         "FK33_ENG_FAST_MHZ": None,
         "FK33_ENG_SPLIT_CLK": None,
         "FK33_FLATTEN": None,
-        "FK33_MODEL": "QWEN38_27B",
+        "FK33_MODEL": model_name(env),
         "FK33_SYNTH_JOBS": None,
         "FK33_SYNTH_THREADS": None,
     }
@@ -209,7 +223,7 @@ def pcieep_env(mhz):
 def _refuse_conflicting_env(mhz, env=None):
     env = os.environ if env is None else env
     want = jc_card_env(env)
-    want.update(pcieep_env(mhz))
+    want.update(pcieep_env(mhz, env))
     bad = []
     for k, v in sorted(want.items()):
         got = env.get(k) or None
@@ -515,6 +529,23 @@ def bg_levers(env=None):
     return _n1_flag(env, BG_LEVERS_ENV)
 
 
+TP_LEVERS_ENV = "JC_TP_LEVERS"
+
+
+def tp_levers(env=None):
+    """JC_TP_LEVERS=1: TP phase 1, single-die emulation (plan 2026-12-03-jc-tp-phase1;
+    FK33_TP_LEVERS=1 and FK33_MODEL=QWEN38_27B_TP2 for gen_fk33_card.py: TP_RES3=true and
+    TP_EMU=true on the card top at the TP die's half shape; FK33_MODEL=QWEN38_27B_TP2 for
+    gen_pcieep.py, so the BD compiles hw/fk33/gen/model_cfg_pkg_QWEN38_27B_TP2.vhd).  0/1, and
+    1 needs JC_BG_LEVERS=1 (built on the N2 card)."""
+    env = os.environ if env is None else env
+    lv = _flag(env, TP_LEVERS_ENV)
+    if lv and not bg_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the TP phase 1 lever is built on top of the N2 card"
+                 % (TP_LEVERS_ENV, BG_LEVERS_ENV))
+    return lv
+
+
 # lever H's head engine count on the card (plan 2026-11-23-b-lanes-nwide R31, P4).  The 27B
 # shape admits 1 or 3 (VAL_HEADS 48, KEY_HEADS 16, R19), but spec rev 4 section 2.8
 # (2026-11-30) retires NB_ENG 3 for this card: the levers card is NB_ENG 1, B in SLR0, at
@@ -619,6 +650,9 @@ def jc_card_env(env=None):
         want["FK33_CW_LEVERS"] = "1"
     if bg_levers(env):
         want["FK33_BG_LEVERS"] = "1"
+    if tp_levers(env):
+        want["FK33_TP_LEVERS"] = "1"
+        want["FK33_MODEL"] = model_name(env)
     return want
 
 
@@ -1381,11 +1415,12 @@ def card_lines(P, env=None):
     return L
 
 
-PKG_REL = "hw/fk33/gen/model_cfg_pkg_QWEN38_27B.vhd"
+PKG_REL = "hw/fk33/gen/model_cfg_pkg_QWEN38_27B.vhd"   # levers off; pkg_rel() in general
 
 
-def pkg_lines():
+def pkg_lines(env=None):
     """Before the BD: the committed 27B package into the project, the 9B one refused."""
+    PKG_REL = pkg_rel(env)
     return [
         "",
         "# ---- THE 27B MODEL PACKAGE -------------------------------------------------------",
@@ -1538,7 +1573,7 @@ def render_tcl(P, mhz, env=None):
         "# Every set_property on an IP CONFIG is READ BACK (JCCARD_CFG lines): Vivado",
         "# silently ignores a CONFIG name an IP does not have.",
     ]
-    body += pkg_lines()
+    body += pkg_lines(env)
     body += [
         "",
         "create_bd_design %s" % BD_NAME,
@@ -1725,7 +1760,7 @@ def card_is_jc(path=CARD_RTL, env=None):
 
 def load_pcieep(mhz):
     """Import hw/fk33/gen_pcieep.py under the pinned environment."""
-    want = pcieep_env(mhz)
+    want = pcieep_env(mhz, os.environ)
     for k, v in want.items():
         if v is None:
             os.environ.pop(k, None)
@@ -1751,7 +1786,7 @@ def load_pcieep(mhz):
                      ("FK33_SWG_LEVERS", swg_levers()),
                      ("FK33_NORM_LEVERS", norm_levers()),
                      ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers()),
-                     ("FK33_BG_LEVERS", bg_levers())):
+                     ("FK33_BG_LEVERS", bg_levers()), ("FK33_TP_LEVERS", tp_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"
@@ -1783,9 +1818,11 @@ def generate_in_place(outdir, pkg_outdir):
                  "Regenerate it with gen_fk33_card.py under that environment, or run "
                  "without --in-place." % (os.path.relpath(CARD_RTL, REPO), got, jc_card_env()))
     P = load_pcieep(mhz)
-    if P.MODEL_NAME != "QWEN38_27B" or P.MODEL_HADDR_W != 15:
-        sys.exit("ABORT: gen_pcieep.py resolved model %s HADDR_W %d, not QWEN38_27B / 15"
-                 % (P.MODEL_NAME, P.MODEL_HADDR_W))
+    PKG_REL = pkg_rel()
+    want_m, want_w = (model_name(), 14 if tp_levers() else 15)
+    if P.MODEL_NAME != want_m or P.MODEL_HADDR_W != want_w:
+        sys.exit("ABORT: gen_pcieep.py resolved model %s HADDR_W %d, not %s / %d"
+                 % (P.MODEL_NAME, P.MODEL_HADDR_W, want_m, want_w))
     if os.path.relpath(P.MODEL_PKG_OUT, REPO) != PKG_REL:
         sys.exit("ABORT: gen_pcieep.py's 27B package is %s, the BD sources %s"
                  % (os.path.relpath(P.MODEL_PKG_OUT, REPO), PKG_REL))
@@ -1858,6 +1895,7 @@ def generate_via_scratch(outdir, pkg_outdir, scratch):
 
 def main(argv):
     _refuse_conflicting_env(clk_core_mhz())
+    PKG_REL = pkg_rel()
     def _dir_arg(flag, default):
         if flag not in argv:
             return default
