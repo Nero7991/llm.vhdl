@@ -1221,3 +1221,60 @@ the end is exact.
   fixtures are synthetic; (5) CONTINUE under --tp3 is refused, not built; (6) jc_tp3.py soak reads
   STATUS of both dies every --poll-s (default 50 ms): on the BMC path that is ~2 reads per 50 ms,
   fine for 10-minute soaks but not measured.
+
+## 2026-12-05 (Task 6 follow-up agent): the part 3 mutation table at eff561f3, T3a and T4 corrected, the T4r rows
+
+THE MAIN SESSION'S FINDINGS (its notes /mnt/storage/fk33_builds/scratch/tp1/mut3_eff561f3/MAIN_NOTES.md,
+recorded here in substance).  MEASURED (sim/mutate_tp1.sh --part3 on a git-archive snapshot of
+eff561f3, run dir /mnt/storage/fk33_builds/scratch/tp1/mutate_tp1/p3/20261205_090751, log
+mut3_eff561f3/mut.log): 12 rows, 10 as declared, 2 not.
+- T3a_end_hold_removed_no_ref: declared SURVIVED, got KILLED_GATE with VALUE FAIL.  The
+  attribution expectation was wrong, not the design: with no END_TOKEN hold each die takes its own
+  local argmax, so token 1's input differs between the dies and their values diverge.  A stronger
+  kill than declared.  Fix the declaration, not the RTL.
+- T4_rx_job_accepted: declared NOT_REFUSED, got REFUSED.  The mutant removed the `or TP_LINK`
+  clause, but the job was still refused by the clause next to it (`rx_valid(slot) = '1'`; log:
+  "TP_RES3 refused an FLG_TP A job (dst 255, flags 129, RX slot valid '1')").  Under TP_LINK, go no
+  longer clears rx_valid and the peer's copy had already landed in that slot.  So the mutant does
+  NOT isolate the TP_LINK clause: an RX job that arrives BEFORE the peer's partial lands (rx_valid
+  0) is refused only by `or TP_LINK`.  Needed a variant whose stimulus issues the RX job before the
+  peer's copy.
+- P6_free_at_accept and T1_tx_gate_removed SURVIVED as declared (argued equivalent by the exchange
+  order).  The plan expected kills.
+- Ruling (main session): accept the P6 / T1 equivalence for now, with the argument recorded
+  (P6: the slot's next message needs this add's output first; T1: the wrapper's emitter waits for
+  tp_link's tx_free, and message k is emitted before k+2 can be tapped), and revisit under Task 8
+  / S2 failover timing (a resend after a lane down is the case the plan's T1 argument was about).
+
+THIS AGENT'S CHANGES (no RTL change; no check weakened):
+- sim/mutate_tp1.sh part 3: T3a's declaration corrected to KILLED_GATE (VALUE FAIL too), with the
+  reason in the row; T4_rx_job_accepted's declaration corrected to REFUSED with the masking reason
+  (the row stays, as the record that it does not isolate `or TP_LINK`); P5 / P5b's "KILLED (...)"
+  written as KILLED_GATE (the verdict word they measured, the substance of their text unchanged)
+  and P0's "PASS PASS" as PASSES, because the table now COMPARES the declared first word with the
+  verdict (AS_DECLARED / MISMATCH per row, `MUTATE_TP1 part3 rows N mismatches M` at the end):
+  before this, "as declared" was read by eye.
+- sim/tb_llama_top_pair3.vhd: generic PEER_HOLD_NS (default 0 = no stall, every existing case
+  unchanged): die 1's four TX lanes (cores 4-7) held by tp_link_chan_model's tx_hold (channel up,
+  tready low) from time 0 for that many ns, with a note at the release.
+- PROBES before declaring (scratch /mnt/storage/fk33_builds/scratch/tp1/t6fu/probe{1,2,3}, working
+  tree copies, D0_TBL = phase 1's table, PEER_HOLD_NS=12000):
+  probe1 (clean): "TP_RES3 refused an FLG_TP A job (dst 255, flags 129, RX slot valid '0')" at
+  9277.5 ns (same instant as eff561f3's T4c, now with rx_valid 0): the stimulus reaches the
+  `or TP_LINK` clause alone.
+  probe2 (mutant: `or TP_LINK` dropped): no refusal at 9277.5 ns; the job runs, its done makes
+  slot 0 VALID with no peer partial in rxm, VEC_RES3 adds the stale slot; first error at
+  11426.5 ns "TP_LINK residual CRC mismatch at the VEC_RES3 on slot 1 (position 0): the dies'
+  residuals diverged"; hold released at 12 us; a later RX job is refused on a VALID slot at
+  12521.5 ns (the neighbouring clause, after the kill); RES3 check FAIL on both dies; PAIR3_GATE
+  FAIL.
+  probe3 (attribution: BOTH RX-job clauses dropped, so no refusal can fire at all): first error the
+  same CRC divergence latch at 11426.5 ns (again at 12889.5 ns); no refusal anywhere in the log;
+  RES3 check FAIL on both dies (die 0 4 adds, die 1 2 adds); the run ends on an unrelated
+  assertion at 35759.5 ns (unit B issued ordinal 2 with 2 GDN layers: die 0 runs phase 1's table,
+  which nothing here claims is a valid phase 3 program).  So the kill does not rest on the
+  neighbouring clause: the latch and the value check carry it.
+- ROWS DECLARED from those probes, before the table run: T4r_clean REFUSED_V0; T4r_rx_job_accepted
+  KILLED_GATE+CRC+REF_V1 (VALUE FAIL); T4ra_no_rx_refusal_at_all KILLED_GATE+CRC+NOREF (VALUE
+  FAIL).  Note the probes ran from working-tree copies, so the table run below is the measurement of
+  record, from a git-archive snapshot of the commit.

@@ -29,23 +29,33 @@ ONLY="${2:-}"
 # expectation is written BEFORE the run; the table prints it beside the outcome).  RX-job rows
 # (T4*) are judged by the refusal itself: REFUSED = the log carries llama_top's "refused an FLG_TP
 # A job" report.  Memory floor 3 GiB (the dispatcher's figure for this lane, 2026-12-05).
+# 2026-12-05 follow-up: the declared expectation's FIRST WORD is compared with the verdict
+# (AS_DECLARED / MISMATCH, and a `mismatches N` total).  T4r* rows (tb_llama_top_pair3
+# PEER_HOLD_NS: die 1's TX lanes stalled, so die 0's phase 1 RX job meets rx_valid 0):
+# T4r_clean is REFUSED_V0 when a refusal reports "RX slot valid '0'" (the stimulus reached the
+# `or TP_LINK` clause alone); a T4r mutant is REFUSED_V0 (not live) or its gate / value verdict
+# plus +<first error> (CRC = the residual CRC divergence latch, REF_V1 = a refusal on a VALID slot,
+# RXSET = rx_set on a VALID slot, OTHER) plus +REF_V1 / +NOREF (whether any refusal fired at all).
 if [ "${1:-}" = "--part3" ]; then
   ONLY3="${2:-}"
   avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
   [ "$avail" -ge 3 ] || { echo "MemAvailable ${avail} GiB < 3: refusing to start GHDL"; exit 3; }
   read -r -d '' P3_MUTANTS <<'MUT'
-P0_clean||||PASS PASS (control)
-P5_no_rx_barrier|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';|    tp_gate  <= '1';||KILLED (GATE: the accept assertion; VEC_RES3 runs before the peer's partial lands)
-P5b_no_barrier_no_assert|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';@@            assert rx_valid(slot_i(tp_v_slot)) = '1'|    tp_gate  <= '1';@@            assert true||KILLED (VALUE and RX_REF: adds on a stale slot)
+P0_clean||||PASSES (control: GATE PASS, VALUE PASS)
+P5_no_rx_barrier|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';|    tp_gate  <= '1';||KILLED_GATE (the accept assertion; VEC_RES3 runs before the peer's partial lands)
+P5b_no_barrier_no_assert|    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';@@            assert rx_valid(slot_i(tp_v_slot)) = '1'|    tp_gate  <= '1';@@            assert true||KILLED_GATE (RX_REF, inside the gate, and VALUE: adds on a stale slot)
 P6_free_at_accept|            if TP_LINK then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;@@          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1';|            null;@@          if v_taken(V_RES) = '1' and tp_v3 = '1' then\n            v_pend <= '1'; rx_valid(slot_i(tp_v_slot)) <= '0'; if TP_LINK then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;||SURVIVED (equivalent: the slot's next message needs this add's output first)
 T1_tx_gate_removed|    tp_a_hold <= '1' when TP_LINK and tp_a_tx = '1' and tpl_tx_free(slot_i(tp_a_slot)) = '0'\n                 else '0';|    tp_a_hold <= '0';||SURVIVED (equivalent: the wrapper's emitter waits for tp_link's tx_free, and message k is emitted before k+2 can be tapped)
 T2c_tie_clean|||LM_TIE=true|PASSES (control on the tie weights)
 T2_tie_reversed|if peer_v > own_v or (peer_v = own_v and peer_i < own_i) then   -- MUT:T6TIE|if peer_v > own_v or (peer_v = own_v and peer_i > own_i) then   -- MUT:T6TIE|LM_TIE=true|KILLED_GATE (RX_REF id: the upper die's index wins a tie)
 T2a_tie_reversed_no_tie|if peer_v > own_v or (peer_v = own_v and peer_i < own_i) then   -- MUT:T6TIE|if peer_v > own_v or (peer_v = own_v and peer_i > own_i) then   -- MUT:T6TIE||SURVIVED (attribution: no tie on the default weights)
 T3_end_hold_removed|STRICT_PROTO => STRICT, END_HOLD => TP_LINK)|STRICT_PROTO => STRICT, END_HOLD => false)||KILLED_GATE (RX_REF id: no ARGX is exchanged, the id is not the merge)
-T3a_end_hold_removed_no_ref|STRICT_PROTO => STRICT, END_HOLD => TP_LINK)|STRICT_PROTO => STRICT, END_HOLD => false)|RXREF_ON=false|SURVIVED (attribution: only the id is wrong)
+T3a_end_hold_removed_no_ref|STRICT_PROTO => STRICT, END_HOLD => TP_LINK)|STRICT_PROTO => STRICT, END_HOLD => false)|RXREF_ON=false|KILLED_GATE (VALUE FAIL too; corrected 2026-12-05 from SURVIVED, which eff561f3 measured wrong: with no END_TOKEN hold each die takes its own local argmax, so token 1's input differs between the dies and their adds diverge; RXREF_ON off does not hide that)
 T4c_rx_job_clean|||D0_TBL=llama_top_dtbl_tp_b4a2h64.hex|REFUSED (control: phase 1's RX job on a TP_LINK die is refused)
-T4_rx_job_accepted|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   or rx_valid(slot_i(job_ordinal(0))) = '1' then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex|NOT_REFUSED (the refusal check kills it)
+T4_rx_job_accepted|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   or rx_valid(slot_i(job_ordinal(0))) = '1' then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex|REFUSED (corrected 2026-12-05 from NOT_REFUSED, which eff561f3 measured wrong: the neighbouring clause `rx_valid(slot) = '1'` refuses it, because under TP_LINK go no longer clears rx_valid and the peer's copy had already landed; this row does NOT isolate `or TP_LINK`, the T4r rows do)
+T4r_clean|||D0_TBL=llama_top_dtbl_tp_b4a2h64.hex PEER_HOLD_NS=12000|REFUSED_V0 (control: die 1's TX lanes stalled 0..12 us, so phase 1's RX job reaches the A issue with rx_valid 0 and only `or TP_LINK` refuses it)
+T4r_rx_job_accepted|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   or rx_valid(slot_i(job_ordinal(0))) = '1' then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex PEER_HOLD_NS=12000|KILLED_GATE+CRC+REF_V1 (VALUE FAIL: the RX job is accepted, its done makes slot 0 VALID with no peer partial in it, VEC_RES3 adds a stale slot; first error the residual CRC divergence latch; a later RX job meets rx_valid 1 and is refused, after the kill)
+T4ra_no_rx_refusal_at_all|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex PEER_HOLD_NS=12000|KILLED_GATE+CRC+NOREF (attribution: both RX-job clauses removed, so no refusal can fire; the kill stands on the residual CRC divergence latch and VALUE FAIL, not on the neighbouring clause)
 MUT
   p3_apply() {
     python3 -c '
@@ -62,6 +72,7 @@ open(f, "w").write(t)
 ' "$1" "$2" "$3"
   }
   P3RUN=$(date +%Y%m%d_%H%M%S)
+  nrow=0; nmis=0
   echo "MUTATE_TP1 part3 run $S/p3/$P3RUN"
   while IFS='|' read -r name anchor repl var expect; do
     [ -n "$name" ] || continue
@@ -81,14 +92,37 @@ open(f, "w").write(t)
     v=$( [ "$(grep -cE '^RES3_CHECK_PASS die' "$d/rows.log")" = 2 ] && echo PASS || echo FAIL)
     lg=$( { ls "$d"/out/variant_run.log 2>/dev/null; find "$d/out" -path '*sim_tb_llama_top_pair3/log' 2>/dev/null; } | head -1)
     case "$name" in
+      T4r_clean) if [ -n "$lg" ] && grep -qE "TP_RES3 refused an FLG_TP A job .*RX slot valid '0'" "$lg"; then w=REFUSED_V0
+                 elif [ -n "$lg" ] && grep -qE 'TP_RES3 refused an FLG_TP A job' "$lg"; then w=REFUSED_V1
+                 else w=NOT_REFUSED; fi ;;
+      T4r*) # a refusal with rx_valid 0 means `or TP_LINK` is still in force: the mutant is not live
+         if [ -n "$lg" ] && grep -qE "TP_RES3 refused an FLG_TP A job .*RX slot valid '0'" "$lg"; then w=REFUSED_V0
+         else
+           if [ "$g" = PASS ] && [ "$v" = PASS ]; then w=SURVIVED
+           elif [ "$g" = PASS ]; then w=KILLED_VALUE
+           else w=KILLED_GATE; fi
+           fe=$(grep -vE 'assertion warning' "$lg" 2>/dev/null | grep -m1 -E '\((report|assertion) (error|failure)\)')
+           case "$fe" in
+             *"residual CRC mismatch"*) w="$w+CRC" ;;
+             *"refused an FLG_TP A job"*) w="$w+REF_V1" ;;
+             *"rx_set on slot"*) w="$w+RXSET" ;;
+             *) w="$w+OTHER" ;;
+           esac
+           if grep -qE 'TP_RES3 refused an FLG_TP A job' "$lg" 2>/dev/null; then w="$w+REF_V1"; else w="$w+NOREF"; fi
+           echo "MUT $name first error: ${fe##*(report }" | cut -c1-240
+         fi ;;
       T4*) if [ -n "$lg" ] && grep -qE 'TP_RES3 refused an FLG_TP A job' "$lg"; then w=REFUSED; else w=NOT_REFUSED; fi ;;
       *) if [ "$g" = PASS ] && [ "$v" = PASS ]; then w=SURVIVED
          elif [ "$g" = PASS ]; then w=KILLED_VALUE
          else w=KILLED_GATE; fi
          case "$name" in P0_clean|T2c_tie_clean) [ "$w" = SURVIVED ] && w=PASSES ;; esac ;;
     esac
-    echo "MUT $name GATE $g VALUE $v $w | declared: $expect"
+    dw=${expect%% *}
+    if [ "$dw" = "$w" ]; then m=AS_DECLARED; else m=MISMATCH; nmis=$((nmis+1)); fi
+    nrow=$((nrow+1))
+    echo "MUT $name GATE $g VALUE $v $w $m | declared: $expect"
   done <<< "$P3_MUTANTS"
+  echo "MUTATE_TP1 part3 rows $nrow mismatches $nmis"
   echo "MUTATE_TP1 part3 done"
   exit 0
 fi

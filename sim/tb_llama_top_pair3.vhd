@@ -46,10 +46,16 @@ entity tb_llama_top_pair3 is
     --     every token's best logit ties across the dies (the argmax tie rule's stimulus);
     --   RXREF_ON false: the reference compare off (an attribution control);
     --   D0_TBL: die 0's table ("" = its phase 3 program); phase 1's table there puts an RX job
-    --     on a TP_LINK die (the refusal's stimulus; the row then must fail with that refusal).
+    --     on a TP_LINK die (the refusal's stimulus; the row then must fail with that refusal);
+    --   PEER_HOLD_NS (2026-12-05, part 3 row T4r*): die 1's four TX lanes (cores 4-7) stall from
+    --     time 0 for this many ns (channel up, tready low: tp_link_chan_model tx_hold), so the
+    --     peer's first partial cannot land in die 0's RX slot before die 0's phase 1 RX job
+    --     reaches the A issue; that job then meets rx_valid 0 and only llama_top's `or TP_LINK`
+    --     clause can refuse it.  0 (the default) = no stall: every existing case is unchanged.
     LM_TIE      : boolean := false;
     RXREF_ON    : boolean := true;
     D0_TBL      : string  := "";
+    PEER_HOLD_NS : natural := 0;
     FAULTS      : boolean := true;
     DN_AT       : time    := 20 us;
     DN_LEN      : time    := 4 us);
@@ -69,6 +75,7 @@ architecture tb of tb_llama_top_pair3 is
   signal done_o : std_logic_vector(0 to 1);
   signal fail_o : nat2;
   signal rxdn : std_logic_vector(0 to 7) := (others => '0');
+  signal txh  : std_logic_vector(0 to 7) := (others => '0');
   signal n_frames, n_burst, n_drop, n_ackdrop, n_dn : nat8;
 
   function pb(k : natural) return real is
@@ -176,7 +183,7 @@ begin
         m_tdata => m_tdata, m_tlast => m_tlast, m_tvalid => m_tvalid,
         tx_up => t_up, rx_up => r_up,
         p_burst => pb(k), p_drop => pd(k), p_ackdrop => pa, burst_max => 6,
-        ack_win => '0', data_win => '0', rx_down => rxdn(k), full_down => '0',
+        ack_win => '0', data_win => '0', rx_down => rxdn(k), full_down => '0', tx_hold => txh(k),
         cap_req => '0', rep_req => '0',
         n_frames => n_frames(k), n_burst => n_burst(k), n_drop => n_drop(k),
         n_ackdrop => n_ackdrop(k), n_cut => open, n_rep => open, n_dn => n_dn(k));
@@ -193,6 +200,18 @@ begin
     rxdn(0) <= '1';
     wait for DN_LEN;
     rxdn(0) <= '0';
+    wait;
+  end process;
+
+  -- PEER_HOLD_NS: die 1's TX lanes stalled from time 0 (the T4r stimulus)
+  ph : process
+  begin
+    if PEER_HOLD_NS = 0 then wait; end if;
+    txh(4 to 7) <= (others => '1');
+    wait for PEER_HOLD_NS * 1 ns;
+    txh(4 to 7) <= (others => '0');
+    report "tb_llama_top_pair3: PEER_HOLD released die 1's TX lanes at "
+         & integer'image(PEER_HOLD_NS) & " ns" severity note;
     wait;
   end process;
 
