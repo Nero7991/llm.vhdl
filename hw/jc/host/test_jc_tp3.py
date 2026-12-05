@@ -1,0 +1,491 @@
+"""hw/jc/host/test_jc_tp3.py -- jc_tp3.py (TP phase 3 host tools, plan Task 9): its register and
+counter maps against the RTL (with teeth), its decoders against recorded fixtures, and its
+commands over server/jc_sim_broker behind tp3_sim.Proxy (the page model takes every address from
+the RTL, never from jc_tp3). NO HARDWARE.
+
+    python3 -m pytest -q hw/jc/host/test_jc_tp3.py
+"""
+import json, os, re, subprocess, sys, tempfile
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+TOOL = os.path.join(HERE, "jc_tp3.py")
+sys.path.insert(0, HERE)
+import jc_tp3 as T  # noqa: E402
+import tp3_sim as S  # noqa: E402
+
+SIM = os.path.join(REPO, "server", "jc_sim_broker")
+SCRATCH = os.path.expanduser("~/regress_scratch")
+
+# The tool's names for the RTL's signals: this table is the test's statement of meaning, the
+# RTL supplies the positions.
+STATUS_SIG = dict(running="running", ready="ready", fatal="fatal", peer_abort="peer_abort",
+                  proto_err="proto_err", ord_err="ord_err", wrap_err="wrap_err", soak_done="soak_done",
+                  diverge="tpl_diverge", err_tp="err_tp", gtg_locked="gtg_locked")
+CPS_SIG = dict(running="run_r", ready="rdy_r", fatal="tl_fatal", peer_abort="tl_pab", proto_err="tl_perr",
+               ord_err="tl_oerr", cfg_err="cfg_err", role="role_l", soak="soak_l", soak_done="sdone_r",
+               tx_idle="tl_tx_idle", wrap_err="werr_r")
+CPW_SIG = dict(rto="k_rto", hb="k_hb", failover="k_fo", proto="k_pro", third_cu="k_tcu", msg_tx="k_mtx",
+               msg_rx="k_mrx", ex_max="k_exm", ord_err="k_oer", argx_tx="k_axt", argx_rx="k_axr",
+               fatal_key="tl_fkey", lag_max="c_lag", copies="c_copy", soak_ok="c_sok", soak_bad="c_sbad",
+               soak_tx="c_stx")
+TXF_SIG = dict(frames="k_txf", data="k_txd", resent="k_txr", acks="k_txa", falls="k_txfl", dn_coinc="c_coinc")
+RXF_SIG = dict(falls="k_rxf", crc="k_rxc", commit="k_rxm", dup="k_rxd", stale="k_rxs", dn_coinc="c_coinc(N_TX+i)")
+# what each werr bit's setting line sits next to in rtl/tp_card_link.vhd
+WERR_CTX = dict(tap_overrun="oqn < 2", done_without_tap="skey(i2)", gearbox_incomplete="sage(eh) >= 4",
+                arm_overflow="aqn := aqn + 1", free_without_copy="rs_busy(s)", role_changed_running="cfg_role /= role_l",
+                rx_fifo_overflow="s_ovf(k)", argx_while_pending="if axp then")
+
+
+def compare(t, m):
+    """Every difference between the tool module `t`'s tables and the RTL map `m`, as strings."""
+    bad = []
+    hdr = {n: o for n, (o, _) in m["header"].items()}
+    if t.REG != hdr:
+        bad.append("REG %s != header %s" % (t.REG, hdr))
+    if set(t.RW) != {n for n, (_, a) in m["header"].items() if a == "RW"}:
+        bad.append("RW set")
+    if sorted(o // 4 for o in hdr.values()) != m["read_words"]:
+        bad.append("header offsets %s != read decode words %s" % (sorted(o // 4 for o in hdr.values()), m["read_words"]))
+    if sorted(o // 4 for n, (o, a) in m["header"].items() if a == "RW") != m["write_words"]:
+        bad.append("RW offsets != write decode words %s" % m["write_words"])
+    if t.ID_MAGIC != m["id"]:
+        bad.append("ID")
+    if t.CTRL_BIT != m["ctrl_bits"]:
+        bad.append("CTRL %s != %s" % (t.CTRL_BIT, m["ctrl_bits"]))
+    if {STATUS_SIG[n]: b for n, b in t.STATUS_BIT.items()} != m["status_bits"]:
+        bad.append("STATUS %s != %s" % (t.STATUS_BIT, m["status_bits"]))
+    lk = T.decode_link((0x5A << m["link"]["tx_up"][1]) | (0xC3 << m["link"]["rx_up"][1])
+                       | (0x81 << m["link"]["core_rst_o"][1]))
+    if lk != dict(tx_up=0x5A, rx_up=0xC3, core_rst=0x81) or any(h - l != 7 for h, l in m["link"].values()):
+        bad.append("LINK %s" % m["link"])
+    c = m["top_consts"]
+    g = m["gen"]
+    gw = (77 << g["clk_shift"]) | (c["N_TX"] + g["n_rx_mul"] * c["N_RX"] + g["ncore_mul"] * c["NCORE"])
+    if t.decode_gen(gw) != dict(n_tx=c["N_TX"], n_rx=c["N_RX"], ncore=c["NCORE"], clk_mhz=77):
+        bad.append("GEN decode %s" % t.decode_gen(gw))
+    if {k[2:].lower(): v for k, v in t.T_RESET_US.items()} != m["reset_us"]:
+        bad.append("timer reset values")
+    if (t.EPOCH_BITS, t.SOAK_N_BITS, t.CP_ADDR_BITS) != (m["widths"]["epoch"], m["widths"]["soak_n"],
+                                                       m["widths"]["cp_addr"]):
+        bad.append("widths %s" % m["widths"])
+    if t.N_EXCH_DEFAULT != m["top_generics"]["N_EXCH"]:
+        bad.append("N_EXCH")
+    ch = m["chan"]
+    if (t.TX_CH[0], t.RX_CH[0], t.TX_CH[1], t.RX_CH[1]) != (ch["TX_CH0"], ch["RX_CH0"], ch["TX_CH1"], ch["RX_CH1"]):
+        bad.append("lane channels")
+    if t.CP_MAGIC != m["cp_magic"]:
+        bad.append("CP magic")
+    if {CPS_SIG[n]: b for n, b in t.CPS_BIT.items()} != m["cp_status_bits"] or t.CPS_OVF_LSB != m["cp_ovf_lsb"]:
+        bad.append("counter page status word %s" % m["cp_status_bits"])
+    sw = {a: CPW_SIG[n] for n, a in t.CP_WORD.items() if n in CPW_SIG}
+    if sw != m["cp_words"]:
+        bad.append("counter words %s != %s" % (sw, m["cp_words"]))
+    if t.CP_WORD["fatal_bm"] != 15 or m["cp_15"].get("ep_l") != (23, 16) or m["cp_15"].get("tl_ftxbm") != (7, 0) \
+            or m["cp_15"].get("tl_frxbm") != (15, 8):
+        bad.append("word 15 %s" % m["cp_15"])
+    if t.CP_WORD["fatal_lanes"] != 16 or m["cp_16"] != {"tl_flanes": (23, 0)}:
+        bad.append("word 16")
+    if t.CP_WORD["werr"] != 22 or m["cp_22"] != {"werr_bits": (7, 0)}:
+        bad.append("word 22")
+    rg = m["cp_ranges"]
+    want = {(t.CP_EXH, t.CP_EXH + 7): "hist",
+            (t.CP_TX, t.CP_RX - 1): "tx", (t.CP_RX, t.CP_DNH - 1): "rx", (t.CP_DNH, t.CP_DNH + 63): "dnh"}
+    if set(rg) != set(want):
+        bad.append("page ranges %s != %s" % (sorted(rg), sorted(want)))
+    else:
+        if rg[(t.CP_EXH, t.CP_EXH + 7)]["hist"] != "k_exh":
+            bad.append("ex hist")
+        if rg[(t.CP_TX, t.CP_RX - 1)]["fields"] != {i: TXF_SIG[f] for i, f in enumerate(t.TX_FIELDS)} \
+                or rg[(t.CP_TX, t.CP_RX - 1)]["stride"] != t.CP_STRIDE:
+            bad.append("TX lane fields %s" % rg[(t.CP_TX, t.CP_RX - 1)])
+        if rg[(t.CP_RX, t.CP_DNH - 1)]["fields"] != {i: RXF_SIG[f] for i, f in enumerate(t.RX_FIELDS)} \
+                or rg[(t.CP_RX, t.CP_DNH - 1)]["stride"] != t.CP_STRIDE:
+            bad.append("RX lane fields %s" % rg[(t.CP_RX, t.CP_DNH - 1)])
+        if not rg[(t.CP_DNH, t.CP_DNH + 63)]["dnh"] or rg[(t.CP_DNH, t.CP_DNH + 63)]["stride"] != t.CP_STRIDE:
+            bad.append("down histogram range")
+    if set(t.WERR_BIT.values()) != set(m["werr_bits"]):
+        bad.append("werr bits %s" % sorted(m["werr_bits"]))
+    for n, b in t.WERR_BIT.items():
+        if not any(WERR_CTX[n] in ctx for ctx in m["werr_bits"].get(b, [])):
+            bad.append("werr bit %d (%s) is not set next to %r" % (b, n, WERR_CTX[n]))
+    if (t.DN_EDGES, t.EX_EDGES) != (m["edges"]["DN_EDGES"], m["edges"]["EX_EDGES"]):
+        bad.append("histogram edges")
+    return bad
+
+
+# ---------------------------------------------------------------- the map against the RTL
+
+def test_map_equals_the_rtl():
+    assert compare(T, S.rtl_map()) == []
+
+
+def test_tooth_a_shifted_address_in_the_rtl_header_fails():
+    top = open(os.path.join(REPO, "rtl", "jc_tp_top.vhd")).read()
+    mut = top.replace("--   0x030 ROW_BASE", "--   0x034 ROW_BASE", 1)
+    assert mut != top
+    bad = compare(T, S.rtl_map(top_text=mut))
+    assert any(b.startswith("REG ") for b in bad), bad
+
+
+def test_tooth_a_shifted_status_bit_in_the_rtl_decode_fails():
+    top = open(os.path.join(REPO, "rtl", "jc_tp_top.vhd")).read()
+    mut = top.replace("d(8) := tpl_diverge", "d(11) := tpl_diverge", 1)
+    assert mut != top
+    assert any(b.startswith("STATUS") for b in compare(T, S.rtl_map(top_text=mut)))
+
+
+def test_tooth_a_shifted_address_in_the_tool_fails(monkeypatch):
+    monkeypatch.setitem(T.REG, "ROW_BASE", 0x034)
+    assert any(b.startswith("REG ") for b in compare(T, S.rtl_map()))
+
+
+@pytest.mark.parametrize("table,key,val", [("CP_WORD", "soak_ok", 20), ("WERR_BIT", "rx_fifo_overflow", 5),
+                                           ("CPS_BIT", "wrap_err", 10), ("STATUS_BIT", "diverge", 9)])
+def test_tooth_each_tool_table_is_checked(monkeypatch, table, key, val):
+    monkeypatch.setitem(getattr(T, table), key, val)
+    assert compare(T, S.rtl_map()), (table, key)
+
+
+def test_tooth_lane_channels_and_edges(monkeypatch):
+    monkeypatch.setitem(T.RX_CH, 0, (14, 12, 8, 10, 9, 11, 13))
+    assert "lane channels" in compare(T, S.rtl_map())
+    monkeypatch.undo()
+    monkeypatch.setattr(T, "EX_EDGES", (1, 4, 16, 64, 256, 1024, 100000))
+    assert "histogram edges" in compare(T, S.rtl_map())
+
+
+# ---------------------------------------------------------------- decoders on the fixtures
+
+def test_decode_page_reads_every_field_at_its_rtl_address():
+    m = S.rtl_map()
+    w = S.load_fixture("page_soak_d1.json")
+    d = T.decode_page(w, 4, 4, 125, role=1)
+    words = m["cp_words"]
+    inv = {v: k for k, v in CPW_SIG.items()}
+    for a, sig in words.items():
+        n = inv[sig]
+        got = d[n]["key"] if n == "fatal_key" else d[n]
+        want = ("%#010x" % w.get(a, 0)) if n == "fatal_key" else w.get(a, 0)
+        assert got == want, (n, a)
+    assert d["shape"] == dict(n_tx=4, n_rx=4, nck=5, tpng=640) and d["magic_ok"]
+    for i in range(4):
+        rx, tx = d["rx_lanes"][i], d["tx_lanes"][i]
+        for f, n in enumerate(T.RX_FIELDS):
+            assert rx[n] == w[96 + 8 * i + f]
+        for f, n in enumerate(T.TX_FIELDS):
+            assert tx[n] == w[32 + 8 * i + f]
+        assert list(rx["dn_hist"].values()) == [w[160 + 8 * i + b] for b in range(8)]
+        assert (rx["ch"], rx["core"]) == (m["chan"]["RX_CH1"][i], m["chan"]["RX_CH1"][i] // 2)
+        assert (tx["ch"], tx["core"]) == (m["chan"]["TX_CH1"][i], m["chan"]["TX_CH1"][i] // 2)
+    assert list(d["ex_hist"].values()) == [w[24 + b] for b in range(8)]
+    assert d["ex_max_us"] == round(w[10] / 125, 3)
+
+
+def test_lane_cores_and_link_missing():
+    # role 0: TX on cores 0..3 (channels 0,2,4,6), RX on cores 6,7,4,5 (channels 12,14,8,10)
+    assert T.lane_cores(0, 4, 0xF, True) == [(0, 0, 0), (1, 2, 1), (2, 4, 2), (3, 6, 3)]
+    assert T.lane_cores(0, 4, 0x3, False) == [(0, 12, 6), (1, 14, 7)]
+    assert T.lane_cores(1, 4, 0x5, True) == [(0, 12, 6), (2, 8, 4)]
+    up = 0x0F | (0xF0 << 8)                        # die 0: TX cores 0-3 up, RX cores 4-7 up
+    assert T.link_missing(0, 4, 4, 0xF, 0xF, up) == []
+    assert T.link_missing(0, 4, 4, 0xF, 0xF, up & ~(1 << 15)) == ["rx1(ch14,core7)"]
+    assert T.link_missing(0, 4, 4, 0xF, 0xD, up & ~(1 << 15)) == []      # the masked lane does not count
+    assert T.link_missing(1, 4, 4, 0xF, 0xF, up) != []                   # the other role needs other cores
+
+
+class _FakeTp:
+    def __init__(s, name, ep):
+        s.name, s.ep = name, ep
+
+    def page(s, addrs):
+        return {a: (s.ep << 16) if a == T.CP_WORD["fatal_bm"] else 0 for a in addrs}
+
+
+def test_pick_epoch_never_returns_a_latched_one():
+    """Every epoch but 77 is latched on one die or the other: 77 is the only answer."""
+    for _ in range(20):
+        tps = [_FakeTp("A", 0)]
+        latched = set(range(1, 256)) - {77}
+        tps = [_FakeTp("x%d" % e, e) for e in latched]
+        assert T.pick_epoch(tps) == 77
+    with pytest.raises(ValueError):
+        T.pick_epoch([_FakeTp("A", 9)], want=9)
+    assert T.pick_epoch([_FakeTp("A", 9)], want=10) == 10
+
+
+# ---------------------------------------------------------------- the commands over the sim
+
+@pytest.fixture(scope="module", autouse=True)
+def _build():
+    r = subprocess.run(["make", "-C", os.path.join(REPO, "server"), "jc_sim_broker"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    os.makedirs(SCRATCH, exist_ok=True)
+
+
+class Rig:
+    """jc_sim_broker --loop (dies A, B) behind a tp3_sim.Proxy with a TpPage per die."""
+    def __init__(s, pages=("infer", "infer"), **proxy_kw):
+        import tp3_sim
+        s.tmp = tempfile.TemporaryDirectory(dir=SCRATCH, prefix="tp3_")
+        d = s.tmp.name
+        s.up = os.path.join(d, "up.sock")
+        s.b = subprocess.Popen([SIM, s.up, os.path.join(d, "b.log"), "--dies", "A,B", "--loop"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert s.b.stdout.readline().startswith("JCSIMBROKER_READY")
+        s.m = S.rtl_map()
+        s.pages = {n: S.TpPage(s.m, n, 125, page=S.load_fixture("page_%s_d%d.json" % (k, i)))
+                   for i, (n, k) in enumerate(zip("AB", pages))}
+        s.sock = os.path.join(d, "s.sock")
+        s.px = tp3_sim.Proxy(s.sock, s.up, s.pages, **proxy_kw)
+
+    def run(s, *args, timeout=120):
+        r = subprocess.run([sys.executable, TOOL] + list(args[:1]) + ["--sock", s.sock] + list(args[1:]),
+                           capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout + r.stderr
+
+    def writes(s, die=None):
+        return [(n, v) for p in s.pages.values() if die in (None, p.name) for op, n, v in p.log if op == "wr"]
+
+    def close(s):
+        s.px.close()
+        s.b.terminate(); s.b.wait(timeout=10)
+        s.tmp.cleanup()
+
+
+@pytest.fixture
+def rig():
+    rs = []
+
+    def make(**kw):
+        r = Rig(**kw)
+        rs.append(r)
+        return r
+    yield make
+    for r in rs:
+        r.close()
+
+
+def last(out, pre):
+    m = [l for l in out.splitlines() if re.match(r"^%s( |$)" % pre, l)]
+    return m[-1] if m else None
+
+
+def test_status_clean_pair(rig, tmp_path):
+    r = rig()
+    rc, out = r.run("status", "--die", "A", "--die2", "B", "--json", str(tmp_path / "s.json"))
+    assert rc == 0 and last(out, "JCTP3_STATUS_OK"), out
+    assert re.search(r"^JCTP3_LINK_OK die=A link=", out, re.M) and re.search(r"^JCTP3_LINK_OK die=B ", out, re.M)
+    assert r.writes() == [("CP_ADDR", a) for a in T.page_addrs(4, 4)] * 2      # status writes only CP_ADDR
+    j = json.load(open(str(tmp_path / "s.json")))
+    assert [d["die"] for d in j["dies"]] == ["A", "B"]
+    assert j["dies"][0]["timers_us"] == {"T_HB": 2.0, "T_RTO": 20.0, "T_FATAL": 100000.0}
+
+
+def test_status_names_a_latched_divergence_and_its_key(rig):
+    r = rig()
+    p = r.pages["B"]
+    p.lat["tpl_diverge"] = 1
+    p.div_key = (17 << 9) | (5 << 2) | 1
+    rc, out = r.run("status", "--die", "A", "--die2", "B")
+    assert rc == 1, out
+    l = last(out, "JCTP3_STATUS_BAD")
+    assert l and "die B diverge" in l and "pos=17,blk=5,slot=1" in l, out
+
+
+def test_status_names_the_werr_bits_and_overflowed_cores(rig):
+    r = rig()
+    p = r.pages["A"]
+    p.werr = (1 << 6) | (1 << 2)
+    p.ovf = 0x30
+    rc, out = r.run("status", "--die", "A")
+    l = last(out, "JCTP3_STATUS_BAD")
+    assert rc == 1 and l and "wrap_err(gearbox_incomplete,rx_fifo_overflow)" in l and "rx_fifo_overflow_cores=0x30" in l, out
+
+
+def test_status_lane_down(rig):
+    r = rig()
+    r.pages["B"].dead = 1 << 0                      # role 1 RX lane 0 is core 0
+    rc, out = r.run("status", "--die", "A", "--die2", "B")
+    assert rc == 1 and re.search(r"^JCTP3_LINK_DOWN die=B link=\S+ missing=rx0\(ch0,core0\) lanes_from=intent$",
+                                 out, re.M), out
+    # the pair's intent, not die B's reset ROLE 0 (which would name cores 6,7,4,5 for RX), and the mask
+    rc, out = r.run("status", "--die", "A", "--die2", "B", "--ab-mask", "0xE")
+    assert rc == 0 and last(out, "JCTP3_STATUS_OK"), out
+    rc, out = r.run("status", "--die", "B")         # one die: its own registers (ROLE 0 after reset: core 0 is TX)
+    assert rc == 1 and re.search(r"^JCTP3_LINK_DOWN die=B link=\S+ missing=tx0\(ch0,core0\) lanes_from=registers$",
+                                 out, re.M), out
+
+
+def soak_args(*extra):
+    return ("soak", "--die", "A", "--die2", "B", "--positions", "10", "--poll-s", "0.001") + extra
+
+
+def test_soak_passes_and_reports_per_lane_ber_and_the_exchange_histogram(rig, tmp_path):
+    r = rig(pages=("soak", "soak"))
+    js = str(tmp_path / "soak.json")
+    rc, out = r.run(*soak_args("--ab-mask", "0x3", "--ba-mask", "0x1", "--json", js))
+    assert rc == 0 and last(out, "JCTP3_SOAK_PASS"), out
+    # configuration on both dies, from the model's own view of the registers
+    for n, role, tx, rx in (("A", 0, 0x3, 0x1), ("B", 1, 0x1, 0x3)):
+        p = r.pages[n]
+        assert (p.role, p.tx_en, p.rx_en, p.soak_n, p.soak, p.starts) == (role, tx, rx, 10, 1, 1), n
+        assert p.t == dict(hb=250, rto=2500, fatal=12500000)
+    assert r.pages["A"].ep_l == r.pages["B"].ep_l != 0
+    w = S.load_fixture("page_soak_d1.json")
+    for i in range(4):
+        crc, com = w[96 + 8 * i + 1], w[96 + 8 * i + 2]
+        bits = com * (2 * 640 // 5) * 64
+        l = re.search(r"^JCTP3_SOAK_RX die=B lane=%d ch=(\d+) core=(\d+) commit=(\d+) crc=(\d+) crc_per_commit=(\S+) "
+                      r"ber_est=(\S+) " % i, out, re.M)
+        assert l, out
+        assert int(l.group(1)) == (0, 2, 4, 6)[i] and int(l.group(3)) == com and int(l.group(4)) == crc
+        assert l.group(5) == ("%.3g" % (crc / com)) and l.group(6) == ("%.3g" % (crc / bits))
+    assert re.search(r"^JCTP3_SOAK_EXHIST die=A lt1us=100 lt4us=200 lt16us=300 lt64us=400 lt256us=500 lt1024us=0 "
+                     r"lt10000us=0 ge10000us=0 max_us=", out, re.M), out
+    j = json.load(open(js))
+    assert j["verdict"] == "pass" and j["runs"] == 1 and j["totals"]["B"]["rx"][3]["crc"] == w[96 + 24 + 1]
+
+
+def test_soak_runs_repeat_with_fresh_epochs_until_the_duration(rig, tmp_path):
+    r = rig(pages=("soak", "soak"))
+    js = str(tmp_path / "s.json")
+    rc, out = r.run(*soak_args("--duration-s", "0.5", "--json", js))
+    j = json.load(open(js))
+    assert rc == 0 and j["runs"] >= 2, out
+    assert all(j["epochs"][k] != j["epochs"][k + 1] for k in range(len(j["epochs"]) - 1))
+    assert j["totals"]["A"]["rx"][0]["commit"] == j["runs"] * S.load_fixture("page_soak_d0.json")[98]
+
+
+@pytest.mark.parametrize("case", ["bad_payload", "fatal", "short", "peer_tx"])
+def test_soak_refusals(rig, case):
+    r = rig(pages=("soak", "soak"))
+    p = r.pages["B"]
+    if case == "bad_payload":
+        p.page_fixture["20"] = 1                    # c_soak_bad
+        p.page_fixture = {int(k): v for k, v in p.page_fixture.items()}
+    elif case == "fatal":
+        p.sched.append((0, ["fatal"], 0, None))
+        orig = p.do_start
+
+        def start_then_fatal():
+            orig(); p.tick_ids(0)
+        p.do_start = start_then_fatal
+    elif case == "short":
+        p.n_exch = 127                              # the model's soak counts one exchange short
+    elif case == "peer_tx":
+        orig = p.do_start
+
+        def start_short_tx():
+            orig(); p.cp[21] -= 1
+        p.do_start = start_short_tx
+    rc, out = r.run(*soak_args())
+    l = last(out, "JCTP3_SOAK_FAIL")
+    assert rc == 1 and l, out
+    assert {"bad_payload": "c_soak_bad 1", "fatal": "fatal", "short": "positions x (N_EXCH+1)",
+            "peer_tx": "!= die B c_soak_tx"}[case] in l, l
+    assert not last(out, "JCTP3_SOAK_PASS")
+
+
+def test_soak_refuses_before_writing_on_a_dead_lane_or_a_latched_overflow(rig):
+    r = rig(pages=("soak", "soak"))
+    r.pages["A"].dead = 1 << 6                      # role 0 RX lane 0 is core 6
+    rc, out = r.run(*soak_args())
+    assert rc == 1 and "rx0(ch12,core6)" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+    assert "nothing was written" in last(out, "JCTP3_SOAK_FAIL")
+    assert all(n == "CP_ADDR" for n, v in r.writes()), r.writes()
+    r2 = rig(pages=("soak", "soak"))
+    r2.pages["B"].ovf = 0x01
+    rc, out = r2.run(*soak_args())
+    assert rc == 1 and "overflow latched on cores 0x1" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+    assert all(n == "CP_ADDR" for n, v in r2.writes())
+
+
+def test_soak_refuses_while_a_token_loop_runs(rig):
+    r = rig(pages=("soak", "soak"), tok_status={"B": 1})
+    rc, out = r.run(*soak_args())
+    assert rc == 1 and "token loop is RUNNING" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+    assert r.writes() == []
+
+
+@pytest.mark.parametrize("mode", ["lost", "ran"])
+def test_soak_start_window_unknown_is_judged_by_the_latched_epoch(rig, mode):
+    r = rig(pages=("soak", "soak"))
+    r.pages["A"].ctrl_fail = mode
+    rc, out = r.run(*soak_args())
+    if mode == "ran":
+        assert rc == 0 and "read-back shows it landed" in out and last(out, "JCTP3_SOAK_PASS"), out
+    else:
+        assert rc == 1 and "does not show it landed" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+    starts = [c for c in r.px.calls if c[0] == "A" and c[1] == "wr32" and c[2] == 0x30008 and c[3] & 1]
+    assert len(starts) == 1, "a START pulse was retried: %s" % starts
+
+
+def test_soak_holds_and_pulses_core_resets(rig, tmp_path):
+    r = rig(pages=("soak", "soak"))
+    r.pages["A"].soak_polls = r.pages["B"].soak_polls = 40
+    rc, out = r.run(*soak_args("--no-link-preflight", "--core-rst", "A=0xF0", "--pulse-core", "B=0x01@0+0.01"))
+    assert rc == 0, out
+    assert ("CORE_RST", 0xF0) in r.writes("A")
+    b = [v for n, v in r.writes("B") if n == "CORE_RST"]
+    assert b == [0, 1, 0], b                        # configure 0, held, released
+    assert r.pages["B"].core_rst == 0 and r.pages["A"].core_rst == 0xF0
+
+
+def test_relink_all_brings_dead_lanes_back(rig):
+    r = rig()
+    r.pages["B"].role = 1
+    r.pages["A"].dead = r.pages["B"].dead = 0xFF
+    rc, out = r.run("relink", "--die", "A", "--die2", "B", "--all", "--time-scale", "0", "--wait-s", "1")
+    assert rc == 0 and last(out, "JCTP3_RELINK_DONE"), out
+    ctrl = [v for n, v in r.writes("A") if n == "CTRL"]
+    assert ctrl == [0xC, 0x4, 0x0], ctrl            # LINK_RST|PMA_INIT, LINK_RST, released
+
+
+def test_relink_all_keeps_soak(rig):
+    r = rig()
+    r.pages["A"].soak = 1
+    rc, out = r.run("relink", "--die", "A", "--all", "--time-scale", "0", "--wait-s", "1")
+    assert rc == 0, out
+    assert [v for n, v in r.writes("A") if n == "CTRL"] == [0xE, 0x6, 0x2]
+
+
+def test_relink_cores_pulses_only_those_and_fails_if_the_lane_stays_down(rig):
+    r = rig()
+    r.pages["A"].dead = 1 << 1
+    rc, out = r.run("relink", "--die", "A", "--cores", "0x2", "--hold-s", "0", "--wait-s", "1")
+    assert rc == 0 and last(out, "JCTP3_RELINK_DONE cores 0x2"), out
+    assert [v for n, v in r.writes("A") if n == "CORE_RST"] == [0x2, 0x0]
+    r2 = rig()
+    r2.pages["A"].dead = 1 << 2                     # core 2 dead, but core 1 is reset: no help
+    rc, out = r2.run("relink", "--die", "A", "--cores", "0x2", "--hold-s", "0", "--wait-s", "0.5")
+    assert rc == 1 and "tx2(ch4,core2)" in (last(out, "JCTP3_RELINK_FAIL") or ""), out
+
+
+def test_relink_hold_and_release(rig):
+    r = rig()
+    rc, out = r.run("relink", "--die", "A", "--cores", "0xF0", "--hold")
+    assert rc == 0 and last(out, "JCTP3_RELINK_HELD"), out
+    assert r.pages["A"].core_rst == 0xF0 and T.decode_link(r.pages["A"].link())["core_rst"] == 0xF0
+    rc, out = r.run("relink", "--die", "A", "--cores", "0xF0", "--release", "--wait-s", "1")
+    assert rc == 0 and r.pages["A"].core_rst == 0, out
+
+
+def test_relink_refused_while_the_token_loop_runs(rig):
+    r = rig(tok_status={"A": 1})
+    rc, out = r.run("relink", "--die", "A", "--all", "--time-scale", "0")
+    assert rc == 1 and "token loop is RUNNING" in (last(out, "JCTP3_RELINK_FAIL") or ""), out
+    assert r.writes() == []
+    rc, out = r.run("relink", "--die", "A", "--all", "--time-scale", "0", "--force", "--wait-s", "1")
+    assert rc == 0, out
+
+
+def test_no_page_is_named(rig):
+    r = rig()
+    r.pages["B"].m = dict(r.pages["B"].m, id=0)
+    rc, out = r.run("status", "--die", "B")
+    assert rc == 1 and "die B has no TP3 page" in (last(out, "JCTP3_STATUS_BAD") or ""), out
+    rc, out = r.run(*soak_args())
+    assert rc == 1 and "no TP3 link page" in (last(out, "JCTP3_SOAK_FAIL") or ""), out

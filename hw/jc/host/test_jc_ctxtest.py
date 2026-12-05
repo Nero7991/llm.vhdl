@@ -11,6 +11,8 @@ dry run for a pass.
 """
 import os, re, subprocess
 
+import pytest
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "jc_ctxtest.sh")
 
@@ -395,3 +397,129 @@ def test_single_mode_drops_pair_only_loop_args(tmp_path):
     assert p.returncode == 0, p.stdout + p.stderr
     lps = [l for l in p.stdout.splitlines() if l.startswith("DRYRUN ") and "jc_loop.py" in l]
     assert lps and all("--relay fast" in l and "--relay=legacy" in l for l in lps), lps
+
+
+# ---- TP phase 3 (--tp3 --ref-ids DIR; plan 2026-12-05-jc-tp-phase3.md Task 9, step S5)
+
+def test_tp3_dry_run_commands(tmp_path):
+    ref = str(tmp_path / "ref")
+    p = run(["pair", str(tmp_path / "c"), "100", "--tp3", "--ref-ids", ref, "--dry-run"], tmp_path,
+            JC_TP_ROW_BASE="0,120960", JC_TP_MASKS="0x3,0x1", JC_EMBED="/nonexistent/e")
+    assert p.returncode == 0, p.stdout + p.stderr
+    o = p.stdout
+    lps = [l for l in o.splitlines() if l.startswith("DRYRUN ") and "jc_loop.py" in l]
+    assert len(lps) == 4
+    for l in lps:
+        assert re.search(r"--tp3 --tp-row-base 0\\?,120960 --tp-ab-mask 0x3 --tp-ba-mask 0x1 --tp3-json \S+/\w+_r\d\.tp3\.json", l), l
+        assert "--die A --die2 B" in l
+    links = [l for l in o.splitlines() if l.startswith("DRYRUN ") and "jc_tp3.py" in l]
+    assert len(links) == 4 and all("status --sock %s --die A --die2 B" % SOCK in l and "--ab-mask 0x3 --ba-mask 0x1" in l
+                                   for l in links), links
+    assert "jc_relink.py" not in o                    # tok_loop has no link under phase 3
+    for t in ("input", "output"):
+        assert re.search(r"^DRYRUN check exists %s/%s_r1\.ids$" % (re.escape(ref), t), o, re.M), t
+        assert re.search(r"^DRYRUN cmp -s \S+/prompt_%s\.txt %s/prompt_%s\.txt$" % (t, re.escape(ref), t), o, re.M), t
+        for r in (1, 2):
+            assert re.search(r"^DRYRUN cmp -s \S+/%s_r%d\.ids %s/%s_r1\.ids$" % (t, r, re.escape(ref), t), o, re.M), (t, r)
+    assert not re.search(r"^(CTXTEST_|JCTP3_)", o, re.M)
+
+
+@pytest.mark.parametrize("args,env,msg", [
+    (["pair", "X", "100", "--tp3", "--dry-run"], dict(JC_TP_ROW_BASE="0,1"), "--tp3 needs --ref-ids"),
+    (["pair", "X", "100", "--tp3", "--ref-ids", "R", "--dry-run"], {}, "needs JC_TP_ROW_BASE"),
+    (["single", "X", "100", "--tp3", "--ref-ids", "R", "--dry-run"], dict(JC_TP_ROW_BASE="0,1"), "--tp3 is a pair test"),
+    (["pair", "X", "100", "--ref-ids", "R", "--dry-run"], {}, "--ref-ids belongs to --tp3"),
+    (["pair", "X", "100", "--tp3", "--ref-ids", "R", "--dry-run"], dict(JC_TP_ROW_BASE="0,1", JC_TP_MASKS="3"),
+     "JC_TP_MASKS must be AB,BA"),
+    (["pair", "X", "100", "--tp3", "--dry-run", "--ref-ids"], dict(JC_TP_ROW_BASE="0,1"), "--ref-ids needs a directory"),
+])
+def test_tp3_refusals(tmp_path, args, env, msg):
+    args = [str(tmp_path / a) if a in ("X", "R") else a for a in args]
+    p = run(args, tmp_path, **env)
+    assert p.returncode == 2 and msg in p.stderr, p.stdout + p.stderr
+
+
+def _tp3_real(tmp_path, ref_ids="7\n8\n", run_ids="7\n8\n", ref_prompt=None, link_down=False, loop_fail=None):
+    """The real script, --tp3, with stubs for run_prompt, jc_seam, ctx_prompt, jc_tp3 and jc_loop
+    (no broker is reached). Returns (proc, log, outdir, the jc_loop stub's argv file)."""
+    import sys
+    bindir = tmp_path / "bin"; bindir.mkdir()
+    argv = tmp_path / "loop_argv.txt"
+    loop = ('    echo "%s"; exit 1 ;;' % loop_fail) if loop_fail else \
+        '    printf "%s" "$STUB_IDS" > "$o"; echo "timing 40 GOs"; echo "JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok" ;;'
+    link = ('    echo "JCTP3_LINK_OK die=A link=0x0 lanes_from=intent"; '
+            'echo "JCTP3_LINK_DOWN die=B link=0x0 missing=rx0(ch0,core0) lanes_from=intent" ;;') if link_down else \
+        '    echo "JCTP3_LINK_OK die=A link=0xf00f lanes_from=intent"; echo "JCTP3_LINK_OK die=B link=0xf0f lanes_from=intent" ;;'
+    (bindir / "python3").write_text("""#!/usr/bin/env bash
+case "$1" in
+  */jc_seam.py)
+    if [ "$2" = status ]; then echo "JCSEAM_STATUS ok"; else echo "status die x err=0"; fi ;;
+  */ctx_prompt.py)
+    while [ $# -gt 0 ]; do if [ "$1" = --out ]; then o=$2; fi; shift; done
+    seq 1 40 > "$o" ;;
+  */jc_tp3.py)
+%s
+  */jc_loop.py)
+    echo "$@" > %s
+    while [ $# -gt 0 ]; do if [ "$1" = --ids-out ]; then o=$2; fi; shift; done
+%s
+  *) exec %s "$@" ;;
+esac
+""" % (link, argv, loop, sys.executable))
+    (bindir / "run_prompt").write_text("""#!/usr/bin/env bash
+if [ "$1" = --help ]; then echo "  --jc SOCK"; exit 0; fi
+while [ $# -gt 0 ]; do if [ "$1" = --ids-out ]; then o=$2; fi; shift; done
+echo 7 > "$o"; echo "timing 40 GOs"
+""")
+    for f in ("python3", "run_prompt"):
+        os.chmod(str(bindir / f), 0o755)
+    for f in ("qtk", "emb", "m0", "m1"):
+        (tmp_path / f).write_text("x")
+    for d in ("r0", "r1"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "token.dtbl").write_text("x"); (tmp_path / d / "token.rel").write_text("x")
+    ref = tmp_path / "ref"; ref.mkdir()
+    (ref / "input_r1.ids").write_text(ref_ids)
+    (ref / "prompt_input.txt").write_text(ref_prompt if ref_prompt is not None else
+                                          "".join("%d\n" % i for i in range(1, 41)))
+    out = tmp_path / "out"
+    p = run(["pair", str(out), "40", "--tp3", "--ref-ids", str(ref)], tmp_path, JC_SOCK="/nonexistent/s",
+            JC_RUN0=str(tmp_path / "r0"), JC_RUN1=str(tmp_path / "r1"), JC_MAN0=str(tmp_path / "m0"),
+            JC_MAN1=str(tmp_path / "m1"), JC_QTK=str(tmp_path / "qtk"), JC_EMBED=str(tmp_path / "emb"),
+            RUN_PROMPT=str(bindir / "run_prompt"), JC_NO_REZERO="1", JC_TEMPS="0", REPEATS="1", TESTS="input",
+            JC_TP_ROW_BASE="0,120960", STUB_IDS=run_ids, PATH=str(bindir) + ":" + os.environ["PATH"])
+    log = (out / "ctxtest.log").read_text() if (out / "ctxtest.log").exists() else ""
+    return p, log, out, argv
+
+
+def test_tp3_ids_equal_to_the_reference_pass(tmp_path):
+    p, log, out, argv = _tp3_real(tmp_path)
+    assert p.returncode == 0 and re.search(r"^CTXTEST_PASS .*and equal to the reference \S+ \(tp3\)$", log, re.M), \
+        p.stdout + p.stderr + log
+    assert re.search(r"^input_r1: tp3 ids equal the reference ", log, re.M)
+    a = argv.read_text()
+    assert "--tp3 --tp-row-base 0,120960 --tp-ab-mask 0xF --tp-ba-mask 0xF --tp3-json" in a, a
+
+
+def test_tp3_ids_that_differ_from_the_reference_fail(tmp_path):
+    p, log, out, argv = _tp3_real(tmp_path, run_ids="7\n9\n")
+    assert p.returncode == 1 and re.search(r"^CTXTEST_FAIL input_r1: tp3 ids differ from the reference ", log, re.M), log
+    assert not re.search(r"^CTXTEST_PASS", log, re.M)
+
+
+def test_tp3_a_reference_for_another_prompt_is_refused_before_any_run(tmp_path):
+    p, log, out, argv = _tp3_real(tmp_path, ref_prompt="1\n2\n")
+    assert p.returncode == 1 and re.search(r"^CTXTEST_FAIL --tp3: \S+prompt_input\.txt differs from the reference's", log, re.M), log
+    assert not argv.exists(), "a run went ahead"
+
+
+def test_tp3_a_down_lane_stops_before_the_run(tmp_path):
+    p, log, out, argv = _tp3_real(tmp_path, link_down=True)
+    assert p.returncode == 1 and re.search(
+        r"^CTXTEST_FAIL input_r1: tp3 link not up: JCTP3_LINK_DOWN die=B .*; run jc_tp3\.py relink ", log, re.M), log
+    assert not argv.exists()
+
+
+def test_tp3_jc_loops_own_refusal_is_named(tmp_path):
+    p, log, out, argv = _tp3_real(tmp_path, loop_fail="JCLOOP_FAIL tp3: link latched die B diverge; ids=3")
+    assert p.returncode == 1 and re.search(r"^CTXTEST_FAIL input_r1: tp3: link latched die B diverge; ids=3$", log, re.M), log

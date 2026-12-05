@@ -98,6 +98,35 @@ the GDN state that moves no position) happens. The dies also refuse on their own
 bit 19 HOST_WROTE is set (a host-path seam write since the last START; this tool's own
 --dump-xout is one, so a run with it is never continued).
 
+--tp3 --tp-row-base R0,R1 [--tp-ab-mask 0xF] [--tp-ba-mask 0xF] [--tp-epoch E] [--tp-t-hb-us 2]
+      [--tp-t-rto-us 20] [--tp-t-fatal-us 100000] [--tp-base 0x30000] [--tp3-json PATH]
+      [--emb-base2 ADDR | --emb-manifest2 M]
+(2026-12-05, TP phase 3, plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md D4 and Task 9;
+pair only): both dies run the WHOLE token in ROLE_SINGLE on the same prompt (each embeds every
+token itself; tok_loop HAS_LINK false), and the TP link cell (rtl/jc_tp_top.vhd's page at
+--tp-base, hw/jc/host/jc_tp3.py's map) carries the partials and the argmax between them. There is
+no host relay and no NEED_ROW under the gather. In order, before anything is written: each die's
+seam CAPS_FLAGS must show CAP_TP3 (bit 9), its TP page must exist (ID), both GENs must agree,
+gtg locked, no RX lane FIFO overflow latched, and every lane the role and masks enable up
+(^JCLOOP_FAIL tp3: ...; run jc_tp3.py relink). Then: tok_loop set up on both (ROLE 0); the TP
+page written and read back on both (CTRL clear, ROLE 0 on --die / 1 on --die2, one EPOCH for
+both that no die has latched, TX_EN/RX_EN from --tp-ab-mask (die 0 TX, die 1 RX) and
+--tp-ba-mask (die 1 TX, die 0 RX), CORE_RST 0, T_HB/T_RTO/T_FATAL in cycles of GEN's CLK_MHZ,
+ROW_BASE R0 / R1: the LM head split of the programs, required, never assumed); TP START on die 1
+then die 0, each proved by the latched epoch and running|ready; tok_loop START on die 1 then
+die 0. The loop drains BOTH dies' OUT rings and compares them id for id as they arrive, and
+reads both TP STATUS words every iteration: a mismatch, or a latched fatal / peer_abort /
+proto_err / ord_err / wrap_err (its werr bits named; bit 6 the RX lane FIFO overflow) /
+diverge (DIV_KEY decoded) / err_tp on either die ends the run (JCLOOP_FAIL tp3 ..., both loops
+ABORTed). After a clean finish the id lists must be equal and equally long, and the TP STATUS
+clean on both. Whatever the outcome, once a TP START was written the counter page of both dies
+(jc_tp3.snapshot: registers, STATUS, every counter, per-lane entries with channel and core) goes
+to --tp3-json (default <ids-out>.tp3.json) with the run's configuration, ids counts, verdict and
+the die temperatures before and after (broker telemetry; --tp3 implies --temps). Under --tp3,
+the tok_loop LINK_STATUS preflight is replaced by the TP page's, and --relay fast,
+--fault-polarity-at, --continue-at and --resend-policy needed are refused (none of them exists
+on this path). --ids-out holds die 0's ids.
+
 Run `run_prompt --jc S --jc-die A [--jc-die2 B] ... --open-only` first: it streams the
 programs; this tool never touches them. One broker client at a time.
 Prints `timing <n> GOs` (run_prompt's line, so jc_ctxtest.sh's check applies) and ends with
@@ -875,6 +904,215 @@ def pwr_guard(br, names, wake=False, say=None):
     return None if ok else "JCLOOP_FAIL pwr: " + line
 
 
+def _jc_tp3():
+    """hw/jc/host/jc_tp3.py (the TP3 page's map and helpers), imported on first use, the way
+    _jc_pwr() finds jc_pwr.py."""
+    sys.modules.setdefault("jc_loop", sys.modules[__name__])
+    for base in [HERE] + [p for p in sys.path if p]:
+        host = os.path.normpath(os.path.join(base, "..", "..", "hw", "jc", "host"))
+        if os.path.isfile(os.path.join(host, "jc_tp3.py")):
+            if host not in sys.path:
+                sys.path.insert(0, host)
+            break
+    import jc_tp3
+    return jc_tp3
+
+
+S_CAPS_FLAGS = 0x4C                       # server/fk33_seam.h FK33_SEAM_CAPS_FLAGS
+CAP_TP3 = 1 << 9                          # FK33_CAP_TP3 (rtl/fk33_seam.vhd CAP_TP3)
+
+
+def tp3_cfg(a, T):
+    """(roles, masks) of the pair: die 0 role 0, die 1 role 1; masks (TX_EN, RX_EN) per die."""
+    roles = {a.die: 0, a.die2: 1}
+    masks = {a.die: (a.tp_ab_mask, a.tp_ba_mask), a.die2: (a.tp_ba_mask, a.tp_ab_mask)}
+    return roles, masks
+
+
+def tp3_preflight(a, br):
+    """Read-only, before any write: CAP_TP3 on both seams, then jc_tp3.preflight on both pages.
+    Returns (tps, gens, None) or (None, None, the JCLOOP_FAIL line)."""
+    T = _jc_tp3()
+    roles, masks = tp3_cfg(a, T)
+    for n in (a.die, a.die2):
+        c = br.call({"die": n, "op": "rd32", "off": SEAM + S_CAPS_FLAGS})["val"]
+        if not c & CAP_TP3:
+            return None, None, ("JCLOOP_FAIL tp3: die %s seam CAPS_FLAGS %#x has no CAP_TP3 (bit 9): not a "
+                                "phase 3 card; nothing was written" % (n, c))
+    tps = [T.Tp(br, n, a.tp_base) for n in (a.die, a.die2)]
+    gens, shape = {}, None
+    for tp in tps:
+        g, why = T.preflight(tp, roles[tp.name], *masks[tp.name], shape=shape)
+        if why:
+            return None, None, "JCLOOP_FAIL tp3: %s; nothing was written" % why
+        gens[tp.name], shape = g, g
+    print("jc_loop: tp3 preflight: CAP_TP3, pages, shape %s, lanes up" % shape)
+    return tps, gens, None
+
+
+def tp3_bad(T, tps):
+    """[(die, reasons)] of the dies whose TP STATUS shows a latched error (one read each; the
+    counter page is read only for a die that has one, to name werr bits / overflowed cores)."""
+    bad = []
+    for tp in tps:
+        st = tp.rd("STATUS")
+        if any(st >> T.STATUS_BIT[b] & 1 for b in T.REFUSE):
+            bad.append((tp.name, T.refusals(T.snapshot(tp))))
+    return bad
+
+
+def decode_tp3(a, A, B, prompt, tps, gens, rec, stream=None):
+    """--tp3's run proper (see the module docstring). Returns (line, clean); fills `rec` (the
+    counter dump's record) as it goes, so a run that raises still has one."""
+    T = _jc_tp3()
+    roles, masks = tp3_cfg(a, T)
+    n = A.rd("CAPS") & 0xFFFF
+    row_of = row_source(a)
+    rec.update(mode="tp3", dies=[a.die, a.die2], roles=roles,
+               masks={k: dict(tx_en=v[0], rx_en=v[1]) for k, v in masks.items()},
+               row_base={a.die: a.tp_row_base[0], a.die2: a.tp_row_base[1]}, prompt_len=len(prompt),
+               max_new=a.max_new, tp_base=a.tp_base)
+    for d in (A, B):                         # I1: an earlier client's run still going
+        if d.rd("STATUS") & 3 == S_RUN:
+            print("jc_loop: die %s was running (position %d); ABORT and wait" % (d.name, d.rd("POS")))
+            abort_and_wait(d)
+    src = SRC_GATHER if getattr(a, "row_src", "host") == "gather" else SRC_HOST
+    vers = [d.rd("VERSION") for d in (A, B)]
+    tag = new_tag() if all(v >= VERSION_CONT for v in vers) else None
+    if src == SRC_GATHER:
+        setup_gather(A, emb_base_of(a))
+        two = bool(a.emb_manifest2) or a.emb_base2 is not None     # die 1's own table, else die 0's
+        setup_gather(B, emb_base_of(argparse.Namespace(
+            emb_manifest=a.emb_manifest2 if two else a.emb_manifest,
+            emb_base=a.emb_base2 if two else a.emb_base)))
+    for d in (A, B):
+        setup(d, prompt, a.max_new, a.stop, 0, src, a.resend_max, None, tag)
+    epoch = T.pick_epoch(tps, a.tp_epoch)
+    rec["epoch"] = epoch
+    for tp, rb in zip(tps, a.tp_row_base):
+        g = gens[tp.name]
+        timers = T.timers_cycles(g["clk_mhz"], dict(T_HB=a.tp_t_hb_us, T_RTO=a.tp_t_rto_us,
+                                                    T_FATAL=a.tp_t_fatal_us))
+        rec.setdefault("timers_cycles", {})[tp.name] = timers
+        T.configure(tp, roles[tp.name], epoch, masks[tp.name][0], masks[tp.name][1], 0, timers, rb)
+    rec["started"] = True
+    for tp in reversed(tps):
+        T.start(tp, epoch)
+    print("jc_loop: tp3 link started on %s and %s, epoch %d, A->B %#x B->A %#x"
+          % (B.name, A.name, epoch, a.tp_ab_mask, a.tp_ba_mask))
+    start(B); start(A)
+    ids = {A.name: [], B.name: []}
+    t0 = time.time()
+    while True:
+        sts = {}
+        for d in (A, B):
+            st = d.rd("STATUS")
+            sts[d.name] = st
+            if st & 4:
+                if row_of is None:
+                    raise RuntimeError("die %s raised NEED_ROW under --row-src gather" % d.name)
+                send_row(d, row_of, n)
+            drain(d, ids[d.name], stream if d is A else None)
+        x, y = ids[A.name], ids[B.name]
+        k = min(len(x), len(y))
+        if x[:k] != y[:k]:
+            i = next(j for j in range(k) if x[j] != y[j])
+            rec.update(ids={d: len(v) for d, v in ids.items()}, first_mismatch=i)
+            return ("JCLOOP_FAIL tp3: ids differ across dies at index %d: %s=%d %s=%d"
+                    % (i, A.name, x[i], B.name, y[i])), False
+        bad = tp3_bad(T, tps)
+        if bad:
+            rec["ids"] = {d: len(v) for d, v in ids.items()}
+            return ("JCLOOP_FAIL tp3: link latched %s; ids=%d"
+                    % ("; ".join("die %s %s" % (dn, ",".join(r)) for dn, r in bad), len(x))), False
+        badl = []
+        for d in (A, B):
+            s, r = state(sts[d.name])
+            if s == S_IDLE:
+                badl.append("die %s reads IDLE after START" % d.name)
+            elif s == S_STOPPED and r not in OK_REASONS:
+                badl.append("die %s stopped %s" % (d.name, reason_name(r)))
+        if badl:
+            rec["ids"] = {d: len(v) for d, v in ids.items()}
+            return ("JCLOOP_FAIL tp3: %s; reason A=%s B=%s ids=%d"
+                    % ("; ".join(badl), reason_name(state(sts[A.name])[1]),
+                       reason_name(state(sts[B.name])[1]), len(x))), False
+        if all(sts[d.name] & 3 == S_STOPPED for d in (A, B)):
+            break
+        if time.time() - t0 > a.timeout_s:
+            raise RuntimeError("timeout after %d s at position %d" % (a.timeout_s, A.rd("POS")))
+    for d in (A, B):
+        drain(d, ids[d.name], stream if d is A else None)
+    x, y = ids[A.name], ids[B.name]
+    rec["ids"] = {d: len(v) for d, v in ids.items()}
+    reasons = {d.name: state(d.rd("STATUS"))[1] for d in (A, B)}
+    rec["reasons"] = {k: reason_name(v) for k, v in reasons.items()}
+    if x != y:
+        return ("JCLOOP_FAIL tp3: ids differ across dies: %s has %d, %s has %d"
+                % (A.name, len(x), B.name, len(y))), False
+    bad = tp3_bad(T, tps)
+    if bad:
+        return ("JCLOOP_FAIL tp3: link latched %s; ids=%d"
+                % ("; ".join("die %s %s" % (dn, ",".join(r)) for dn, r in bad), len(x))), False
+    with open(a.ids_out, "w") as f:
+        f.write("".join("%d\n" % t for t in x))
+    print("timing %d GOs" % (len(prompt) + len(x) - 1 if x else len(prompt)))
+    if any(r not in OK_REASONS for r in reasons.values()):
+        return ("JCLOOP_FAIL reason A=%s B=%s ids=%d" % (reason_name(reasons[A.name]),
+                                                        reason_name(reasons[B.name]), len(x))), False
+    runs_line(A, B, tag, None)
+    return "JCLOOP_DONE ids=%d reason=%s tp3=ok" % (len(x), reason_name(reasons[B.name])), True
+
+
+def run_tp3(a, br, mark=None, twhy=None):
+    """--tp3: preflight, decode_tp3, and the counter dump (written whatever the outcome once a TP
+    START was written). Returns the result line."""
+    T = _jc_tp3()
+    prompt = [int(x) for x in open(a.prompt).read().split()]
+    A, B = Die(br, a.die, a.base), Die(br, a.die2, a.base)
+    refused = pwr_guard(br, [a.die, a.die2], getattr(a, "pwr_wake", False))
+    if refused:
+        return refused
+    tps, gens, refused = tp3_preflight(a, br)
+    if refused:
+        return refused
+    clean, rec = False, {}
+    line = "JCLOOP_FAIL no verdict (an exception ended the run)"
+    stream = open(a.ids_stream, "w") if a.ids_stream else None
+    try:
+        line, clean = decode_tp3(a, A, B, prompt, tps, gens, rec, stream)
+        return line
+    except Exception as e:
+        line = "JCLOOP_FAIL %s" % e
+        raise
+    finally:
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+        if not clean:
+            abort_all([A, B])
+        if rec.get("started"):
+            try:
+                rec["counters"] = {tp.name: T.snapshot(tp, rec["roles"][tp.name]) for tp in tps}
+            except Exception as e:                 # the dump must not hide the run's own verdict
+                rec["counters_error"] = "%s: %s" % (type(e).__name__, e)
+            try:
+                tl, trec = T.temps_end(br, mark, twhy, "JCLOOP", getattr(a, "temps_run", "loop"), [a.die, a.die2])
+                rec["temps"], rec["temps_lines"] = trec, tl
+            except Exception as e:
+                rec["temps_error"] = "%s: %s" % (type(e).__name__, e)
+            rec["verdict"] = line
+            path = a.tp3_json or (a.ids_out + ".tp3.json")
+            try:
+                with open(path, "w") as f:
+                    json.dump(rec, f, indent=1, sort_keys=True)
+                _say("jc_loop: tp3 counters -> %s" % path)
+            except OSError as e:
+                _say("jc_loop: tp3 counters not written: %s" % e)
+
+
 def run(a, br):
     prompt = [int(x) for x in open(a.prompt).read().split()]
     A = Die(br, a.die, a.base)
@@ -1005,7 +1243,46 @@ def main(argv=None):
                     help="with --continue-at: the RUN_TAG every die must read (JCLOOP_RUNS tag=)")
     ap.add_argument("--expect-broker", default=None,
                     help="with --continue-at: the broker identity the held run ran on (JCLOOP_RUNS broker=)")
+    # 2026-12-05 TP phase 3 (plan Task 9): both dies ROLE_SINGLE, the TP link cell between them
+    ap.add_argument("--tp3", action="store_true", help="TP phase 3 pair run (see the module docstring)")
+    ap.add_argument("--tp-base", type=lambda s: int(s, 0), default=0x30000)
+    ap.add_argument("--tp-row-base", default=None, help="R0,R1: each die's first LM head row (required)")
+    ap.add_argument("--tp-ab-mask", type=lambda s: int(s, 0), default=0xF)
+    ap.add_argument("--tp-ba-mask", type=lambda s: int(s, 0), default=0xF)
+    ap.add_argument("--tp-epoch", type=int, default=None)
+    ap.add_argument("--tp-t-hb-us", type=float, default=2.0)
+    ap.add_argument("--tp-t-rto-us", type=float, default=20.0)
+    ap.add_argument("--tp-t-fatal-us", type=float, default=100000.0)
+    ap.add_argument("--tp3-json", default=None)
+    e2 = ap.add_mutually_exclusive_group()
+    e2.add_argument("--emb-base2", type=lambda s: int(s, 0), default=None)
+    e2.add_argument("--emb-manifest2", default=None)
     a = ap.parse_args(argv)
+    if a.tp3:
+        if not a.die2:
+            ap.error("--tp3 needs --die2 (a pair)")
+        if a.die == a.die2:
+            ap.error("--tp3: --die and --die2 must differ")
+        for bad, why in ((a.relay == "fast", "--relay fast"), (a.fault_polarity_at, "--fault-polarity-at"),
+                         (a.continue_at is not None, "--continue-at"),
+                         (a.resend_policy == "needed", "--resend-policy needed")):
+            if bad:
+                ap.error("--tp3 has no %s (there is no host relay or tok_loop link on this path)" % why)
+        if a.tp_row_base is None:
+            ap.error("--tp3 needs --tp-row-base R0,R1 (the programs' LM head split)")
+        try:
+            a.tp_row_base = [int(x, 0) for x in a.tp_row_base.split(",")]
+        except ValueError:
+            ap.error("--tp-row-base R0,R1")
+        if len(a.tp_row_base) != 2 or not 0 <= a.tp_row_base[0] < a.tp_row_base[1] < 1 << 32:
+            ap.error("--tp-row-base R0,R1 with 0 <= R0 < R1")
+        for m in ("tp_ab_mask", "tp_ba_mask"):
+            if not 0 < getattr(a, m) < 256:
+                ap.error("--%s must enable at least one lane" % m.replace("_", "-"))
+        a.temps = True                    # Oren 2026-12-03: temperatures in every silicon test
+    elif (a.tp_row_base is not None or a.tp3_json or a.tp_epoch is not None
+          or a.emb_base2 is not None or a.emb_manifest2):
+        ap.error("--tp-row-base/--tp3-json/--tp-epoch/--emb-*2 belong to --tp3")
     if a.continue_at is not None and a.continue_at < 1:
         ap.error("--continue-at must be >= 1 (a run from position 0 is a START)")
     if (a.expect_tag is not None or a.expect_broker is not None) and a.continue_at is None:
@@ -1048,7 +1325,7 @@ def main(argv=None):
         br = Broker(a.sock, plog)
         if a.temps or a.temps_csv:
             tmark, twhy = temps_mark(br)
-        line = run(a, br)
+        line = run_tp3(a, br, tmark, twhy) if a.tp3 else run(a, br)
     except (RuntimeError, OSError, ValueError, KeyError, ImportError) as e:
         line = "JCLOOP_FAIL %s" % e
     finally:

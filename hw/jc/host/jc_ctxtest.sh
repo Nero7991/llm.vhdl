@@ -5,6 +5,7 @@
 #
 #     hw/jc/host/jc_ctxtest.sh pair   <outdir> [N] [--dry-run]   # die A = card 0, die B = card 1
 #     hw/jc/host/jc_ctxtest.sh single <outdir> [N] [--dry-run]   # one die (JC_DIE, default A)
+#     hw/jc/host/jc_ctxtest.sh pair   <outdir> [N] --tp3 --ref-ids <dir> [--dry-run]
 #
 # Standing instruction (CLAUDE.md, "AFTER EVERY CARD BUILD"): N = 500, input and output,
 # each run twice, gate on ^CTXTEST_PASS.  WHY the repeats and the dumps: see the header of
@@ -83,16 +84,40 @@
 #   CTXTEST_TEMP_POST run=<tag> die=<d> slr0=.. slr1=.. delay_s=<s after the run ended>
 # Anything not measured is `na`; telemetry never changes the verdict.
 #
+# TP PHASE 3 (--tp3 --ref-ids DIR; pair mode only; plan docs/superpowers/plans/2026-12-05-jc-tp-
+# phase3.md Task 9 and step S5).  The run goes through the fabric loop (JC_LOOP=1 is implied) with
+# `jc_loop.py --tp3 --tp-row-base $JC_TP_ROW_BASE --tp3-json <tag>.tp3.json` (both dies ROLE_SINGLE,
+# the TP link cell between them, the cross-die id compare and every TP latch checked by jc_loop
+# itself; JC_TP_ROW_BASE=R0,R1 is REQUIRED, the programs' LM head split; JC_TP_MASKS=AB,BA, default
+# 0xF,0xF, the lane masks given to both jc_loop.py and the lane check).  DIR is phase 1's
+# captured context test (any outdir of this script holding <test>_r1.ids and prompt_<test>.txt for
+# every test in TESTS): before any run each reference file must exist, and this run's
+# prompt_<test>.txt must equal the reference's byte for byte (same N, same tokenizer); after each
+# run its ids must equal DIR/<test>_r1.ids, else CTXTEST_FAIL.  The lane check before each run is
+# `hw/jc/host/jc_tp3.py status` on the pair (gate: ^JCTP3_LINK_OK for both dies, the lanes the
+# run will configure; a JCTP3_LINK_DOWN line is CTXTEST_FAIL ...; run jc_tp3.py relink).
+#
 # Sentinels, line-anchored: ^CTXTEST_RUN, ^CTXTEST_PASS, ^CTXTEST_FAIL.  --dry-run prints
 # every command prefixed `DRYRUN ` and creates nothing; it never prints a sentinel.
 # A real run drives the board through the broker: the main session or Oren runs it,
 # never a subagent.
 set -uo pipefail
 DRY=0
+TP3=0
+REF=""
 ARGS=()
+_want_ref=0
 for a in "$@"; do
-  if [[ "$a" == --dry-run ]]; then DRY=1; else ARGS+=("$a"); fi
+  if [[ $_want_ref == 1 ]]; then REF="$a"; _want_ref=0; continue; fi
+  case "$a" in
+    --dry-run) DRY=1 ;;
+    --tp3) TP3=1 ;;
+    --ref-ids) _want_ref=1 ;;
+    --ref-ids=*) REF="${a#--ref-ids=}" ;;
+    *) ARGS+=("$a") ;;
+  esac
 done
+[[ $_want_ref == 0 ]] || { echo "jc_ctxtest.sh: --ref-ids needs a directory" >&2; exit 2; }
 MODE="${ARGS[0]:-}"
 OUT="${ARGS[1]:-}"
 NARG="${ARGS[2]:-}"
@@ -113,6 +138,20 @@ if [[ "${JC_NO_REZERO:-0}" == 1 ]]; then
 else
   JC_PREP="${JC_PREP:-bash $REPO/hw/jc/host/jc_bc_lane.sh rezero}"
 fi
+
+if [[ $TP3 == 1 ]]; then
+  [[ "$MODE" == pair ]] || { echo "jc_ctxtest.sh: --tp3 is a pair test" >&2; exit 2; }
+  [[ -n "$REF" ]] || { echo "jc_ctxtest.sh: --tp3 needs --ref-ids <dir> (phase 1's captured ids)" >&2; exit 2; }
+  [[ -n "${JC_TP_ROW_BASE:-}" ]] || { echo "jc_ctxtest.sh: --tp3 needs JC_TP_ROW_BASE=R0,R1 (the programs' LM head split)" >&2; exit 2; }
+  TPM="${JC_TP_MASKS:-0xF,0xF}"
+  [[ "$TPM" =~ ^(0x[0-9a-fA-F]+|[0-9]+),(0x[0-9a-fA-F]+|[0-9]+)$ ]] \
+    || { echo "jc_ctxtest.sh: JC_TP_MASKS must be AB,BA (lane masks, e.g. 0x3,0x3)" >&2; exit 2; }
+  TP_AB="${TPM%,*}"; TP_BA="${TPM#*,}"
+  JC_LOOP=1
+elif [[ -n "$REF" ]]; then
+  echo "jc_ctxtest.sh: --ref-ids belongs to --tp3" >&2; exit 2
+fi
+TP3PY="$REPO/hw/jc/host/jc_tp3.py"
 
 case "$MODE" in
   pair)   DIES="${JC_DIE0:-A} ${JC_DIE1:-B}" ;;
@@ -155,6 +194,9 @@ for i in "${!DIE[@]}"; do
   [[ -n "${MANS[$i]}" && -n "${RUNS[$i]}" ]] || fail_early "JC_MAN$i and JC_RUN$i must be set for die ${DIE[$i]}"
   need+=("${MANS[$i]}" "${RUNS[$i]}/token.dtbl" "${RUNS[$i]}/token.rel")
 done
+if [[ $TP3 == 1 ]]; then
+  for T in $TESTS; do need+=("$REF/${T}_r1.ids" "$REF/prompt_$T.txt"); done
+fi
 
 if [[ $DRY == 0 ]]; then
   mkdir -p "$OUT"
@@ -213,6 +255,15 @@ else
   cat "$OUT/ctx_prompt.log" >> "$LOG"
   head -n "$OUTPROMPT" "$OUT/prompt_input.txt" > "$OUT/prompt_output.txt"
 fi
+if [[ $TP3 == 1 ]]; then   # the reference is only an oracle for the same prompt
+  for T in $TESTS; do
+    if [[ $DRY == 1 ]]; then echo "DRYRUN cmp -s $OUT/prompt_$T.txt $REF/prompt_$T.txt"
+    else cmp -s "$OUT/prompt_$T.txt" "$REF/prompt_$T.txt" \
+      || fail_early "--tp3: $OUT/prompt_$T.txt differs from the reference's $REF/prompt_$T.txt (another N or tokenizer): the reference ids are not an oracle for this run"
+    fi
+  done
+  say "tp3: reference ids $REF ($TESTS), row base $JC_TP_ROW_BASE, lanes A->B $TP_AB B->A $TP_BA"
+fi
 
 seams pre || fail_early "a die already holds a sticky error before the test (see $OUT/pre_seam_*.txt); clear or reload it first"
 [[ -n "${JC_PREP:-}" ]] || say "NOTE JC_NO_REZERO=1: the GDN state is NOT re-zeroed between runs (SEQ_RESET only), unlike the FK33 flow"
@@ -231,6 +282,10 @@ rp_cmd() {
     LP=(python3 "$REPO/tools/jc/jc_loop.py" --sock "$SOCK" --die "${DIE[0]}")
     if [[ $MODE == pair ]]; then LP+=(--die2 "${DIE[1]}"); fi
     LP+=(--prompt "$OUT/prompt_$1.txt" --max-new "$2" --stop -1 --mv4i "$EMB" --ids-out "$OUT/$3.ids")
+    if [[ $TP3 == 1 ]]; then
+      LP+=(--tp3 --tp-row-base "$JC_TP_ROW_BASE" --tp-ab-mask "$TP_AB" --tp-ba-mask "$TP_BA"
+           --tp3-json "$OUT/$3.tp3.json")
+    fi
     # JC_LOOP_ARGS: extra jc_loop.py options, e.g. "--resend-max 1000" while a lane drops
     # (jccard_loop5 silicon 2026-11-12: die B's link drops every 2-4 s, each costs a RESEND).
     # Single mode drops `--relay X` / `--relay=X` (2026-12-03): it is the B-to-A relay and
@@ -286,6 +341,18 @@ PREV_TAG=""; PREV_END=0
 # ---- the die-to-die lane: pair runs on the fabric loop need it up (see JC_LINK_CHECK) ----
 link_check() {   # $1 = tag; returns 1 (after saying CTXTEST_FAIL) when the lane is not up
   [[ $MODE == pair && ${JC_LOOP:-0} == 1 && "${JC_LINK_CHECK:-1}" == 1 ]] || return 0
+  if [[ $TP3 == 1 ]]; then   # the TP link cell's lanes (tok_loop has no link under phase 3)
+    ex "$OUT/$1.link" = timeout 120 python3 "$TP3PY" status --sock "$SOCK" --die "${DIE[0]}" --die2 "${DIE[1]}" \
+       --json "$OUT/$1.link.json" --ab-mask "$TP_AB" --ba-mask "$TP_BA"
+    [[ $DRY == 1 ]] && return 0
+    local ok dn
+    ok=$(grep -cE '^JCTP3_LINK_OK die=' "$OUT/$1.link")
+    dn=$(grep -E '^JCTP3_LINK_DOWN ' "$OUT/$1.link" | tr '\n' ';')
+    if [[ "$ok" == 2 && -z "$dn" ]]; then say "link $1: tp3 lanes up on ${DIE[0]} and ${DIE[1]}"; return 0; fi
+    if [[ -n "$dn" ]]; then say "CTXTEST_FAIL $1: tp3 link not up: ${dn}; run jc_tp3.py relink (see $OUT/$1.link)"
+    else say "CTXTEST_FAIL $1: the tp3 lane check could not read the dies (see $OUT/$1.link)"; fi
+    return 1
+  fi
   ex "$OUT/$1.link" = timeout 60 python3 "$REPO/tools/jc/jc_relink.py" check --sock "$SOCK" \
      --die "${DIE[0]}" --die2 "${DIE[1]}"
   [[ $DRY == 1 ]] && return 0
@@ -330,7 +397,7 @@ for T in $TESTS; do
     gos=$(sed -n 's/^timing *\([0-9]*\) GOs.*/\1/p' "$OUT/$tag.out" | tail -1)
     say "CTXTEST_RUN $tag end $(date +%T): rc $rc, $gos GOs, $(( $(date +%s) - t0 )) s, seam error $serr"
     if [[ $rc -ne 0 || "$gos" != "$N" || $serr -ne 0 ]]; then
-      lnk=$(grep -E '^JCLOOP_FAIL link not up: ' "$OUT/$tag.out" 2>/dev/null | tail -1)
+      lnk=$(grep -E '^JCLOOP_FAIL (link not up|tp3): ' "$OUT/$tag.out" 2>/dev/null | tail -1)
       [[ -z "$lnk" ]] || say "CTXTEST_FAIL $tag: ${lnk#JCLOOP_FAIL }"
       say "CTXTEST_FAIL $tag: rc $rc, GOs '$gos' (want $N), seam error $serr.  Evidence: $OUT/$tag.{out,err} and $OUT/${tag}_seam_*.txt"
       # Name each die by its IMAGE record, not by its letter alone.
@@ -340,6 +407,11 @@ for T in $TESTS; do
       done
       fail=1; break 2
     fi
+    if [[ $TP3 == 1 ]] && ! cmp -s "$OUT/$tag.ids" "$REF/${T}_r1.ids"; then
+      say "CTXTEST_FAIL $tag: tp3 ids differ from the reference ($OUT/$tag.ids vs $REF/${T}_r1.ids: $(wc -l < "$OUT/$tag.ids") vs $(wc -l < "$REF/${T}_r1.ids") ids)"
+      fail=1; break 2
+    fi
+    [[ $TP3 == 1 ]] && say "$tag: tp3 ids equal the reference ($REF/${T}_r1.ids)"
   done
   if [[ $REPEATS -gt 1 ]]; then
     for r in $(seq 2 "$REPEATS"); do
@@ -363,12 +435,14 @@ if [[ "${JC_TEMPS:-1}" == 1 && -n "${JC_BC_BRIDGE:-}" && -n "${JC_PREP:-}" && -n
 fi
 
 if [[ $DRY == 1 ]]; then
+  if [[ $TP3 == 1 ]]; then for T in $TESTS; do for r in $(seq 1 "$REPEATS"); do
+    echo "DRYRUN cmp -s $OUT/${T}_r$r.ids $REF/${T}_r1.ids"; done; done; fi
   echo "DRYRUN gate grep -qE '^CTXTEST_PASS' $LOG"
   echo "DRYRUN_DONE mode $MODE dies $DIES N $N repeats $REPEATS tests '$TESTS': nothing was run"
   exit 0
 fi
 if [[ $fail -eq 0 ]]; then
-  say "CTXTEST_PASS mode $MODE dies $DIES N $N $([[ $FULL == 1 ]] && echo FULL || echo SHORT) repeats $REPEATS tests '$TESTS': every run reached $N GOs with no die error, ids identical across runs"
+  say "CTXTEST_PASS mode $MODE dies $DIES N $N $([[ $FULL == 1 ]] && echo FULL || echo SHORT) repeats $REPEATS tests '$TESTS': every run reached $N GOs with no die error, ids identical across runs$([[ $TP3 == 1 ]] && echo " and equal to the reference $REF (tp3)")"
   grep -qE '^CTXTEST_PASS' "$LOG" || exit 1
   exit 0
 fi

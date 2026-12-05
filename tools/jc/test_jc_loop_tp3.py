@@ -1,0 +1,234 @@
+"""tools/jc/test_jc_loop_tp3.py -- jc_loop.py --tp3 (TP phase 3, plan Task 9) over server/jc_sim_broker
+--loop behind hw/jc/host/tp3_sim.Proxy (the TP page model; every address from the RTL).
+
+Both dies are opened with the same single-die program (run_prompt --open-only) and run ROLE_SINGLE,
+as phase 3's dies do, so each must produce run_prompt's own single-die ids (the oracle: run_prompt
+without the loop). The refusals each have a case: a cross-die id mismatch, every latched TP error,
+no CAP_TP3, a lane down, a latched overflow, and the argument checks. NO HARDWARE."""
+import json, os, re, subprocess, sys, tempfile
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(REPO, "hw", "jc", "host"))
+import gen_tok_loop_vec as GV  # noqa: E402
+import tp3_sim as S  # noqa: E402
+import test_jc_loop as TL  # noqa: E402
+
+PROMPT = [11, 22, 33, 44, 55]
+MAX_NEW = 6
+TP = 0x30000
+
+
+@pytest.fixture(scope="module")
+def ref():
+    r = subprocess.run(["make", "-C", os.path.join(REPO, "server"), "run_prompt", "jc_sim_broker"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    os.makedirs(TL.SCRATCH, exist_ok=True)
+    return TL.ref_ids(PROMPT, MAX_NEW, False)
+
+
+class Out:
+    pass
+
+
+def tp3_run(extra=(), pages_kw=None, proxy_kw=None, prompt=PROMPT, max_new=MAX_NEW, setup=None):
+    """One jc_loop --tp3 run; returns Out with rc, stdout, last line, ids, the json record, the
+    pages, the proxy's call list and the C broker's log."""
+    with tempfile.TemporaryDirectory(dir=TL.SCRATCH, prefix="tp3loop_") as work:
+        GV.write_programs(work)
+        up = os.path.join(work, "up.sock")
+        b, _ = None, None
+        b = subprocess.Popen([GV.BROKER, up, os.path.join(work, "b.log"), "--kv-maxpos", "16384",
+                              "--dies", "A,B", "--loop"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert b.stdout.readline().startswith("JCSIMBROKER_READY")
+        m = S.rtl_map()
+        pages = {n: S.TpPage(m, n, 125, page=S.load_fixture("page_infer_d%d.json" % i)) for i, n in enumerate("AB")}
+        px = S.Proxy(os.path.join(work, "s.sock"), up, pages, **(proxy_kw or {}))
+        try:
+            with open(os.path.join(work, "p.txt"), "w") as f:
+                f.write(" ".join(map(str, prompt)) + "\n")
+            for die in ("A", "B"):        # the same single-die program on both dies
+                r = subprocess.run([GV.RUN_PROMPT, "--jc", up, "--jc-die", die, "--prompt", "p.txt", "--v2",
+                                    "--seq-reset", "--dtbl", "a.dtbl", "--rel", "a.rel", "--manifest", GV.MAN_A,
+                                    "--max-new", "1", "--stop", "-1", "--ids-out", "open_%s.txt" % die,
+                                    "--open-only"], cwd=work, capture_output=True, text=True, timeout=300)
+                assert r.returncode == 0, r.stdout + r.stderr
+            if setup:
+                setup(pages, px)
+            ids_out = os.path.join(work, "ids.txt")
+            cmd = [sys.executable, os.path.join(HERE, "jc_loop.py"), "--sock", px.path, "--die", "A", "--die2", "B",
+                   "--prompt", os.path.join(work, "p.txt"), "--max-new", str(max_new), "--synthetic",
+                   "--ids-out", ids_out, "--timeout-s", "120", "--tp3"] + list(extra)
+            if "--tp-row-base" not in extra and "--no-row-base" not in extra:
+                cmd += ["--tp-row-base", "0,120960"]
+            cmd = [c for c in cmd if c != "--no-row-base"]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            o = Out()
+            o.rc, o.stdout = r.returncode, r.stdout + r.stderr
+            ls = r.stdout.strip().splitlines()
+            o.last = ls[-1] if ls else ""
+            o.ids = [int(x) for x in open(ids_out).read().split()] if os.path.exists(ids_out) else None
+            js = ids_out + ".tp3.json"
+            o.json = json.load(open(js)) if os.path.exists(js) else None
+            o.pages, o.calls = pages, list(px.calls)
+            o.log = open(os.path.join(work, "b.log")).read()
+            return o
+        finally:
+            px.close()
+            b.terminate(); b.wait(timeout=10)
+
+
+def tp_writes(o, die):
+    return [(n, v) for op, n, v in o.pages[die].log if op == "wr"]
+
+
+def test_tp3_pair_ids_equal_run_prompt_on_both_dies(ref):
+    o = tp3_run(["--tp-ab-mask", "0x3", "--tp-ba-mask", "0x1"])
+    assert o.rc == 0 and o.last.startswith("JCLOOP_DONE ids=%d " % MAX_NEW) and "tp3=ok" in o.last, o.stdout
+    assert o.ids == ref, (o.ids, ref)
+    # the page as each die holds it after the run (the model's own state, addresses from the RTL)
+    for n, role, tx, rx, rb in (("A", 0, 0x3, 0x1, 0), ("B", 1, 0x1, 0x3, 120960)):
+        p = o.pages[n]
+        assert (p.role, p.tx_en, p.rx_en, p.row_base, p.core_rst, p.soak, p.starts) == (role, tx, rx, rb, 0, 0, 1), n
+        assert p.t == dict(hb=250, rto=2500, fatal=12500000)
+    assert o.pages["A"].ep_l == o.pages["B"].ep_l != 0
+    # both tok_loops ROLE_SINGLE (0x028 = 0), and every TP START before either tok_loop START
+    assert re.search(r"^A loop wr32 0x20028 val=0x0$", o.log, re.M) and re.search(r"^B loop wr32 0x20028 val=0x0$", o.log, re.M)
+    seq = [(c[0], "tp" if c[2] == TP + 8 else "tok") for c in o.calls
+           if c[1] == "wr32" and c[2] in (TP + 8, 0x2000C) and c[3] & 1]
+    assert seq == [("B", "tp"), ("A", "tp"), ("B", "tok"), ("A", "tok")], seq
+    # the counter dump
+    j = o.json
+    assert j["verdict"].startswith("JCLOOP_DONE") and j["epoch"] == o.pages["A"].ep_l
+    assert j["ids"] == {"A": MAX_NEW, "B": MAX_NEW}
+    for i, n in enumerate("AB"):
+        c = j["counters"][n]
+        w = S.load_fixture("page_infer_d%d.json" % i)
+        assert c["regs"]["ROW_BASE"] == (0, 120960)[i] and c["page"]["msg_tx"] == w[8] and c["page"]["epoch"] == j["epoch"]
+        assert c["page"]["rx_lanes"][2]["commit"] == w[96 + 16 + 2]
+    assert "temps" in j and set(j["temps"]) == {"A", "B"}
+    assert re.search(r"^JCLOOP_TEMP run=loop die=A ", o.stdout, re.M), o.stdout     # --tp3 implies --temps
+
+
+def test_tp3_with_the_gather_on_both_dies():
+    """--row-src gather: each die's EMB_BASE written (die 1 from --emb-base2) and no NEED_ROW."""
+    o = tp3_run(["--row-src", "gather", "--emb-base", "0x1000", "--emb-base2", "0x2000"])
+    # the sim's loop model has no gather unless --loop-gather: CAPS has no HAS_GATHER, refused by name
+    assert o.rc == 1 and "has no HAS_GATHER" in o.last, o.stdout
+
+
+def test_cross_die_id_mismatch_fails_and_aborts(ref):
+    o = tp3_run(proxy_kw=dict(corrupt=("B", 2)))
+    assert o.rc == 1 and re.search(r"^JCLOOP_FAIL tp3: ids differ across dies at index 2: A=%d B=%d$"
+                                   % (ref[2], ref[2] ^ 1), o.last), o.stdout
+    assert o.ids is None
+    assert "ABORT sent to die A" in o.stdout and "ABORT sent to die B" in o.stdout
+    assert o.json["first_mismatch"] == 2 and o.json["verdict"] == o.last
+
+
+@pytest.mark.parametrize("bits,werr,key,want", [
+    (["tpl_diverge"], 0, (3 << 9) | (7 << 2) | 1, "die B diverge,div_key=0x0000061d(pos=3,blk=7,slot=1)"),
+    (["fatal"], 0, None, "die B fatal"),
+    (["peer_abort"], 0, None, "die B peer_abort"),
+    (["proto_err"], 0, None, "die B proto_err"),
+    (["ord_err"], 0, None, "die B ord_err"),
+    (["err_tp"], 0, None, "die B err_tp"),
+    ([], 1 << 6, None, "die B wrap_err(rx_fifo_overflow)"),
+])
+def test_each_latched_link_error_fails_the_run(bits, werr, key, want):
+    def setup(pages, px):
+        pages["B"].sched.append((2, bits, werr, key))
+    o = tp3_run(setup=setup)
+    assert o.rc == 1 and o.last.startswith("JCLOOP_FAIL tp3: link latched ") and want in o.last, o.stdout
+    assert "ABORT sent to die A" in o.stdout and o.json["verdict"] == o.last
+    assert o.json["ids"]["A"] < MAX_NEW, "the latch was seen only after the run, not while it ran"
+    assert o.json["counters"]["B"]["status"][{"tpl_diverge": "diverge"}.get(bits[0], bits[0]) if bits else "wrap_err"] == 1
+
+
+def test_no_cap_tp3_refuses_before_any_write():
+    o = tp3_run(proxy_kw=dict(cap_tp3=False))
+    assert o.rc == 1 and re.search(r"^JCLOOP_FAIL tp3: die A seam CAPS_FLAGS 0x[0-9a-f]+ has no CAP_TP3 \(bit 9\)", o.last), o.stdout
+    assert tp_writes(o, "A") == [] and tp_writes(o, "B") == []
+    assert not re.search(r"loop wr32", o.log), "the token loop was written"
+    assert o.json is None
+
+
+def test_a_dead_lane_refuses_before_any_write():
+    def setup(pages, px):
+        pages["B"].dead = 1 << 1                    # role 1 RX lane 1 = channel 2 = core 1
+    o = tp3_run(setup=setup)
+    assert o.rc == 1 and "die B lanes not up: rx1(ch2,core1)" in o.last and "run jc_tp3.py relink" in o.last, o.stdout
+    assert all(n == "CP_ADDR" for n, v in tp_writes(o, "A") + tp_writes(o, "B"))
+    assert not re.search(r"loop wr32", o.log)
+
+
+def test_a_dead_but_masked_lane_runs(ref):
+    def setup(pages, px):
+        pages["B"].dead = 1 << 1
+    o = tp3_run(["--tp-ab-mask", "0xD"], setup=setup)
+    assert o.rc == 0 and o.ids == ref, o.stdout
+
+
+def test_a_latched_overflow_refuses_before_any_write():
+    def setup(pages, px):
+        pages["A"].ovf = 0x40
+    o = tp3_run(setup=setup)
+    assert o.rc == 1 and "RX lane FIFO overflow latched on cores 0x40" in o.last, o.stdout
+    assert not re.search(r"loop wr32", o.log)
+
+
+def test_tp_start_window_unknown_lost_fails_without_a_retry():
+    def setup(pages, px):
+        pages["B"].ctrl_fail = "lost"
+    o = tp3_run(setup=setup)
+    assert o.rc == 1 and "does not show it landed" in o.last, o.stdout
+    starts = [c for c in o.calls if c[0] == "B" and c[1] == "wr32" and c[2] == TP + 8 and c[3] & 1]
+    assert len(starts) == 1
+    assert not re.search(r"^[AB] loop wr32 0x2000c val=0x1$", o.log, re.M), "a tok_loop was STARTed"
+    assert o.json is not None and o.json["verdict"] == o.last
+
+
+def test_tp_start_window_unknown_that_ran_is_proved_by_the_epoch(ref):
+    def setup(pages, px):
+        pages["A"].ctrl_fail = "ran"
+    o = tp3_run(setup=setup)
+    assert o.rc == 0 and o.ids == ref and "read-back shows it landed" in o.stdout, o.stdout
+
+
+def test_a_stale_epoch_is_never_reused():
+    """--tp-epoch equal to the epoch a die already latched is refused (it would prove nothing)."""
+    def setup(pages, px):
+        pages["B"].ep_l = 9
+    o = tp3_run(["--tp-epoch", "9"], setup=setup)
+    assert o.rc == 1 and "already latched" in o.last, o.stdout
+
+
+@pytest.mark.parametrize("args,msg", [
+    ([], "--tp3 needs --die2"),
+    (["--die2", "B", "--relay", "fast"], "--tp3 has no --relay fast"),
+    (["--die2", "B", "--continue-at", "3"], "--tp3 has no --continue-at"),
+    (["--die2", "B", "--no-row-base"], "--tp3 needs --tp-row-base"),
+    (["--die2", "B", "--tp-row-base", "5,5"], "0 <= R0 < R1"),
+    (["--die2", "B", "--tp-ab-mask", "0"], "--tp-ab-mask must enable"),
+])
+def test_argument_refusals(args, msg, tmp_path):
+    p = tmp_path / "p.txt"; p.write_text("1 2\n")
+    cmd = [sys.executable, os.path.join(HERE, "jc_loop.py"), "--sock", "/nonexistent", "--die", "A",
+           "--prompt", str(p), "--max-new", "1", "--synthetic", "--ids-out", str(tmp_path / "i"), "--tp3"]
+    cmd += [a for a in args if a != "--no-row-base"]
+    if "--no-row-base" not in args and "--tp-row-base" not in args:
+        cmd += ["--tp-row-base", "0,1"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and msg in r.stderr, r.stderr
+
+
+def test_tp_options_belong_to_tp3(tmp_path):
+    p = tmp_path / "p.txt"; p.write_text("1\n")
+    r = subprocess.run([sys.executable, os.path.join(HERE, "jc_loop.py"), "--sock", "/x", "--die", "A", "--prompt",
+                        str(p), "--max-new", "1", "--synthetic", "--ids-out", "/x/i", "--tp-row-base", "0,1"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "belong to --tp3" in r.stderr

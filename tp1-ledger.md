@@ -1134,3 +1134,90 @@ the end is exact.
   busy period measured); (3) the RX overflow flag clears only on rst (a restart without rst is fatal at
   once): if the host needs a soft restart after an overflow, clear ovf_u on start through a
   synchronised toggle.
+
+## 2026-12-05 (eleventh agent): phase 3 Task 9, the host tools (no hardware)
+
+- hw/jc/host/jc_tp3.py (new): the jc_tp_top page (host 0x30000) and tp_card_link's counter page,
+  through the broker.  `status` (read-only; register page, STATUS decoded, DIV_KEY as pos/blk/slot,
+  LINK, every counter with per-lane channel and core; ^JCTP3_LINK_OK / _DOWN per die,
+  ^JCTP3_STATUS_OK / _BAD; --json), `soak` (S1-S3: SOAK on both dies with --ab-mask / --ba-mask,
+  SOAK_N, timers in us, --duration-s repeating runs with fresh epochs, --core-rst DIE=MASK held for
+  the soak, --pulse-core DIE=MASK@AT+FOR within each run; per RX lane CRC fails, commits,
+  crc_per_commit, ber_est, falls, dup, stale, dn_coinc, down histogram; per TX lane counters; the
+  exchange-time histogram and max in us; temperatures before/after; ^JCTP3_SOAK_PASS / _FAIL),
+  `relink` (--cores MASK pulse, --hold, --release, or --all = LINK_RST|PMA_INIT 2 s, LINK_RST 1 s,
+  clear, SOAK kept; then polls the lanes; refused while a token loop RUNS unless --force).
+- tools/jc/jc_loop.py --tp3 (pair only): preflight before any write (seam CAPS_FLAGS CAP_TP3 bit 9,
+  TP page ID, equal GEN on both dies, gtg locked, no latched RX FIFO overflow (counter page word 1
+  bits 16+k), every enabled lane up for the role), tok_loop ROLE_SINGLE on both dies, TP page
+  written and read back on both, TP START die 1 then die 0 (each proved by the latched epoch, then
+  running|ready), tok_loop START die 1 then die 0, both OUT rings drained and compared id by id as
+  they arrive, both TP STATUS words read every iteration; counter dump JSON (both snapshots, config,
+  epoch, ids counts, verdict, temps) written whatever the outcome once a TP START was written.
+- hw/jc/host/jc_ctxtest.sh pair --tp3 --ref-ids DIR (needs JC_TP_ROW_BASE=R0,R1; JC_TP_MASKS=AB,BA
+  default 0xF,0xF): JC_LOOP implied, jc_loop gets --tp3 and the masks, the lane check is jc_tp3.py
+  status on the pair, each run's ids must equal DIR/<test>_r1.ids, and this run's prompt_<test>.txt
+  must equal DIR's before any run.
+- Test support hw/jc/host/tp3_sim.py: rtl_map() parses rtl/jc_tp_top.vhd (header AND the read /
+  write decode), rtl/tp_card_link.vhd (cpage, lane generics, werr sites) and rtl/tp_link.vhd (edges);
+  TpPage models the page from that map only; Proxy sits in front of server/jc_sim_broker (forwards
+  everything else; ORs CAP_TP3 into seam CAPS_FLAGS reads; can corrupt one die's OUT_DATA).
+  Fixtures hw/jc/host/fixtures/tp3/page_{infer,soak}_d{0,1}.json are SYNTHETIC (labelled in the
+  file), distinct per field so a wrong word address shows; replace with recorded pages after S1/S4.
+- Ruling: refuse also on proto_err, ord_err and err_tp (the plan names TP_DIVERGE / FATAL /
+  PEER_ABORT / the wrapper latch).  Why: tb_tp_card_link's own per-case check treats protocol and
+  ordinal errors as failures, and err_tp is llama_top's TP error.  Cost if wrong: a benign proto_err
+  on silicon fails a run that produced good ids; visible by name in the line.
+- Ruling: --tp-row-base R0,R1 is REQUIRED (no 120,960 default).  Why: ROW_BASE belongs to the
+  program's LM split (Task 7 ruling), which the host cannot read back from the card.  Cost: one
+  argument; jc_ctxtest needs JC_TP_ROW_BASE.
+- Ruling: one epoch for both dies, fresh per run and never one any die has latched (pick_epoch).
+  Why: the SOAK checker regenerates the PEER's stream from its OWN latched epoch (tp_card_link
+  sk_exp(ep_l, ...)), so the dies must agree; a never-latched value makes the latched epoch (page
+  word 15 bits 23:16) a proof that START landed, which is how a WindowUnknown on the START write is
+  judged (never retried).
+- Ruling: every TP START before either tok_loop START (die 1 first, as the legacy pair).  Why: an
+  engine tap into a tp_link that is not running is lost.  Test asserts the order (mutant M4 killed).
+- Ruling: with --die2, status / relink / the ctxtest lane check judge the lanes the RUN will
+  configure (die 0 role 0, die 1 role 1, the masks), not the registers.  Why: after a reset both
+  dies read ROLE 0, which names the wrong cores on die 1.  One die alone: its registers.
+- Ruling: soak pass needs c_soak_bad 0, c_soak_ok = the peer's c_soak_tx, and c_soak_ok = positions
+  x (N_EXCH + 1) with --n-exch default 128 (jc_tp_top's generic default; gen_jc_card does not set
+  it: checked by grep).  Cost if the card's N_EXCH differs: every soak fails on that line, by name.
+- Ruling: per-lane BER is reported as the plan's crc_per_commit (CRC fails / committed chunks) plus
+  ber_est = crc / (commit x chunk beats x 64), labelled ESTIMATE (one bit error per failed chunk;
+  chunk beats = 2 TPNG / NCK from page word 2).
+- Ruling: tools/jc/jc_ctl.py is NOT changed.  Why: it is the USER3 slot codec; the TP page is plain
+  broker rd32/wr32 at 0x30000 on axil2eng's new MI, which the broker already carries.
+- Ruling: the TP page is modelled by a Python proxy in front of the C sim broker, not by editing
+  server/tests/jc_sim_broker.c.  Why: server/ is outside Task 9's files; the proxy's model takes
+  every address and bit from the RTL (rtl_map), never from jc_tp3.py, so it is an independent end.
+- --tp3 refuses --relay fast, --fault-polarity-at, --continue-at, --resend-policy needed (none
+  exists on this path; CONTINUE under TP3 is not covered).  --tp3 implies --temps.
+- MEASURED (pytest, this worktree): hw/jc/host/test_jc_tp3.py 33 passed; tools/jc/
+  test_jc_loop_tp3.py 24 passed; hw/jc/host/test_jc_ctxtest.py 29 passed (12 new tp3 rows); full
+  `pytest tools/jc hw/jc/host`: 982 passed, 1 failed = test_jc_temps.py::
+  test_back_to_back_clients_never_kill_the_serve_loop (the known flake; passed alone, 1 passed).
+- MAP vs RTL: test_map_equals_the_rtl compares every table (register offsets and RW set against the
+  header AND the read/write decode words, ID, CTRL / STATUS / LINK / GEN bits, timer resets, widths,
+  N_EXCH, lane channels, page magic, status word, words 3..22, ranges and strides, lane field order,
+  werr bit sites, histogram edges).  Teeth: header ROW_BASE 0x030 -> 0x034 fails; RTL STATUS d(8)
+  tpl_diverge -> d(11) fails; tool REG ROW_BASE 0x034 fails; CP_WORD / WERR_BIT / CPS_BIT /
+  STATUS_BIT / RX_CH / EX_EDGES each mutated fails.
+- MUTATION TABLE (/mnt/storage/fk33_builds/scratch/tp1/t9/mutate.py, log mutate.log; each a one-line
+  edit restored in a finally, files compared equal to backups after): rows=17 survived=0.  M1 no
+  cross-die compare, M2 no in-loop TP STATUS check (first SURVIVED: the post-run check caught the
+  same latch; the test now also asserts the run stopped before MAX_NEW), M3 no CAP_TP3, M4 tok START
+  before TP START, M5 roles swapped, M6 wrap_err not refused, M7 soak_bad not checked, M8 peer tx not
+  compared, M9 overflow preflight off, M10 lane preflight off, M11 START retried on WindowUnknown,
+  M12 BER over the wrong chunk size, M13 relink drops SOAK, M14 epoch reuse (first SURVIVED: random;
+  a unit test with 254 epochs latched now pins it), M15 ctxtest no reference compare, M16 ctxtest no
+  prompt compare, M17 ctxtest lane gate on one die: all KILLED.
+- NOT DONE / open: (1) nothing here has met silicon (S0-S7 are the main session's); (2) --tp3 with
+  --row-src gather is tested only for its refusal: jc_sim_broker takes one --loop-gather die, so a
+  two-die gather run needs a sim broker change (server/, not this task's); (3) run_prompt
+  --open-only streaming the two phase 3 programs as a pair is not exercised (the ctxtest rows stub
+  run_prompt; the loop rows open each die singly with the sim's fixture program); (4) the counter
+  fixtures are synthetic; (5) CONTINUE under --tp3 is refused, not built; (6) jc_tp3.py soak reads
+  STATUS of both dies every --poll-s (default 50 ms): on the BMC path that is ~2 reads per 50 ms,
+  fine for 10-minute soaks but not measured.
