@@ -912,3 +912,29 @@ the end is exact.
   default 200): rc 0, `JCCARD_TP_LINK JC_TP_LINK=1`, `JCCARD_TP_LINK_PLAN model=QWEN38_27B_TP2
   generics=TP_RES3:1,TP_LINK:1,TP_EMU:absent,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1,
   CAP_TP3:1 aurora=8 channels=0,2,4,6,8,10,12,14 tok=HAS_LINK:false check=every_occurrence(refuse)`.
+
+## 2026-12-05 (ninth agent): phase 3 Task 7, part 2: the card's link cell rtl/jc_tp_top.vhd
+
+- rtl/jc_tp_top.vhd (hand-maintained; the BD module reference `tpl`): tp_card_link (N_TX 4, N_RX 4,
+  NCORE 8, CYC_PER_US = generic CLK_MHZ) + an AXI4-Lite register slave s_ctl (4 KB; map in the
+  file's header: ID, GEN, CTRL START/SOAK/LINK_RST/PMA_INIT, ROLE, EPOCH, TX_EN, RX_EN, CORE_RST,
+  T_HB / T_RTO / T_FATAL in aclk cycles with reset values 2 us / 20 us / 100 ms, SOAK_N, ROW_BASE,
+  STATUS, DIV_KEY, CP_ADDR / CP_DATA, LINK) + the eight cores' reset_pb and the common pma_init,
+  synchronised into init_clk and held while gtg is unlocked (rtl/jc_tok_top.vhd's form).  Ports: the
+  card face under the llama_top names (tp_tx_*, err_tp, the 28 tpl_* as std_logic_vector) and, per
+  core k, aur<k>_user_clk, m_axis_tx<k>_*, s_axis_rx<k>_*, aur<k>_tx_up / rx_up / reset_pb.
+- Ruling: the host registers live in this cell on a new axil2eng MI (planned base 0x30000), not in
+  tok_loop's s_ctl or the seam.  Why: rtl/tok_loop*.vhd are the pcont track's and the seam is
+  llama_top's protocol; a separate 4 KB page costs one MI.  Cost if wrong: Task 9 writes another
+  page (jc_ctl offsets only).
+- Ruling: ROW_BASE is a host register (0 on die 0, 120,960 on die 1), not derived from ROLE.  Why:
+  the LM split row is the program's (gen_layer_program --tp-die) and belongs with the program; a
+  constant in the bitstream would bind the card to one split.  Cost if wrong: a host that forgets
+  it gets die 1 ids off by 120,960, which the cross-die id compare (Task 9) refuses.
+- MEASURED (GHDL --jobs 1, a git-archive snapshot of HEAD + the two new files,
+  scratch/tp1/t7/gate_tpt): `regress.sh --only tb_jc_tp_top` OVERALL PASS 1 (TB_JC_TP_TOP PASS
+  checks=71, 1 s).  Mutants (scratch/tp1/t7/gate_tpt/m_*.log), each FAIL 1 BUILD-ERROR 0, killed by
+  the intended check: M1 T_RTO reset 2 us ("reset value at 0x024"), M2 per-core reset shifted one
+  core, M3 write strobes ignored, M4 START never pulses ("running after START"), M5 LINK tx/rx
+  swapped, M6 resets not held while gtg is unlocked ("resets while gtg unlocked").
+  check_elab_rows ELABROWS PASS (no boolean generic added).
