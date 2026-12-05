@@ -205,3 +205,122 @@ pp, pp:lsb (seed 1234), pp:lsb4321 (seed 4321), tp, tp:pbits12, tp:pbits10.
   so neither race can occur under today's sequencer. They become live in phase 3, when tp_link
   fills the RX buffer asynchronously. Open: a bench stimulus that delays the RX job's drain past
   VEC_RES3's issue (and an early re-fill of the slot) is needed to kill them.
+
+## Resumed 2026-12-05 (third agent): make the phase 1 TP card buildable and runnable
+
+- Merge: jc-card (96714eb8: pcont, sysmon, idle power and fixes) merged into tp1 as fa8040b2.
+  Eight conflicts, all additive (the TP lever beside TOK_CONT / SYSMON / IDLE_PWR in
+  build_card.tcl, gen_jc_card.py, jccard_levers.tcl, run_card.sh, elab_check_run.sh; three test
+  files resolved as jc-card's file plus tp1's appended block; one duplicate `_N2ON` dropped).
+  MEASURED after: hw/jc/card 554 pass, 4 fail (test_exactly_once: "another Vivado is already
+  running", the live card build; the same 4 fail on jc-card's own tree); hw/jc/host 83 pass;
+  tools/jc + test_tp_program 826 pass.
+- WHERE THE A JOB LIMIT LIVES (MEASURED by reading the RTL and the tools, 2026-12-05):
+  `A_N_JOBS` (fk33_llama_top generic, default 311, never overridden by gen_fk33_card) is ONLY a
+  bound: a_job_counter counts retires to it and a_desc_adapter refuses idx >= N_JOBS; the
+  descriptors are 512 B each in HBM at the host-written arena base (seam A_ARENA_LO/HI), the
+  index is 16 bits (u_index) / 32 (job_index).  There is no descriptor BRAM.  The PP die
+  manifests already reserve 607 arena slots.  THE BINDING LIMIT IS THE SEAM'S PROGRAM WINDOWS,
+  which the 2026-12-03 analysis did not name: REL_ENT 576 steps and DESC_WORDS 4608 (8 x 576)
+  64-bit words (rtl/fk33_seam.vhd defaults, never set by any generator), refused at GO with
+  EC_NSTEP; die A's TP program is 877 steps (612 A jobs), die B's 837 (587) (MEASURED,
+  build_plan).  seq_desc_fetch STEP_W 11 (2047 steps), the seam's 16-bit WIN_ADDR / d_raddr and
+  tbl_len are not limits.
+- Ruling: deeper windows and a larger bound, not job merging or looping.  Why: merging is
+  unsound here (the halves' jobs differ in tensor, destination and flags), looping has no
+  hardware; a bound costs a 10-bit counter and the windows cost BRAM only.  Values: A_N_JOBS 612
+  (gen_fk33_card TP_A_N_JOBS, = max over the two dies), seam REL_ENT 1024 / DESC_WORDS 8192 /
+  CAP_TP 1 (gen_jc_card seam_tp_lines, set and read back in the BD), both under the TP lever
+  only (levers-off outputs unchanged: test_gen_jc_card / test_gen_fk33_card pins).  1024 rather
+  than 880: a power of two with 147 steps of margin; 2048 would cost ~3.6x the window BRAM.
+  ESTIMATE (not a Vivado census): +229,376 bits of descriptor RAM, about 6.2 BRAM36
+  equivalents, plus 6,272 bits of release-mask RAM.  Cost if wrong: a BRAM inference surprise in
+  the card build (the elaboration rows below are pending).  Not a Fable call: no design
+  alternative was close.
+- Ruling: the job_index constant allowance (jccard_const_allow.tcl, `9..31 GROUND`, reason
+  "311 < 512") is narrowed to 10..31 on a TP BD (jcc_const_allow_tp, called by build_card.tcl
+  when the BD's GENSTAMP has JC_TP_LEVERS=1).  Why: with 612 jobs bit 9 carries the count, and a
+  grounded bit 9 would alias jobs 512..611 onto 0..99; leaving the entry would ACCEPT that
+  netlist.  Test: test_const_allow.py (bit 9 refused under the call, allowed without it).
+- Ruling (host refusal, review focus 5): CAPS_FLAGS bit 8 = CAP_TP (new seam generic, default 0,
+  OR'd in at the read like CAP_NORM_HBM), set only by gen_jc_card under JC_TP_LEVERS;
+  server/pl_backend.c pl_open refuses, before writing anything, a program with FLG_TP (bit 7 of
+  any descriptor's flag byte, word 0 bits 15:8, steps 0..tbl_len-1) on a card without CAP_TP
+  AND a program without it on a card with it.  Why both: a PP program on the TP card runs at
+  the half shape.  Every JC program reaches the card through pl_open (run_prompt --open-only in
+  jc_ctxtest; jc_loop.py never sends a program).  A bitstream built before this has bit 8 = 0,
+  so a TP program is refused on every existing card.  tools/check_seam_regs.py gains CAPS:TP.
+- MEASURED (capacity bench, GHDL --jobs 1, scratch/tp1/cap/g1): sim:tb_tp_capacity PASS, 15
+  checks: dut_tp (TP generics) accepts die A's 877-step GO, 0 of 7,016 descriptor words read
+  through d_raddr and 0 of 877 release masks differ from the generator's; dut_off (defaults)
+  refuses with EC_NSTEP and serves 925 wrong words (teeth); CAPS 0x17D / 0x7D; a_job_counter at
+  612 indexes 0..611 and raises on 613, at 311 raises on 312 (control).  The fixture is the
+  --no-a table (stamps differ from the manifest-built one in word 2 only).  Existing rows
+  (scratch/tp1/cap/g2): sim:tb_fk33_seam, sim:tb_fk33_seam_wdog PASS.
+- MEASURED (host, server/tests/seam_selftest.c T18): SEAM_SELFTEST PASS 235 checks (PP/PP
+  accepted, TP-on-PP refused, TP/TP accepted, PP-on-TP refused, a bit 15 in word 0's HIGH half
+  not counted).  Mutants (scratch/tp1/srvmut): `off` (check disabled) 3 fails, `first0` (only
+  descriptor 0 scanned; the flag is on step 3) 2 fails, `anyhalf` (both halves of word 0
+  scanned) 1 fail: all KILLED.
+- Ruling (images): a TP die image is built FROM THE SILICON PP DIE IMAGE, not re-quantised:
+  pack_model_fk33 --tp-emu-from PP_DIR slices every split tensor with tp_pack.slice_tensor (the
+  code Task 6's value oracle covers), refuses a PP file whose blake2b disagrees with its
+  manifest or a PP image from another GGUF, hard-links the lm_head, and writes hbm.tp_emu plus
+  tp_halves.json.  Placement: the default lane stripe (--stripe-lanes --stripe-all-segments),
+  NOT own-PC: the own-PC / spill packer modes that made the -ownpc silicon images live only on
+  the unmerged branches worktree-agent-a9c437b4ed146b7d4 / -aaf76f9db801ec3fc (9f616c9c,
+  cd700b41).  Values are unaffected; A's rate on these images will be the pre-own-PC rate
+  (2026-11-11 record: ~1.39x slower on die A), which matters for the breakdown sweep against
+  appendix A.  Cost if wrong: phase 1 timings misread as TP cost.
+- Ruling (arena sizing): hbm_map.arena_sizes doubles the GDN and attention ORDINAL counts when
+  cfg["tp_emu"] (the RTL's SHAPE_BC), keeping per-ordinal figures at the TP2 half shape and the
+  norm rows at 2*blocks+1.  MEASURED: GDN state 78,741,504 B and KV 34,816 B/token, equal to PP;
+  the constant image 5,302,272 B (96 x 41,472, norm rows at +3,981,312), NOT PP's 5,277,696.
+  shape_of_manifest cannot tell QWEN38_27B from QWEN38_27B_TP2 by (hidden, vocab), so it takes
+  the declared hbm.model only under hbm.tp_emu (a plain manifest keeps the first match, as
+  before).  The arena holds THIS die's TP program (612 / 587 slots); the card's 612 is a bound.
+- MEASURED images (2026-12-05): /mnt/storage/llama-models/qwen38-27b-tp2-card0-b0-32 (weights
+  7,162,998,784 B) and -card1-b33-63 (7,440,265,216 B), 20,527 tokens each after the constants
+  (>= 16,384), gdn_state_base 0x1D0000000 and kv_base 0x1D4B18000 equal to PP's; both
+  gdn_const.bin identical.  Programs: scratch/tp1/prog/card0 (877 steps, 612 A jobs, arena at
+  0x1FF9B7000) and card1 (837, 587, 0x1FF9BA000), 0 refused; side.json / side_gdn.json SIDE_OK.
+  Block 0's 16 halves re-packed from the committed 4a0dd775 are byte-identical.
+- Oracles on the written images (the brief's "round trip AND an independent computation"):
+  (1) VALUE of each half file: ref/tp27b/tp1_pack_check.py --tp-dir (ref/matvec_int4.c's reader
+  against the PP file on model.py's row / column lists): die A blocks 0,1,2,3,7,11,15,31,32 134
+  halves, die B 33,34,35,39,47,59,62,63 118 halves, 0 wrong; teeth: a byte flipped in a copy of
+  blk.0 ssm_beta h0 FAILS (3 of 72 outputs).  (2) VALUE of the constants: tp1_const_check --tp
+  PASS on both (96 records); teeth: one flipped byte FAILS (ordinal 5 conv).  (3) The PROGRAM
+  over the image's halves: tp1_interp --tpset <image> EXACT on blocks 0..7 (die A) and 56..63
+  (die B), 6 positions.  (4) ADDRESSING, new: ref/tp27b/tp1_arena_check.py reads every arena
+  descriptor's sub-regions out of the HBM the manifest's pieces describe (its own piece walk and
+  header parse, not the producer's build_descriptor / piece_extents) and compares with the half
+  file's window bytes: die A 612 jobs / 16,524 sub-regions / 7,100,918,784 B, die B 587 /
+  15,849 / 7,382,596,608 B, 0 wrong; mutants swap_slots, base_plus_beat, qkv_k_window,
+  other_half, job_index each KILLED.  (5) Loader / host readers: hbm_map PASS,
+  fk33_manifest_read rc 0, coe_load plan_frames on both.  Composition: (4) says the card fetches
+  the half files' bytes for the step the program names, (1) and (2) say those bytes are PP's
+  slices, (3) says the program over them is the reference TP stream, Task 8 says that stream
+  passes the amended gate.  NOT covered: blocks outside the sampled sets in (1) and (3), and the
+  RTL executing these descriptors (silicon).
+- Ruling (first silicon program): token.dtbl WITHOUT --x-keep.  The X_KEEP variant (348 of 612
+  A jobs flagged) passes dprog_oracle --xkeep-only (C10) and leaves the arena byte-identical,
+  but no TP bench runs X_KEEP with FLG_TP jobs; run it as a second program once the plain one
+  matches.  tools/dprog_oracle.py's full mode is the PP 9B graph's and crashes on a TP table
+  (TypeError in check_layer_index): not a TP oracle; tp1_interp is.
+- run_card.sh: the 2026-12-03 refusal of a real TP build is removed (this change lands the
+  plumbing it waited for); the plan line names A_N_JOBS 612 and the seam windows.
+- Ruling (embedding rows): phase 1 TP runs with jc_loop's default `--row-src host` (the host
+  answers NEED_ROW), not the on-card gather.  MEASURED: tools/emb_gather_place.py cannot place
+  token_embd into the TP die A image (EMBPLACE_FAIL "no free range holds 26490880 more bytes
+  (placed 16 of 28)", after teaching it the TP ordinal count, a change then reverted because it
+  produced nothing): the default lane stripe leaves no 26 MB holes where the own-PC layout did.
+  Cost: the host-row relay (~94 ms/token on the UI path, 2026-12-02 record); ctxtest's verdict
+  is unaffected.  Revisit with the own-PC packer merged.
+- Vivado rows ADDED, NOT RUN (the workstation's one Vivado lane is held by a card build):
+  sim/elab_check_run.sh `d_tp612` (d_tp + A_N_JOBS=612), `s_tpwin` (fk33_seam with DESC_WORDS
+  8192, REL_ENT 1024, CAP_TP 1 at the card's seam generics) and `s_tpoff` (its control at the
+  default windows).  Pending also: d_tpoff / d_tp / d_tp_nores3 / d_tp_qkn / d_tp_wrongpkg /
+  v_res3 re-run on the merged tree (last run 2026-12-04 on the pre-merge tree).
+  sim/check_elab_rows.py reports one unaccounted arm, HAS_PRB=false on jc_pwr_ctl, which is the
+  idle-power track's and identical on jc-card 96714eb8 (not this track's).

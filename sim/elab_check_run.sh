@@ -130,7 +130,8 @@ row_top() {
   case "$1" in
     teeth|c_base|c_tree) echo attn_block;;
     v_res3) echo seq_vec_res;;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg) echo fk33_llama_top;;
+    s_tpwin|s_tpoff) echo fk33_seam;;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg|d_tp612) echo fk33_llama_top;;
     swg_base|swg_w1|swg_w8) echo swiglu_mem;;
     y_ha) echo gdn_y_emit;;
     c_rl3) echo gdn_emit_chain;;
@@ -160,7 +161,7 @@ row_extra() {
   # carry it), read AFTER rtl/ so it replaces the 9B binding.  d_tp_wrongpkg omits it on purpose.
   # j_sm*: the real SYSMONE4 wrapper is not in rtl/ (GHDL has no UNISIM; sim/ holds its model)
   case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn) echo "$ROOT/sim/elab_tp2";;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612) echo "$ROOT/sim/elab_tp2";;
     j_sm|j_smoff|j_sm250|j_smslow|t_tc1|t_tcsm) echo "$ROOT/hw/jc/sysmon/rtl";;
     t_pwr|t_pwrtc) echo "$ROOT/hw/jc/sysmon/rtl";; *) echo "";; esac
 }
@@ -168,7 +169,7 @@ row_extra() {
 # rtl/'s copy (sim/elab_check.tcl).  The TP rows swap the package itself: read after rtl/, an
 # overriding package drops every unit analysed against the first one (MEASURED 2026-12-03).
 row_replace() {
-  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn) echo "model_cfg_pkg.vhd";; *) echo "";; esac
+  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612) echo "model_cfg_pkg.vhd";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
@@ -279,6 +280,13 @@ row_gen() {
     d_tp_wrongpkg) echo "$TPCARD TP_RES3=true TP_EMU=true";;
     # seq_vec_res's VEC_RES3 path standalone at the card's widths (ADDR_W 14 = the TP2 VN_W)
     v_res3)   echo "LANES=8 MANT_W=16 ACC_W=32 EXP_W=16 ADDR_W=14 STRICT=true RES3=true";;
+    # 2026-12-05 (tp1 ledger): the TP card's capacities.  d_tp612 = d_tp with the A job bound
+    # gen_fk33_card.py binds under FK33_TP_LEVERS (A_N_JOBS 612); s_tpwin = the seam with the
+    # windows and CAP_TP gen_jc_card.py's seam_tp_lines sets (its RAM inference is the BRAM
+    # question), s_tpoff its control at the card's other seam generics (default windows).
+    d_tp612)  echo "$TPCARD TP_RES3=true TP_EMU=true A_N_JOBS=612";;
+    s_tpwin)  echo "NREG=14 HREG_W=4 HADDR_W=14 REGMAX=8704 STEP_W=11 CAPS_VOCAB=248320 CAPS_EMBD=5120 CAPS_LAYER=64 CAPS_CTX=16384 MAXPOS=16384 CAP_NORM_HBM=1 DESC_WORDS=8192 REL_ENT=1024 CAP_TP=1";;
+    s_tpoff)  echo "NREG=14 HREG_W=4 HADDR_W=14 REGMAX=8704 STEP_W=11 CAPS_VOCAB=248320 CAPS_EMBD=5120 CAPS_LAYER=64 CAPS_CTX=16384 MAXPOS=16384 CAP_NORM_HBM=1";;
     # 2026-12-03, the token loop's CONTINUE mode (the prompt cache): the loop at the card's
     # geometry (jc_tok_top's generic map) with CONTINUE off (the control) and on, and the
     # card's module-reference top with TOK_CONTINUE on (what JC_TOK_CONT=1 builds)
