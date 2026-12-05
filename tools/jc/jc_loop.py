@@ -104,6 +104,14 @@ Prints `timing <n> GOs` (run_prompt's line, so jc_ctxtest.sh's check applies) an
 ^JCLOOP_DONE ids=<n> reason=<r> or ^JCLOOP_FAIL <why>. NO direct hardware access: it is a
 broker client, and a real run is the main session's or Oren's (CLAUDE.md).
 
+IDLE POWER (2026-12-04): before anything else, each die's power page (host 0x21000,
+rtl/jc_pwr_ctl.vhd) is read through hw/jc/host/jc_pwr.py's start_guard. A die that is not AWAKE
+(ASLEEP, entering sleep, waking) or is DIRTY refuses the run, nothing written:
+^JCLOOP_FAIL pwr: JCPWR_GUARD_REFUSED ..., with the `jc_pwr.py wake` hint. --pwr-wake wakes a cleanly ASLEEP
+die first (and still refuses under GT_PD_EN, whose wake needs a relink). A bitstream built
+without JC_IDLE_PWR reads ID 0 there (tok's s_ctl window answers an unmapped offset 0): no page,
+no gate, the guard is a no-op for that die.
+
 FAILURE HANDLING (final review I1, 2026-11-11):
   * before setup, a die whose loop is still RUNNING (an earlier client's run) is ABORTed and
     waited for (up to 5 s; refused if it does not stop): its START would otherwise be ignored
@@ -837,10 +845,43 @@ def abort_all(dies):
             _say("jc_loop: ABORT to die %s failed: %s" % (d.name, e))
 
 
+def _jc_pwr():
+    """hw/jc/host/jc_pwr.py, imported on first use. It imports this module as `jc_loop`; when
+    this file runs as __main__, that name is pointed at this very module first, so both share
+    one WindowUnknown class (jc_pwr judges a CMD write's WindowUnknown by read-back). Found
+    beside this file's repo, else beside any tools/jc on sys.path (a copy of this file run from
+    elsewhere, as the relay tests' mutants are, with PYTHONPATH at the repo's tools/jc)."""
+    sys.modules.setdefault("jc_loop", sys.modules[__name__])
+    for base in [HERE] + [p for p in sys.path if p]:
+        host = os.path.normpath(os.path.join(base, "..", "..", "hw", "jc", "host"))
+        if os.path.isfile(os.path.join(host, "jc_pwr.py")):
+            if host not in sys.path:
+                sys.path.insert(0, host)
+            break
+    import jc_pwr
+    return jc_pwr
+
+
+def pwr_guard(br, names, wake=False, say=None):
+    """Idle power (2026-12-04): before anything is written, every die's power page
+    (hw/jc/host/jc_pwr.py start_guard: its register map, its reads). A die that is not AWAKE
+    (asleep, entering sleep, waking) or is DIRTY refuses the run with the wake hint; with
+    `wake` (--pwr-wake) a cleanly ASLEEP die is woken first. No-op on a die without the page
+    (a bitstream built without JC_IDLE_PWR reads ID 0 there). Returns None, or the
+    JCLOOP_FAIL line."""
+    P = _jc_pwr()
+    ok, line = P.start_guard([P.Pwr(br, n) for n in names], wake=wake, say=say or _say)
+    _say("jc_loop: pwr " + line)
+    return None if ok else "JCLOOP_FAIL pwr: " + line
+
+
 def run(a, br):
     prompt = [int(x) for x in open(a.prompt).read().split()]
     A = Die(br, a.die, a.base)
     B = Die(br, a.die2, a.base) if a.die2 else None
+    refused = pwr_guard(br, [a.die] + ([a.die2] if a.die2 else []), getattr(a, "pwr_wake", False))
+    if refused:                           # before the link preflight: an asleep die is the cause
+        return refused
     if B is not None and getattr(a, "link_preflight", True):
         refused = link_preflight(A, B)    # before anything is written: nothing to ABORT
         if refused:
@@ -950,6 +991,11 @@ def main(argv=None):
     # never read it; this option skips it for pairs too (soak or fault experiments).
     ap.add_argument("--no-link-preflight", dest="link_preflight", action="store_false",
                     help="two-die runs: do not refuse on LINK_STATUS before START")
+    # 2026-12-04 idle power: every run reads each die's power page first (hw/jc/host/jc_pwr.py
+    # start_guard) and refuses a die that is not AWAKE; this wakes a cleanly ASLEEP die instead
+    ap.add_argument("--pwr-wake", action="store_true",
+                    help="wake a cleanly ASLEEP die (jc_pwr.py wake's sequence) before the run "
+                         "instead of refusing it")
     # 2026-12-03: CONTINUE (needs tok_loop VERSION 2): --prompt is the delta, fed from position P
     ap.add_argument("--continue-at", type=int, default=None,
                     help="append to the held sequence at position P (VERSION 2 bitstreams only)")

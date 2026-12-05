@@ -5,10 +5,13 @@
 # usage: MUT_SCRATCH=/mnt/storage/fk33_builds/scratch/<run> bash sim/mutate_jc_pwr_ctl.sh [name...]
 # A fresh mktemp directory per mutant (nothing is deleted). Each mutant edits ONE rtl file by one
 # or more exact replacements (each pattern must be present once); the bench is the committed one.
-# BENCH=<file> runs the mutants against another bench (the attribution control).
+# BENCH=<file> runs the mutants against another bench (the attribution control). The quiet
+# detector's mutants (the q_* rows, review M2) run against QBENCH (default
+# sim/tb_jc_pwr_quiet.vhd: NMON_A 29, where the grouping can be wrong) unless BENCH is set.
 R=$(cd "$(dirname "$0")/.." && pwd)
 M=${MUT_SCRATCH:?set MUT_SCRATCH to a scratch directory (not /tmp)}
 B=${BENCH:-$R/sim/tb_jc_pwr_ctl.vhd}
+QB=${BENCH:-${QBENCH:-$R/sim/tb_jc_pwr_quiet.vhd}}
 ONLY=" $* "
 ulimit -s unlimited
 FILES="jc_axi_ost_mon jc_axil_sleep_shim jc_axil_sleep_guard jc_pwr_ctl"
@@ -24,6 +27,7 @@ FILES="jc_axi_ost_mon jc_axil_sleep_shim jc_axil_sleep_guard jc_pwr_ctl"
 EXPECTED_SURVIVORS=" shim_no_hold shim_no_hold_w stop_no_ack_a mon_no_aw mon_no_wl "
 run() {
   name=$1; file=$2; shift 2
+  local bench=${MB:-$B}; local top; top=$(basename "$bench" .vhd)
   if [ "$ONLY" != "  " ] && [[ "$ONLY" != *" $name "* ]]; then return; fi
   d=$(mktemp -d "$M/m_${name}_XXXX")
   for f in $FILES; do cp $R/rtl/$f.vhd $d/$f.vhd; done
@@ -39,14 +43,15 @@ open(p, "w").write(t)
 PY
   [ $? = 0 ] || { echo "MUT $name PATTERN-MISSING"; return; }
   ( cd $d && for f in $R/sim/axil_bfm_pkg.vhd $d/jc_axi_ost_mon.vhd $d/jc_axil_sleep_shim.vhd \
-                      $d/jc_axil_sleep_guard.vhd $d/jc_pwr_ctl.vhd $B; do
+                      $d/jc_axil_sleep_guard.vhd $d/jc_pwr_ctl.vhd $bench; do
       ghdl -a --std=08 -frelaxed $f || exit 3; done
-    timeout 900 ghdl -r --std=08 -frelaxed tb_jc_pwr_ctl > run.log 2>&1; echo "rc=$?" >> run.log )
-  if grep -q '^.*PASS: tb_jc_pwr_ctl' $d/run.log && [[ "$EXPECTED_SURVIVORS" == *" $name "* ]]; then
-    echo "MUT $name SURVIVED-EXPECTED (named in EXPECTED_SURVIVORS; $d)"
-  elif grep -q '^.*PASS: tb_jc_pwr_ctl' $d/run.log; then echo "MUT $name SURVIVED ($d)"
-  else echo "MUT $name KILLED ($(grep -c 'report error' $d/run.log) errors; first: $(grep -m1 'report error' $d/run.log | grep -o 'tb_jc_pwr_ctl: .*' | head -c 110))"; fi
+    timeout 900 ghdl -r --std=08 -frelaxed $top > run.log 2>&1; echo "rc=$?" >> run.log )
+  if grep -q "^.*PASS: $top" $d/run.log && [[ "$EXPECTED_SURVIVORS" == *" $name "* ]]; then
+    echo "MUT $name SURVIVED-EXPECTED (named in EXPECTED_SURVIVORS; $top; $d)"
+  elif grep -q "^.*PASS: $top" $d/run.log; then echo "MUT $name SURVIVED ($top; $d)"
+  else echo "MUT $name KILLED ($top; $(grep -c 'report error' $d/run.log) errors; first: $(grep -m1 'report error' $d/run.log | grep -o "$top: .*" | head -c 110))"; fi
 }
+runq() { MB=$QB run "$@"; }
 # the two the spec names (acceptance 5)
 run ce_with_hbm_read_outstanding jc_pwr_ctl "if sq(1) = '0' then c(3) := '1'; end if;" "null;"
 run skip_fifo_empty_check jc_pwr_ctl "if not all1(mon_c_idle) then c(4) := '1'; end if;" "null;"
@@ -128,3 +133,16 @@ run probe_running_bit_wrong jc_pwr_ctl "constant TL_RUNNING : std_logic_vector(1
 run stop_no_ack_a jc_pwr_ctl "if ce_c_r = '0' and ka(1) = '0' and kb(1) = '0' then" "if ce_c_r = '0' and kb(1) = '0' then"
 run mon_no_aw jc_axi_ost_mon "step(aw, aw_v = '1' and aw_r = '1', b_v = '1' and b_r = '1', naw, e);" "step(aw, false, false, naw, e);"
 run mon_no_wl jc_axi_ost_mon "step(wl, w_v = '1' and w_r = '1' and w_l = '1', b_v = '1' and b_r = '1', nwl, e);" "step(wl, false, false, nwl, e);"
+# review M2: the quiet detector's registered two-level reduction (jc_pwr_quiet), against
+# tb_jc_pwr_quiet at the card's 29 monitors. q_no_pipeline is the pre-M2 one-level AND: the same
+# behaviour two aclk_a cycles earlier, so only Q2's latency pin can kill it (structure, by
+# design). Against tb_jc_pwr_ctl (QBENCH=sim/tb_jc_pwr_ctl.vhd, NMON_A 2: one group) q_no_pipeline,
+# q_level2_or (one group: OR = AND) and q_no_reset (no arstn_a pulse there) SURVIVE and the other
+# four are KILLED (MEASURED 2026-12-05, scratch idlepwr3/mut1ctl): that is why these rows run here.
+runq q_no_pipeline jc_pwr_ctl "if arstn = '0' or idle_r = '0' then" "if arstn = '0' or not all1(idle) then"
+runq q_level2_drops_last_group jc_pwr_ctl "if all1(idl_g) then idle_r <= '1';" "if all1(idl_g(NG-2 downto 0)) then idle_r <= '1';"
+runq q_level2_or jc_pwr_ctl "if all1(idl_g) then idle_r <= '1';" "if idl_g /= (idl_g'range => '0') then idle_r <= '1';"
+runq q_group_skips_first jc_pwr_ctl "-1 downto GS*g)) then idl_g(g) <= '1';" "-1 downto GS*g+1)) then idl_g(g) <= '1';"
+runq q_group_skips_last jc_pwr_ctl "if all1(idle(minimum(NMON, GS*(g+1))-1 downto" "if all1(idle(minimum(NMON, GS*(g+1))-2 downto"
+runq q_last_group_never_computed jc_pwr_ctl "for g in 0 to NG-1 loop" "for g in 0 to NG-2 loop"
+runq q_no_reset jc_pwr_ctl "if arstn = '0' or idle_r = '0' then" "if idle_r = '0' then"

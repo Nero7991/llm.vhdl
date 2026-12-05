@@ -140,9 +140,10 @@ proc b225_cdc {bs cc ca} {
   if {![info exists ::b225_bclk_mhz]} { error "B225CDC FAIL: ::b225_bclk_mhz is not set (b225_bd.tcl sets it)" }
   set pw [expr {1000.0 / $::b225_bclk_mhz}]
   if {abs($pb - $pw) > 0.01} { error "B225CDC FAIL: bclk period $pb is not [format %.3f $pw] ns ($::b225_bclk_mhz MHz)" }
-  set_max_delay -datapath_only -from $cc -to $cb [expr {2.0 * $pb}]
-  set_max_delay -datapath_only -from $cb -to $cc $pb
-  puts "B225CDC core $cc period [get_property PERIOD $cc] bclk $cb period $pb"
+  # clock-wide, across the idle-power twin families (jcc_clk_family, hw/jc/a450/a450_cdc.tcl)
+  set nb [jcc_bound_families $cc $cb [expr {2.0 * $pb}]]
+  incr nb [jcc_bound_families $cb $cc $pb]
+  puts "B225CDC core $cc period [get_property PERIOD $cc] bclk $cb period $pb clock_pairs $nb"
   set tog [get_cells -quiet "$bs/u_tgo/tog_reg"]
   if {[llength $tog] != 1} { error "B225CDC FAIL: $bs/u_tgo/tog_reg matches [llength $tog] cells" }
   set s1d [b225_one "u_tgo s1 D" "$bs/u_tgo/s1_reg/D"]

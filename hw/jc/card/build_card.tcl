@@ -773,6 +773,9 @@ if {[catch {
   # the a450 split (plan 2026-11-12 Task 9): only when the BD carries aclk_a's MMCM.
   # Every clk_core <-> aclk_a path is bounded datapath-only (hw/jc/a450/a450_cdc.tcl).
   set ::a450_split 0
+  # JC_IDLE_PWR: the always-on / gated twin clocks, so the clock-wide CDC bounds cover both
+  # (jcc_clk_family in a450_cdc.tcl; jccard_ip3 2026-12-05)
+  set ::jcc_twins [expr {$_ipw ? [jccard_idlepwr_twins] : [dict create]}]
   if {[llength [get_cells -quiet -hierarchical -filter {NAME =~ "*/clk_wiz_a/*" && IS_PRIMITIVE == 1 && REF_NAME =~ "MMCM*"}]] > 0} {
     source $repo/hw/jc/a450/a450_cdc.tcl
     lassign [a450_cdc "*/eng/inst/eng/g_tiled.dut/g_split.u/back/go_r_reg/C" \

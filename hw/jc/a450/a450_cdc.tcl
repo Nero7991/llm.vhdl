@@ -23,6 +23,28 @@
 # The mv4i_tcore instance is the cell two levels above the core pin, which must therefore
 # be <tcore>/back/go_r_reg/C.  Every query counts its matches and errors on a wrong count.
 # Prints A450CDC lines; returns {core_clock aclk_clock}.
+# Clock families (JC_IDLE_PWR, 2026-12-05): with the idle-power clock gate each of clk_core,
+# aclk_a and bclk is TWO Vivado clocks, an always-on MMCM output and a gated twin with the same
+# divider (hw/jc/card/jccard_idlepwr.tcl). ::jcc_twins (set by build_card.tcl from
+# jccard_idlepwr_twins, absent or empty otherwise) maps each clock NAME to its twin's NAME.
+# jcc_clk_family returns the clock plus its twin, so a clock-wide CDC bound covers every pair
+# across the two families (jccard_ip3 refused core_reset on the always-on clk_core feeding the
+# engine on the gated aclk_a: neither bounded nor accepted). Without twins it is the clock.
+proc jcc_clk_family {c} {
+  set n [get_property NAME $c]
+  if {[info exists ::jcc_twins] && [dict exists $::jcc_twins $n]} {
+    return [get_clocks [list $n [dict get $::jcc_twins $n]]]
+  }
+  return $c
+}
+proc jcc_bound_families {cf ct d} {
+  set n 0
+  foreach f [jcc_clk_family $cf] {
+    foreach t [jcc_clk_family $ct] { set_max_delay -datapath_only -from $f -to $t $d; incr n }
+  }
+  return $n
+}
+
 proc a450_cdc_one {what pat {want 1}} {
   set r [get_pins -quiet -hierarchical -filter "NAME =~ $pat"]
   if {[llength $r] != $want} {
@@ -40,9 +62,9 @@ proc a450_cdc {core_glob aclk_glob} {
     error "A450CDC FAIL: clocks '$cc' and '$ca' are not two distinct clocks"
   }
   set pa [get_property PERIOD $ca]
-  set_max_delay -datapath_only -from $cc -to $ca [expr {2.0 * $pa}]
-  set_max_delay -datapath_only -from $ca -to $cc $pa
-  puts "A450CDC core $cc period [get_property PERIOD $cc] aclk_a $ca period $pa"
+  set nb [jcc_bound_families $cc $ca [expr {2.0 * $pa}]]
+  incr nb [jcc_bound_families $ca $cc $pa]
+  puts "A450CDC core $cc period [get_property PERIOD $cc] aclk_a $ca period $pa clock_pairs $nb families [lsort [jcc_clk_family $cc]] / [lsort [jcc_clk_family $ca]]"
 
   if {![regsub {/back/go_r_reg/C$} [get_property NAME $cp] {} tc]} {
     error "A450CDC FAIL: core pin $cp is not <mv4i_tcore>/back/go_r_reg/C"
@@ -53,9 +75,11 @@ proc a450_cdc {core_glob aclk_glob} {
   set rsrc [get_cells -quiet [all_fanin -quiet -flat -startpoints_only -only_cells $ar1d] \
               -filter {IS_SEQUENTIAL}]
   if {[llength $rsrc] < 1} { error "A450CDC FAIL: no sequential startpoint drives $ar1d" }
+  set fam [lsort [get_property NAME [jcc_clk_family $cc]]]
   foreach c $rsrc {
-    if {[get_clocks -quiet -of_objects [get_pins -quiet -of_objects $c -filter {IS_CLOCK}]] ne $cc} {
-      error "A450CDC FAIL: rst source $c is not clocked by $cc"
+    set rc [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $c -filter {IS_CLOCK}]]
+    if {[llength $rc] != 1 || [get_property NAME $rc] ni $fam} {
+      error "A450CDC FAIL: rst source $c is clocked by '$rc', not by $cc or its twin ($fam)"
     }
   }
   set_max_delay -datapath_only -from $rsrc -to $ar1d $pa

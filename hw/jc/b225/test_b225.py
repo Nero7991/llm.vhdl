@@ -80,10 +80,14 @@ def test_generated_files_are_marked_and_stamped():
 
 
 def _llama_top_block(start, end):
-    t = open(os.path.join(REPO, "rtl", "llama_top.vhd")).read()
-    assert t.count(start) == 1
-    i = t.index(start)
-    return t[i:t.index(end, i) + len(end)]
+    """Whole-line anchors, independent of the generator's extract: a substring `end`
+    would stop at a nested, deeper-indented copy of the same line."""
+    lines = open(os.path.join(REPO, "rtl", "llama_top.vhd")).read().splitlines(True)
+    hits = [k for k, l in enumerate(lines) if l.startswith(start)]
+    assert len(hits) == 1
+    k = hits[0]
+    e = next(m for m in range(k, len(lines)) if lines[m] == end)
+    return "".join(lines[k:e + 1])
 
 
 def test_core_copies_llama_tops_gnmx_and_write_wires_verbatim():
@@ -92,6 +96,23 @@ def test_core_copies_llama_tops_gnmx_and_write_wires_verbatim():
     w = _llama_top_block("  bst_busy <= bst_busy_i;", "  bst_wlast <= bst_wlast_i;  bst_bready <= bst_bready_i;\n")
     assert g in core and w in core
     assert "u_nfx : entity work.b_nfx" in g
+    # the whole of gnmx, not a prefix ending at a nested generate's end
+    assert "p_own : process(b_aclk)" in g and "p_own : process(b_aclk)" in core
+    assert g.endswith("    end process;\n  end generate;\n")
+
+
+def test_extract_stops_at_the_outer_end_not_a_nested_one():
+    """Teeth for the line-anchored end: a nested, deeper-indented `end generate;` before
+    the outer one must not end the copy (the 7effe641 truncation)."""
+    sys.path.insert(0, HERE)
+    import gen_b225_top as g
+    text = ("x\n  ga : if A generate\n    gb : if B generate\n      s <= t;\n"
+            "    end generate;\n  p : process\n  end generate;\ny\n")
+    got = g.extract(text, "  ga : if A generate\n", "  end generate;\n")
+    assert got.endswith("  p : process\n  end generate;\n") and got.startswith("  ga :")
+    # an indented copy of the start line is not a second start
+    assert g.extract("    ga : if A generate\n" + text, "  ga : if A generate\n",
+                     "  end generate;\n") == got
 
 
 def test_b_sits_where_the_card_puts_it():
@@ -621,7 +642,7 @@ def test_20d_bd_takes_the_clocks_for_mmcm_and_hbm():
 
 def _cdc_period_check(bclk_mhz, period, t=None):
     t = t if t is not None else _read("b225_cdc.tcl")
-    m = re.search(r"proc b225_cdc \{bs cc ca\} \{\n(.*?)\n  set_max_delay", t, re.S)
+    m = re.search(r"proc b225_cdc \{bs cc ca\} \{\n(.*?)\n  (?:set_max_delay|# clock-wide)", t, re.S)
     body = m.group(1)
     stub = """
 proc b225_one {a b} { return pin }

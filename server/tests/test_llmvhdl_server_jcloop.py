@@ -451,3 +451,33 @@ def test_summarise_failure_names_the_link_line_only_for_it():
     assert "Run hw/jc/host/jc_bc_lane.sh relink" in m
     m = S.summarise_failure("JCLOOP_FAIL reason A=none B=LINK_TIMEOUT ids=0\n", "", 1, "/d", "jc")
     assert "relink" not in m and "LINK_TIMEOUT" in m, m
+
+
+PWR_LINE = ("JCLOOP_FAIL pwr: JCPWR_GUARD_REFUSED die B state ASLEEP, not AWAKE (STATUS 0x00003002, "
+            "flags none); nothing was started: run `hw/jc/host/jc_pwr.py wake --sock <broker>` "
+            "(jc_pwr.py status shows the state), or pass jc_loop.py --pwr-wake / llmvhdl_server.py "
+            "--jc-pwr-wake to wake first")
+
+
+def test_an_asleep_die_refusal_is_named_with_the_wake_hint(env):
+    """2026-12-04 idle power: jc_loop.py's power-page guard line reaches the HTTP client as the
+    error, alone and with the fix."""
+    with open(os.path.join(env.loop_dir, "inject_fail"), "w") as f:
+        f.write(PWR_LINE + "\n")
+    resp = env.post_chat(max_tokens=5, stream=False)
+    body = resp.read_all()
+    resp.close()
+    assert resp.status == 503, body
+    err = json.loads(body)["error"]["message"]
+    assert "JCPWR_GUARD_REFUSED die B state ASLEEP, not AWAKE" in err, err
+    assert "jc_pwr.py wake" in err and "--jc-pwr-wake" in err and "nothing was started" in err, err
+
+
+def test_summarise_failure_names_the_pwr_line_only_for_it():
+    sys.path.insert(0, SERVER)
+    import llmvhdl_server as S
+    m = S.summarise_failure("x\n" + PWR_LINE + "\n", "", 1, "/d", "jc")
+    assert m.startswith("the Jungle Cat run failed (rc 1): JCPWR_GUARD_REFUSED die B state ASLEEP"), m
+    assert "idle power" in m and "hw/jc/host/jc_pwr.py wake" in m, m
+    m = S.summarise_failure(LINK_LINE + "\n", "", 1, "/d", "jc")
+    assert "idle power" not in m and "relink" in m, m

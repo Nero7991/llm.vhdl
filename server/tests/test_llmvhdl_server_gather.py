@@ -61,3 +61,13 @@ def test_loop_temps_is_passed_only_when_asked():
     assert "--temps" not in S.jc_loop_script(ns(), [1], 1, -1)
     s = S.jc_loop_script(ns(jc_loop_temps=True), [1], 1, -1)
     assert "--ids-stream /dev/fd/3 --temps --temps-run ui\n" in s, s
+
+
+def test_pwr_wake_is_passed_only_when_asked():
+    """--jc-pwr-wake (2026-12-04, idle power): jc_loop.py --pwr-wake wakes a cleanly ASLEEP die
+    before the run; without it jc_loop's guard refuses the run (hw/jc/host/test_jc_pwr.py)."""
+    assert "--pwr-wake" not in S.jc_loop_script(ns(), [1], 1, -1)
+    s = S.jc_loop_script(ns(jc_pwr_wake=True), [1], 1, -1)
+    assert "--ids-stream /dev/fd/3 --pwr-wake\n" in s, s
+    s = S.jc_loop_script(ns(jc_pwr_wake=True), [1], 1, -1, cont_at=4)
+    assert "--ids-stream /dev/fd/3 --pwr-wake --continue-at 4\n" in s, s

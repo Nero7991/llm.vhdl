@@ -60,6 +60,13 @@ reading it back from /proc (never pkill/pgrep). `--jc-loop-row-src gather`
 HBM (tools/emb_gather_place.py): `--jc-emb-manifest` is that image's local
 manifest, whose `hbm.emb_gather.base` goes to jc_loop.py as `--emb-base`. The
 default stays `host` (rows pushed through the BMC) until silicon proves it.
+Idle power (2026-12-04): every loop-mode run first reads each die's power
+page (jc_loop.py's guard, hw/jc/host/jc_pwr.py start_guard) and refuses a die
+that is not AWAKE, before anything is written; the error names the die and
+the wake step. `--jc-pwr-wake` passes jc_loop.py --pwr-wake (wake a cleanly
+ASLEEP die first). The startup --open-only call and non-loop jc mode
+(run_prompt's host path) are NOT guarded: on an asleep die their engine and
+seam accesses answer SLVERR (the sleep shim) and fail loudly.
 
 The chat template and the tokenizer are NOT reimplemented here: they are the
 verified C files (`qwen35_chat.c`, `qwen35_tok.c`) loaded through ctypes from
@@ -435,7 +442,8 @@ def jc_loop_script(a, ids, max_new, stop_id, cont_at=None, held=None, req=None):
            + (" --relay fast" if getattr(a, "jc_loop_relay", "legacy") == "fast" else "")
            + (" --phase-log \"$DIR/ui_phase.jsonl\"" if getattr(a, "jc_loop_phase_log", False) else "")
            + (" --resend-policy needed" if getattr(a, "jc_loop_resend_policy", "always") == "needed" else "")
-           + (" --temps --temps-run ui" if getattr(a, "jc_loop_temps", False) else "") + cont),
+           + (" --temps --temps-run ui" if getattr(a, "jc_loop_temps", False) else "")
+           + (" --pwr-wake" if getattr(a, "jc_pwr_wake", False) else "") + cont),
     ]
     return "\n".join(lines) + "\n"
 
@@ -776,7 +784,14 @@ def summarise_failure(err, out, rc, d, mode):
     # 2026-12-03 (docs/debugging/2026-12-03_jc-bridge-scan-drops-gt-pll.md): jc_loop.py's link
     # preflight refuses a pair run on a dead die-to-die lane; name it alone, with the fix
     link = [l.strip() for l in lines if l.strip().startswith("JCLOOP_FAIL link not up: ")]
-    if mode == "jc" and link:
+    # 2026-12-04 idle power: jc_loop.py's power-page guard (hw/jc/host/jc_pwr.py start_guard)
+    # refuses a die that is not AWAKE before anything is written; name it alone, with the fix
+    pwr = [l.strip() for l in lines if l.strip().startswith("JCLOOP_FAIL pwr: ")]
+    if mode == "jc" and pwr:
+        msg = pwr[-1][len("JCLOOP_FAIL pwr: "):][:600]
+        hint = (" A die is asleep or changing power state (idle power); nothing was started. Wake it"
+                " with hw/jc/host/jc_pwr.py wake, or run this server with --jc-pwr-wake.")
+    elif mode == "jc" and link:
         msg = link[-1][len("JCLOOP_FAIL "):][:600]
         hint = (" The die-to-die lane is down (GT PLL unlocked, e.g. after a sqrl_bridge session);"
                 " nothing was started. Run hw/jc/host/jc_bc_lane.sh relink, then retry.")
@@ -1150,6 +1165,10 @@ def main():
                     help="loop mode: the prompt cache (needs --jc-loop-render as-generated and a tok_loop "
                          "VERSION 2 bitstream): a request whose rendering extends what the dies hold "
                          "feeds only the delta (jc_loop.py --continue-at)")
+    ap.add_argument("--jc-pwr-wake", action="store_true",
+                    help="loop mode: jc_loop.py --pwr-wake, which wakes a cleanly ASLEEP die (idle "
+                         "power, hw/jc/host/jc_pwr.py) before the run; without it a run on a die "
+                         "that is not AWAKE is refused with the wake hint (default off)")
     ap.add_argument("--jc-loop-synthetic", action="store_true",
                     help=argparse.SUPPRESS)  # tests: jc_loop.py --synthetic instead of --mv4i
     ap.add_argument("--jc-loop-ssh-cmd", default="ssh -o BatchMode=yes",
@@ -1162,6 +1181,8 @@ def main():
         raise SystemExit("llmvhdl_server: --jc-loop-render needs --jc-loop-host")
     if a.jc_loop_resend_policy == "needed" and a.jc_loop_relay != "fast":
         raise SystemExit("llmvhdl_server: --jc-loop-resend-policy needed needs --jc-loop-relay fast")
+    if a.jc_pwr_wake and not a.jc_loop_host:
+        raise SystemExit("llmvhdl_server: --jc-pwr-wake needs --jc-loop-host (jc_loop.py runs the guard)")
     if a.n_ctx is None:
         a.n_ctx = JC_N_CTX_DEFAULT if a.mode == "jc" else 65536
         if a.jc_loop_host:

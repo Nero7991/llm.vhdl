@@ -5,6 +5,8 @@ pages (rtl/jc_pwr_ctl.vhd's register map) and their token loops' STATUS. No boar
 """
 import json, os, re, socket, subprocess, sys, tempfile, threading
 
+import pytest
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "jc_pwr.py")
 sys.path.insert(0, HERE)
@@ -39,6 +41,9 @@ class Die:
         s.mon_c = [(1 << 5) - 1]
         s.mi = 0
         s.on_asleep = None                  # hook: called once when this die reaches ASLEEP
+        s.page = True                       # False: a bitstream without JC_IDLE_PWR, where the
+        #                                     page's addresses fall in tok's 64K s_ctl window and
+        #                                     read 0 (tok_loop_regs: an unmapped offset is 0)
 
     def status(s):
         v = (1 if s.st == S_AWAKE else 0) | (2 if s.st == S_ASLEEP else 0)
@@ -68,6 +73,8 @@ class Die:
                 s.dirty |= s.dirty_on_wake
 
     def rd(s, off):
+        if not s.page and PG <= off < PG + 0x100:
+            return 0
         if off == TL_ID:
             return s.tl_id
         if off == TL_ST:
@@ -117,12 +124,15 @@ class FakeBroker:
         s.dies = dies
         s.writes = []
         s.unknown_on = set(unknown_on or ())   # (die, off, val): performed, then answered WindowUnknown
+        s.stop_on = set()                      # (die, off, val): performed, then answered ValueError
         s.lst = socket.socket(socket.AF_UNIX)
         s.lst.bind(s.path)
         s.lst.listen(1)
         threading.Thread(target=s.serve, daemon=True).start()
 
     def answer(s, q):
+        if q.get("die") not in s.dies:      # broker-level ops (identity, telemetry): not modelled
+            return {"ok": False, "err": "ValueError: unknown op"}
         d = s.dies[q["die"]]
         if q["op"] == "rd32":
             return {"ok": True, "val": d.rd(q["off"])}
@@ -131,7 +141,17 @@ class FakeBroker:
             d.wr(q["off"], q["val"])
             if (q["die"], q["off"], q["val"]) in s.unknown_on:
                 return {"ok": False, "err": "WindowUnknown: frame lost"}
+            if (q["die"], q["off"], q["val"]) in s.stop_on:
+                return {"ok": False, "err": "ValueError: the fake stops here"}
             return {"ok": True}
+        if q["op"] == "wrn":                # jc_loop's prompt window (fix: one address)
+            for v in q["vals"]:
+                s.writes.append((q["die"], q["off"], v))
+                d.wr(q["off"], v)
+            return {"ok": True}
+        if q["op"] == "rdn":
+            return {"ok": True, "vals": [d.rd(q["off"] + (0 if q.get("fix") else 4 * k))
+                                         for k in range(q["n"])]}
         return {"ok": False, "err": "ValueError: unknown op"}
 
     def serve(s):
@@ -440,3 +460,184 @@ def test_no_wake_reset_and_keyed_constants():
     assert P.KEY == 0x50570000 and (P.CMD_SLEEP, P.CMD_WAKE, P.CMD_CLEAR) == (1, 2, 8)
     assert P.STATES[P.S_ASLEEP if hasattr(P, "S_ASLEEP") else 3] == "ASLEEP"
     assert P.cause_names((1 << 19) | (1 << 28)) == "HBM,LOOP"
+
+
+# ---- guard: the token-loop START guard (jc_loop.py and llmvhdl_server.py run it) ------------
+GUARD_HINT_RE = r"nothing was started: run `hw/jc/host/jc_pwr.py wake --sock <broker>`"
+
+
+def test_guard_both_awake_reads_only():
+    A, B = ready()
+    A.refused = 1                           # a sticky ENTRY_REFUSED on an AWAKE die: no reason
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out = run(fb, "guard")
+    assert rc == 0 and last(out, "JCPWR_GUARD_OK") == "JCPWR_GUARD_OK A=AWAKE B=AWAKE", out
+    assert fb.writes == []
+
+
+def test_guard_refuses_every_state_but_awake_and_dirty():
+    for st in (S_DRAIN, 2, S_ASLEEP, 4, S_RUN, 6, 7):     # DRAIN STOP ASLEEP GTUP RUN SETTLE PROBE
+        A, B = ready()
+        B.st = st
+        B.cnt = -10 ** 9                    # hold the transient state across the guard's reads
+        fb = FakeBroker({"A": A, "B": B})
+        rc, out = run(fb, "guard")
+        name = P.STATES[st]
+        assert rc == 1 and re.search(r"^JCPWR_GUARD_REFUSED die B state %s, not AWAKE .*%s"
+                                     % (name, GUARD_HINT_RE), out, re.M), (name, out)
+        assert "die A" not in last(out, "JCPWR_GUARD_REFUSED"), out
+        assert fb.writes == [], name
+    A, B = ready()
+    A.dirty = 1
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out = run(fb, "guard")
+    assert rc == 1 and re.search(r"^JCPWR_GUARD_REFUSED die A DIRTY: a monitor saw activity", out, re.M), out
+    assert fb.writes == []
+
+
+def test_guard_without_the_page_is_a_no_op():
+    """A bitstream without JC_IDLE_PWR: ID reads 0 and so does STATUS (bit 0 AWAKE clear). The
+    guard must decide by the ID, not by STATUS, and write nothing there."""
+    A, B = ready()
+    A.page = B.page = False
+    A.st = B.st = S_ASLEEP                 # what STATUS would say if it were (wrongly) read
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out = run(fb, "guard", "--wake")
+    assert rc == 0 and last(out, "JCPWR_GUARD_OK") == "JCPWR_GUARD_OK no_page=A,B", out
+    assert fb.writes == []
+    A, B = ready()
+    B.page = False
+    rc, out = run(FakeBroker({"A": A, "B": B}), "guard")
+    assert rc == 0 and last(out, "JCPWR_GUARD_OK") == "JCPWR_GUARD_OK A=AWAKE no_page=B", out
+
+
+def test_guard_wake_opt_in_wakes_only_the_asleep_die():
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out = run(fb, "guard", "--wake", "--wait-s", "3")
+    assert rc == 0 and last(out, "JCPWR_GUARD_OK") == "JCPWR_GUARD_OK A=AWAKE B=AWAKE", out
+    assert "jc_pwr: guard woke B: JCPWR_WAKE_DONE" in out
+    assert fb.writes == [("B", CMD, WAKE)]
+    keyed_only(fb)
+
+
+def test_guard_wake_refuses_an_unclean_die_and_the_relink_case():
+    for setup, msg in ((lambda d: setattr(d, "dirty", 1), "DIRTY"),
+                       (lambda d: setattr(d, "wref", 1), "WAKE_REFUSED"),
+                       (lambda d: (setattr(d, "st", S_DRAIN), setattr(d, "cnt", -10 ** 9)), "state DRAIN")):
+        A, B = ready()
+        B.st = S_ASLEEP
+        setup(B)
+        fb = FakeBroker({"A": A, "B": B})
+        rc, out = run(fb, "guard", "--wake", "--wait-s", "2")
+        assert rc == 1 and msg in out and "--pwr-wake wakes only a cleanly ASLEEP die" in out, (msg, out)
+        assert fb.writes == [], msg
+    A, B = asleep_pair()
+    A.cfg = B.cfg = 2                       # GT_PD_EN: the lane is down after the wake
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out = run(fb, "guard", "--wake", "--wait-s", "3")
+    assert rc == 1 and re.search(r"^JCPWR_GUARD_REFUSED woken with GT_PD_EN set: .*jc_relink.py relink", out, re.M), out
+    assert fb.writes == [("A", CMD, WAKE), ("B", CMD, WAKE)]
+
+
+def test_guard_single_reads_one_die():
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out = run(fb, "guard", "--single")
+    assert rc == 0 and last(out, "JCPWR_GUARD_OK") == "JCPWR_GUARD_OK A=AWAKE", out
+
+
+# ---- the guard inside jc_loop.py (tools/jc), before anything is written --------------------
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "tools", "jc"))
+import jc_loop as L  # noqa: E402
+
+JC_LOOP = os.path.join(HERE, "..", "..", "..", "tools", "jc", "jc_loop.py")
+TL_CTRL = 0x20000 + L.REG["CTRL"]
+
+
+def loop_args(fb, work, *extra):
+    pf = os.path.join(work, "p.txt")
+    with open(pf, "w") as f:
+        f.write("1 2 3\n")
+    return ["--sock", fb.path, "--die", "A", "--die2", "B", "--prompt", pf, "--max-new", "2",
+            "--synthetic", "--ids-out", os.path.join(work, "ids.txt"), "--timeout-s", "5",
+            "--no-link-preflight"] + list(extra)
+
+
+def stop_at_start(fb):
+    """The fake has no token loop: a run that gets as far as START is stopped there (the START
+    is recorded first, then answered ValueError, so jc_loop fails at once and ABORTs)."""
+    fb.stop_on |= {(n, TL_CTRL, L.CTRL_BITS["START"]) for n in fb.dies}
+    return fb
+
+
+def loop_in_process(fb, capsys, *extra):
+    with tempfile.TemporaryDirectory(dir=fb.dir) as work:
+        rc = L.main(loop_args(fb, work, *extra))
+    out = capsys.readouterr().out
+    return rc, out, out.strip().splitlines()[-1]
+
+
+def assert_refused_before_any_write(fb, rc, lastline, die, state):
+    assert rc == 1, lastline
+    assert lastline.startswith("JCLOOP_FAIL pwr: JCPWR_GUARD_REFUSED die %s state %s, not AWAKE"
+                               % (die, state)), lastline
+    assert "jc_pwr.py wake" in lastline, lastline
+    assert fb.writes == [], fb.writes
+
+
+def test_jc_loop_refuses_an_asleep_die_before_any_write(capsys):
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = FakeBroker({"A": A, "B": B})
+    rc, out, ln = loop_in_process(fb, capsys)
+    assert_refused_before_any_write(fb, rc, ln, "B", "ASLEEP")
+
+
+def test_jc_loop_guard_teeth(capsys, monkeypatch):
+    """The attribution control: the same run with the guard disabled goes on to START the
+    asleep pair, and the refusal check above fails on it."""
+    monkeypatch.setattr(L, "pwr_guard", lambda *a, **k: None)
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = stop_at_start(FakeBroker({"A": A, "B": B}))
+    rc, out, ln = loop_in_process(fb, capsys)
+    assert any(off == TL_CTRL and v & 1 for _, off, v in fb.writes), (fb.writes, out)   # a START went out
+    with pytest.raises(AssertionError):
+        assert_refused_before_any_write(fb, rc, ln, "B", "ASLEEP")
+
+
+def test_jc_loop_pwr_wake_wakes_first_then_runs(capsys):
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = stop_at_start(FakeBroker({"A": A, "B": B}))
+    rc, out, ln = loop_in_process(fb, capsys, "--pwr-wake")
+    assert "jc_loop: pwr JCPWR_GUARD_OK A=AWAKE B=AWAKE" in out, out
+    assert fb.writes[0] == ("B", CMD, WAKE), fb.writes
+    assert B.st == S_AWAKE
+    assert any(off == TL_CTRL and v & 1 for _, off, v in fb.writes[1:]), fb.writes   # then the run
+
+
+def test_jc_loop_entrypoint_refusal_and_its_windowunknown_class():
+    """jc_loop.py as __main__ (the server's path): the refusal line and exit 1; and jc_pwr
+    shares __main__'s WindowUnknown (a WAKE answered WindowUnknown is judged by read-back,
+    not raised past the guard)."""
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = FakeBroker({"A": A, "B": B})
+    with tempfile.TemporaryDirectory(dir=fb.dir) as work:
+        r = subprocess.run([sys.executable, JC_LOOP] + loop_args(fb, work), capture_output=True,
+                           text=True, timeout=60)
+    ln = r.stdout.strip().splitlines()[-1]
+    assert_refused_before_any_write(fb, r.returncode, ln, "B", "ASLEEP")
+    A, B = ready()
+    B.st = S_ASLEEP
+    fb = stop_at_start(FakeBroker({"A": A, "B": B}, unknown_on=[("B", CMD, WAKE)]))
+    with tempfile.TemporaryDirectory(dir=fb.dir) as work:
+        r = subprocess.run([sys.executable, JC_LOOP] + loop_args(fb, work, "--pwr-wake"),
+                           capture_output=True, text=True, timeout=60)
+    assert "answered WindowUnknown: judged by read-back, not resent" in r.stdout, r.stdout + r.stderr
+    assert "jc_loop: pwr JCPWR_GUARD_OK A=AWAKE B=AWAKE" in r.stdout, r.stdout + r.stderr
+    assert [w for w in fb.writes if w[1] == CMD] == [("B", CMD, WAKE)], fb.writes

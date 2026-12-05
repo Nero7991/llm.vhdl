@@ -768,3 +768,39 @@ def test_21_teeth_ip_chains_bsplit_mutant_is_caught():
         r = subprocess.run(["tclsh"], input="source {%s}\n%s\nputs [expr {[a450_ip_chains_bsplit X] eq [b225_ip_chains X]}]\n"
                            % (b225, body), capture_output=True, text=True)
         assert r.stdout.strip() == ("1" if want else "0"), r.stdout + r.stderr
+
+
+def _family_run(tcl_src, twins):
+    import subprocess, re
+    m = re.search(r"(proc jcc_clk_family \{c\} \{.*?\n\}\nproc jcc_bound_families .*?\n\}\n)", tcl_src, re.S)
+    assert m, "jcc_clk_family / jcc_bound_families not found"
+    stub = """
+proc get_property {k o} { return $o }
+proc get_clocks {l} { return $l }
+set ::pairs {}
+proc set_max_delay {args} { lappend ::pairs "[lindex $args 2]>[lindex $args 4]" }
+%s
+%s
+set n [jcc_bound_families core aclk 5.0]
+incr n [jcc_bound_families aclk core 2.5]
+puts "N $n [lsort $::pairs]"
+""" % ("" if twins is None else "set ::jcc_twins [dict create %s]" % twins, m.group(1))
+    r = subprocess.run(["tclsh"], input=stub, capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def test_cdc_bounds_cover_idle_power_twin_families():
+    # jccard_ip3 (2026-12-05): with the idle-power clock gate, clk_core and aclk_a are each an
+    # always-on clock plus a gated twin; the clock-wide bounds must cover all four pairs each way
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parent / "a450_cdc.tcl").read_text()
+    assert _family_run(src, None) == "N 2 aclk>core core>aclk"
+    tw = "core coreg coreg core aclk aclkg aclkg aclk"
+    out = _family_run(src, tw)
+    assert out.startswith("N 8 "), out
+    for p in ("core>aclkg", "coreg>aclk", "aclk>coreg", "aclkg>core", "coreg>aclkg"):
+        assert p in out.split(), (p, out)
+    # teeth: a family that ignores the twins bounds only the one pair each way
+    mut = src.replace('''    return [get_clocks [list $n [dict get $::jcc_twins $n]]]''', '''    return $c''')
+    assert mut != src
+    assert _family_run(mut, tw).startswith("N 2 ")

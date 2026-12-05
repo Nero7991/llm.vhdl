@@ -9,6 +9,7 @@ BOTH dies through the broker: the two-die SLEEP / WAKE sequence of the idlepwr2 
     jc_pwr.py sleep           --sock S [--wait-s 5] [--dry-run]
     jc_pwr.py wake            --sock S [--wait-s 5] [--dry-run]
     jc_pwr.py monitors-sample --sock S --expect activity|idle [--samples 200] [--interval-s 0.01]
+    jc_pwr.py guard           --sock S [--die2 B | --single] [--wake] [--wait-s 5]
 
 Every write is KEYED ([31:16] = 0x5057, "PW"; an unkeyed write is ignored by the hardware) and
 goes to CMD (0x0C: bit 0 SLEEP, 1 WAKE, 3 CLEAR) or CFG (0x10: bit 0 NEVER_SLEEP, 1 GT_PD_EN,
@@ -48,6 +49,19 @@ monitors-sample  (read-only) MON_A_IDLE (0x40, 29 bits) and MON_C_IDLE (0x44, 5 
          must be seen 0 at least once, else that monitor may be VACUOUS (a tied VALID/LAST:
          review I2's silicon teeth check): do not sleep on that bitstream. --expect idle (no
          run): every bit 1 in every sample. ^JCPWR_MON_OK / ^JCPWR_MON_FAIL.
+
+guard    (read-only unless --wake) the token-loop START guard, the same function jc_loop.py
+         runs before any write (start_guard): on each die whose page answers its ID, START is
+         REFUSED unless STATUS reads AWAKE (bit 0: not DRAIN, PROBE, STOP, ASLEEP, GTUP, RUN,
+         SETTLE) with DIRTY clear. A sticky ENTRY_REFUSED on an AWAKE die is no reason to refuse:
+         the entry was refused, so the clocks never stopped. --wake (jc_loop.py --pwr-wake): a
+         die that is cleanly ASLEEP (no DIRTY, no WAKE_REFUSED) is woken first by `wake`'s own
+         sequence, then the guard is read again; under GT_PD_EN the lane is down after a wake, so
+         the guard refuses with the relink step. A die whose ID is not the page's (a bitstream
+         built without JC_IDLE_PWR: 0x21000 then falls inside tok's 64K s_ctl window, where
+         tok_loop_regs answers an unmapped offset 0, OKAY) has no clock gate: it is always awake
+         and the guard is a no-op for it (it never writes there). ^JCPWR_GUARD_OK /
+         ^JCPWR_GUARD_REFUSED.
 
 --dry-run performs every read and every refusal, then prints each write it would make as
 `+ wr32 die=<d> off=0x... val=0x...` and stops before the first one (^JCPWR_DRYRUN).
@@ -321,6 +335,60 @@ def do_wake(dies, wait_s=5.0, sleep=time.sleep, now=time.monotonic, say=print):
     return True, ["JCPWR_WAKE_DONE " + " ".join(res) + (" relink_needed" if gt else "")]
 
 
+GUARD_HINT = ("run `hw/jc/host/jc_pwr.py wake --sock <broker>` (jc_pwr.py status shows the state), "
+              "or pass jc_loop.py --pwr-wake / llmvhdl_server.py --jc-pwr-wake to wake first")
+
+
+def guard_why(st):
+    """Why a die with this STATUS must not take a START ("" if it may)."""
+    if not st & ST_AWAKE:
+        return "state %s, not AWAKE" % state_name(st)
+    if st & ST_DIRTY:
+        return ("DIRTY: a monitor saw activity while it was asleep; investigate before running, then "
+                "`jc_pwr.py clear`")
+    return ""
+
+
+def start_guard(dies, wake=False, wait_s=5.0, sleep=time.sleep, now=time.monotonic, say=print):
+    """The token-loop START guard (see `guard` in the module docstring). Returns (ok, line);
+    reads only, unless `wake` and every refused die is cleanly ASLEEP. A broker failure
+    propagates (the caller fails closed)."""
+    present, absent = [], []
+    for d in dies:
+        (present if d.reg("ID") == ID_PWR else absent).append(d)
+
+    def check():
+        return [(d, st, guard_why(st)) for d in present for st in (d.reg("STATUS"),)]
+
+    def refused(bad, extra=""):
+        return False, ("JCPWR_GUARD_REFUSED " + "; ".join(
+            "die %s %s (STATUS %#010x, flags %s)" % (d.name, why, st, flag_names(st))
+            for d, st, why in bad) + extra + "; nothing was started: " + GUARD_HINT)
+
+    bad = [b for b in check() if b[2]]
+    if bad and wake:
+        unclean = [(d, st, why) for d, st, why in bad
+                   if not st & ST_ASLEEP or st & (ST_DIRTY | ST_WREF)]
+        if unclean:
+            return refused(unclean, " (--pwr-wake wakes only a cleanly ASLEEP die)")
+        try:
+            ok, lines = do_wake(present, wait_s, sleep, now, say)
+        except Refused as e:
+            return refused(bad, " (wake refused: %s)" % e)
+        if not ok:
+            return refused(bad, " (wake failed: %s)" % lines[-1])
+        say("jc_pwr: guard woke %s: %s" % (",".join(d.name for d, _, _ in bad), lines[-1]))
+        if lines[-1].endswith("relink_needed"):
+            return False, ("JCPWR_GUARD_REFUSED woken with GT_PD_EN set: the lane was powered down; "
+                           "nothing was started: run `tools/jc/jc_relink.py relink` (A 0xD, B 0xF), "
+                           "then retry")
+        bad = [b for b in check() if b[2]]
+    if bad:
+        return refused(bad)
+    return True, " ".join(["JCPWR_GUARD_OK"] + ["%s=AWAKE" % d.name for d in present]
+                          + (["no_page=" + ",".join(d.name for d in absent)] if absent else []))
+
+
 def monitors_sample(dies, expect, samples, interval_s, sleep=time.sleep):
     for d in dies:
         page_check(d)
@@ -356,7 +424,7 @@ def monitors_sample(dies, expect, samples, interval_s, sleep=time.sleep):
 
 def main(argv=None, sleep=time.sleep, now=time.monotonic):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=("status", "clear", "cfg", "sleep", "wake", "monitors-sample"))
+    ap.add_argument("cmd", choices=("status", "clear", "cfg", "sleep", "wake", "monitors-sample", "guard"))
     ap.add_argument("--sock", required=True)
     ap.add_argument("--die", default="A")
     ap.add_argument("--die2", default="B")
@@ -368,11 +436,15 @@ def main(argv=None, sleep=time.sleep, now=time.monotonic):
     ap.add_argument("--expect", choices=("activity", "idle"))
     ap.add_argument("--samples", type=int, default=200)
     ap.add_argument("--interval-s", type=float, default=0.01)
+    ap.add_argument("--wake", action="store_true", help="guard: wake a cleanly ASLEEP die first")
+    ap.add_argument("--single", action="store_true", help="guard: --die only (a single-die run)")
     a = ap.parse_args(argv)
     if a.die == a.die2:
         ap.error("--die and --die2 must differ")
     if a.cmd == "cfg" and a.never_sleep is None:
         ap.error("cfg needs --never-sleep 0|1")
+    if a.cmd != "guard" and (a.wake or a.single):
+        ap.error("--wake and --single belong to guard")
     if a.cmd == "monitors-sample" and a.expect is None:
         ap.error("monitors-sample needs --expect activity|idle")
     if a.wait_s <= 0 or a.samples < 1:
@@ -380,6 +452,8 @@ def main(argv=None, sleep=time.sleep, now=time.monotonic):
     try:
         br = L.Broker(a.sock)
         dies = [Pwr(br, a.die, a.dry_run), Pwr(br, a.die2, a.dry_run)]
+        if a.cmd == "guard" and a.single:
+            dies = dies[:1]
         if a.cmd == "status":
             ok, lines = status(dies)
         elif a.cmd == "clear":
@@ -390,6 +464,9 @@ def main(argv=None, sleep=time.sleep, now=time.monotonic):
             ok, lines = do_sleep(dies, a.wait_s, sleep, now)
         elif a.cmd == "wake":
             ok, lines = do_wake(dies, a.wait_s, sleep, now)
+        elif a.cmd == "guard":
+            ok, line = start_guard(dies, a.wake, a.wait_s, sleep, now)
+            lines = [line]
         else:
             ok, lines = monitors_sample(dies, a.expect, a.samples, a.interval_s, sleep)
     except DryRunStop:

@@ -63,6 +63,11 @@ architecture rtl of b225_core is
   -- llama_top's generics as the JC 27B levers card binds them, for the copied text
   constant NORM_HBM    : boolean := true;
   constant B_CLK_SPLIT : boolean := true;
+  -- N2's background movers (llama_top B_BG_MOVE, 7effe641) are NOT in this gate design:
+  -- u_bsplit binds gdn_bsplit's BG_MOVE at its default (false) and nothing drives its
+  -- st_ar_hold.  Declared so the copied gnmx (its `gbgh` generate) elaborates; with the
+  -- constant false that generate is empty and the copy is the pre-N2 text in effect.
+  constant B_BG_MOVE   : boolean := false;
   constant SHAPE    : shape_t := mk_shape(QWEN38_27B, 1);
   constant C_MAXPOS : positive := 16384;
   -- llama_top's signals the copied text reads and drives (types verbatim)
@@ -84,6 +89,7 @@ architecture rtl of b225_core is
   signal nf_rlast : std_logic := '0';
   signal nf_rresp : std_logic_vector(1 downto 0) := "00";
   signal sst_arready, sst_rvalid : std_logic := '0';
+  signal bst_ar_hold : std_logic := '0';
   -- the stub <-> gdn_bsplit seam
   signal job_issue, u_ack_b, u_ready_b, u_done_b, u_err_b : std_logic;
   signal job_unit : unsigned(2 downto 0);
@@ -207,6 +213,14 @@ begin
     sst_rvalid  <= bst_rvalid  and not own;
     x_arready   <= bst_arready and own;
     x_rvalid    <= bst_rvalid  and own;
+
+    -- N2 (B_BG_MOVE): the store's movers yield the read channel while the norm wants it.
+    -- `x_want` is already on b_aclk (b_nfx's synchroniser) and falls once the fetch is
+    -- done, so it is the hold itself: no hysteresis, no new crossing.  The read side only:
+    -- the channel is AR/R, and the save (write-only) does not block the norm.
+    gbgh : if B_BG_MOVE generate
+      bst_ar_hold <= x_want;
+    end generate;
 
     p_own : process(b_aclk) is
       variable n, m : integer;

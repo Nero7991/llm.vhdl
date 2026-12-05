@@ -319,6 +319,53 @@ proc jccard_idlepwr_mon_rows {c} {
   return $rows
 }
 
+# the twin clock map for jcc_clk_family (hw/jc/a450/a450_cdc.tcl): per pair in
+# JCC_IDLEPWR_PAIRS, the clock on the always-on CLKOUT and the clock on the gated twin CLKOUT,
+# each exactly one, distinct, with equal periods; a dict NAME -> twin NAME, both directions.
+proc jccard_idlepwr_twins {} {
+  set d [dict create]
+  foreach pr $::JCC_IDLEPWR_PAIRS {
+    lassign $pr pat aon gated
+    set m [get_cells -quiet -hierarchical -filter "NAME =~ \"$pat\" && IS_PRIMITIVE"]
+    if {[llength $m] != 1} { jcc_fail "idle power twins: [llength $m] MMCMs match $pat" }
+    set ck {}
+    foreach o [list $aon $gated] {
+      set c [get_clocks -quiet -of_objects [get_pins -quiet $m/CLKOUT$o]]
+      if {[llength $c] != 1} { jcc_fail "idle power twins: $m/CLKOUT$o carries [llength $c] clocks, not one" }
+      lappend ck $c
+    }
+    lassign $ck ca cg
+    set na [get_property NAME $ca]; set ng [get_property NAME $cg]
+    if {$na eq $ng} { jcc_fail "idle power twins: $m CLKOUT$aon and CLKOUT$gated carry the same clock $na" }
+    if {abs([get_property PERIOD $ca] - [get_property PERIOD $cg]) > 0.001} {
+      jcc_fail "idle power twins: $na period [get_property PERIOD $ca] != $ng period [get_property PERIOD $cg]"
+    }
+    dict set d $na $ng; dict set d $ng $na
+    puts "JCCARD_IDLEPWR_TWIN_CLOCKS $na <-> $ng period [get_property PERIOD $ca]"
+  }
+  return $d
+}
+
+# one synchroniser first stage's D pin: bound datapath-only from its sequential startpoints
+# on OTHER clocks (set_max_delay -datapath_only needs a -from: jccard_ip4 2026-12-05,
+# Constraints 18-540). A first stage with no cross-clock startpoint, or one also fed from its
+# own clock, is refused: either the synchroniser is not one, or the bound would loosen a
+# synchronous path.
+proc jccard_idlepwr_sync_bound {d tag} {
+  set dc [get_clocks -quiet -of_objects [get_pins -quiet -of_objects [get_cells -of_objects $d] -filter {IS_CLOCK}]]
+  if {[llength $dc] != 1} { jcc_fail "idle power constraints: $tag first stage $d has [llength $dc] clocks" }
+  set src [get_cells -quiet [all_fanin -quiet -flat -startpoints_only -only_cells $d] -filter {IS_SEQUENTIAL}]
+  set x {}
+  foreach c $src {
+    set sc [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $c -filter {IS_CLOCK}]]
+    if {$sc eq $dc} { jcc_fail "idle power constraints: $tag first stage $d is also fed from its own clock by $c" }
+    lappend x $c
+  }
+  if {[llength $x] < 1} { jcc_fail "idle power constraints: $tag first stage $d has no cross-clock startpoint" }
+  set_max_delay -datapath_only -from $x -to $d $::JCC_IDLEPWR_SYNC_NS
+  puts "JCCARD_IDLEPWR_SYNC $tag [get_property NAME $d] from [llength $x] cell(s) [get_property NAME $dc] bound $::JCC_IDLEPWR_SYNC_NS"
+}
+
 proc jccard_idlepwr_constrain {} {
   set k 0
   foreach pr $::JCC_IDLEPWR_PAIRS {
@@ -350,12 +397,12 @@ proc jccard_idlepwr_constrain {} {
     # ? for the brackets: a [ in a filter glob is a character class
     set d [get_pins -quiet -hierarchical -filter "NAME =~ \"*/pwr/*ctl/${r}_reg?0?/D\""]
     if {[llength $d] != 1} { jcc_fail "idle power constraints: [llength $d] D pins match */pwr/*ctl/${r}_reg?0?/D" }
-    set_max_delay -datapath_only -to $d $::JCC_IDLEPWR_SYNC_NS
+    jccard_idlepwr_sync_bound $d $r
     incr ne
   }
   set d [get_pins -quiet -hierarchical -filter {NAME =~ "*/pwr/*ctl/sidl_reg?0?*/D"}]
   if {[llength $d] < 1} { jcc_fail "idle power constraints: no sidl first stage" }
-  set_max_delay -datapath_only -to $d $::JCC_IDLEPWR_SYNC_NS
+  foreach x $d { jccard_idlepwr_sync_bound $x sidl }
   incr ne [llength $d]
   puts "JCCARD_IDLEPWR_CONSTRAINED pairs=$k ce=single_cycle sync_endpoints=$ne bound=$::JCC_IDLEPWR_SYNC_NS"
 }

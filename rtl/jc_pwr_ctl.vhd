@@ -72,6 +72,69 @@
 --   0x4C PROBE_RESP  [1:0] its RRESP, [31] a probe has completed since reset
 -- Refuse cause bits: 0 NEVER_SLEEP, 1 NOT_AWAKE, 2 CARD_BUSY, 3 HBM, 4 CDC, 5 HOST, 6 SEAM,
 -- 7 MON_ERR, 8 LOOP (the token loop running, the probe not OKAY, or the probe timed out).
+-- jc_pwr_quiet: the aclk_a quiet detector (review 2026-12-04, M2). The NMON-input AND over the
+-- HBM-side monitors (29 along the HBM edge on the card) is a REGISTERED two-level reduction: one
+-- combinational level into qa_cnt at 400 MHz was a likely post-route WNS item. Groups of GS
+-- monitors are ANDed into idl_g, idl_g into idle_r, each level one LUT and one register; quiet
+-- rises after QUIET_N consecutive idle_r cycles. Every aclk_a cycle of every input is still
+-- sampled, so a one-cycle burst of activity on any monitor still clears the count; the cost is
+-- two aclk_a cycles on both edges of quiet (fall 3 edges after the input, was 1; rise QUIET_N + 2
+-- after the last busy sample, was QUIET_N). That does not open the entry window: DRAIN refuses
+-- on any clk_core cycle that sees quiet low, and quiet is low for at least QUIET_N + 2 aclk_a
+-- cycles per burst, still longer than one clk_core period whatever the phase
+-- (sim/tb_jc_pwr_quiet.vhd pins both latencies and every input; tb_jc_pwr_ctl T17c the phases).
+-- A separate entity only so a bench can watch quiet: GHDL 1.0 mcode has no external names.
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity jc_pwr_quiet is
+  generic(NMON    : natural  := 29;
+          QUIET_N : positive := 16;
+          GS      : positive := 6);         -- monitors per first-level group (one LUT6)
+  port(
+    aclk  : in  std_logic;
+    arstn : in  std_logic;
+    idle  : in  std_logic_vector(NMON-1 downto 0);
+    quiet : out std_logic);
+end entity;
+
+architecture rtl of jc_pwr_quiet is
+  constant NG : natural := (NMON + GS - 1) / GS;
+  signal idl_g : std_logic_vector(NG-1 downto 0) := (others => '0');
+  signal idle_r : std_logic := '0';
+  signal qa_cnt : unsigned(7 downto 0) := (others => '0');
+  signal quiet_a : std_logic := '0';
+
+  function all1(v : std_logic_vector) return boolean is
+  begin
+    for i in v'range loop
+      if v(i) /= '1' then return false; end if;
+    end loop;
+    return true;
+  end function;
+begin
+  quiet <= quiet_a;
+
+  p : process(aclk)
+  begin
+    if rising_edge(aclk) then
+      for g in 0 to NG-1 loop
+        if all1(idle(minimum(NMON, GS*(g+1))-1 downto GS*g)) then idl_g(g) <= '1';
+        else idl_g(g) <= '0'; end if;
+      end loop;
+      if all1(idl_g) then idle_r <= '1'; else idle_r <= '0'; end if;
+      if arstn = '0' or idle_r = '0' then
+        qa_cnt <= (others => '0'); quiet_a <= '0';
+      elsif qa_cnt = QUIET_N - 1 then
+        quiet_a <= '1';
+      else
+        qa_cnt <= qa_cnt + 1;
+      end if;
+    end if;
+  end process;
+end architecture;
+
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -164,8 +227,7 @@ architecture rtl of jc_pwr_ctl is
   signal sa, sb : std_logic_vector(1 downto 0) := "11";
   signal ce_a_r, ce_b_r : std_logic := '1';
   signal ka, kb : std_logic_vector(1 downto 0) := "11";       -- acks back in clk
-  -- aclk_a quiet detector
-  signal qa_cnt : unsigned(7 downto 0) := (others => '0');
+  -- aclk_a quiet detector (entity jc_pwr_quiet above)
   signal quiet_a, err_a : std_logic := '0';
   signal sq, se : std_logic_vector(1 downto 0) := "00";
   signal clr_tog, ca : std_logic := '0';
@@ -217,20 +279,17 @@ begin
   mon_clr <= mon_clr_r;
   mon_clr_a <= sca(2) xor sca(1);
 
-  -- ---- aclk_a: the CE register, the quiet detector, the monitors' clear -------------------
+  -- ---- aclk_a: the quiet detector, the CE register, the monitors' clear -------------------
+  qd : entity work.jc_pwr_quiet
+    generic map(NMON => NMON_A, QUIET_N => QUIET_N)
+    port map(aclk => aclk_a, arstn => arstn_a, idle => mon_a_idle, quiet => quiet_a);
+
   pa : process(aclk_a)
   begin
     if rising_edge(aclk_a) then
       sa <= sa(0) & run_req;
       ce_a_r <= sa(1);
       sca <= sca(1 downto 0) & clr_tog;
-      if arstn_a = '0' or not all1(mon_a_idle) then
-        qa_cnt <= (others => '0'); quiet_a <= '0';
-      elsif qa_cnt = QUIET_N - 1 then
-        quiet_a <= '1';
-      else
-        qa_cnt <= qa_cnt + 1;
-      end if;
       err_a <= mon_a_err;
     end if;
   end process;

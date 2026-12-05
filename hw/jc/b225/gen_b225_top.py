@@ -58,16 +58,21 @@ WR_END = "  bst_wlast <= bst_wlast_i;  bst_bready <= bst_bready_i;\n"
 
 
 def extract(text, start, end):
-    """The lines from `start` through the first `end` after it.  `start` must occur
-    exactly once (a second copy would make the choice silent)."""
-    n = text.count(start)
+    """The lines from `start` through the first LINE equal to `end` after it.  Both
+    anchors are whole lines: matched at a line start, so their leading indentation is
+    part of the match.  A substring match let "  end generate;" stop at a NESTED
+    "    end generate;" (llama_top's gnmx grew `gbgh : if B_BG_MOVE generate` in 7effe641)
+    and silently truncated the copy.  `start` must occur exactly once (a second copy
+    would make the choice silent)."""
+    t = "\n" + text
+    n = t.count("\n" + start)
     if n != 1:
         sys.exit("GEN_B225_TOP_FAIL anchor %r occurs %d times in rtl/llama_top.vhd" % (start.strip(), n))
-    i = text.index(start)
-    j = text.find(end, i)
+    i = t.index("\n" + start) + 1
+    j = t.find("\n" + end, i)
     if j < 0:
         sys.exit("GEN_B225_TOP_FAIL no %r after %r" % (end.strip(), start.strip()))
-    return text[i:j + len(end)]
+    return t[i:j + 1 + len(end)]
 
 
 def header(name, what):
@@ -283,6 +288,11 @@ architecture rtl of b225_core is
   -- llama_top's generics as the JC 27B levers card binds them, for the copied text
   constant NORM_HBM    : boolean := true;
   constant B_CLK_SPLIT : boolean := true;
+  -- N2's background movers (llama_top B_BG_MOVE, 7effe641) are NOT in this gate design:
+  -- u_bsplit binds gdn_bsplit's BG_MOVE at its default (false) and nothing drives its
+  -- st_ar_hold.  Declared so the copied gnmx (its `gbgh` generate) elaborates; with the
+  -- constant false that generate is empty and the copy is the pre-N2 text in effect.
+  constant B_BG_MOVE   : boolean := false;
   constant SHAPE    : shape_t := mk_shape(QWEN38_27B, 1);
   constant C_MAXPOS : positive := {MAXPOS};
   -- llama_top's signals the copied text reads and drives (types verbatim)
@@ -304,6 +314,7 @@ architecture rtl of b225_core is
   signal nf_rlast : std_logic := '0';
   signal nf_rresp : std_logic_vector(1 downto 0) := "00";
   signal sst_arready, sst_rvalid : std_logic := '0';
+  signal bst_ar_hold : std_logic := '0';
   -- the stub <-> gdn_bsplit seam
   signal job_issue, u_ack_b, u_ready_b, u_done_b, u_err_b : std_logic;
   signal job_unit : unsigned(2 downto 0);
