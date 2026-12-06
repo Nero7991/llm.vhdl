@@ -25,13 +25,19 @@
 # untimed (no input/output delay); every data port is registered once in its own domain by the
 # harness top, so the paths into and out of the wrapper ARE timed reg-to-reg (see that file).
 #
-# THE GATE (plan Task 8): routed WNS of the clk -> clk group >= 0.300 ns.  Printed as
-# ^TPCL_GATE PASS|MISS.  Every other number is context.
+# THE GATE (plan Task 8, as ruled 2026-12-05: the TP card's clk_core is 125 MHz): routed WNS of the
+# clk -> clk group >= 0.300 ns at 8.000 ns.  Printed as ^TPCL_GATE PASS|MISS at that period; at any
+# other period (200 MHz is reported, not gated) ^TPCL_GATE NA.  Every other number is context.
 #
 # ENV:  TPCL_REPO   tree root holding rtl/ and sim/ (a git-archive snapshot)
 #       TPCL_OUT    output directory (checkpoints, reports)
 #       TPCL_TAG    run tag (default base)
 #       TPCL_PART   default xcvu35p-fsvh2104-2L-e
+#       TPCL_PERIOD clk_core period in ns (default 5.000 = 200 MHz; 8.000 = the card's 125 MHz);
+#                   CYC_PER_US follows it.  The gate is defined at 8.000 ns (125 MHz) only.
+#       TPCL_IMPL   default | explore.  explore = the card's -impl explore directives
+#                   (hw/jc/card/build_card.tcl): opt ExploreWithRemap, place ExtraTimingOpt,
+#                   phys_opt + route AggressiveExplore, post-route phys_opt AggressiveExplore.
 #       TPCL_REPORT_ONLY 1: open $TPCL_OUT/routed_<tag>.dcp and only report
 #       TPCL_FROM_SYNTH  1: open $TPCL_OUT/synth_<tag>.dcp (skip synthesis; constraints, pblock
 #                        and implementation as usual)
@@ -46,13 +52,16 @@ set tag   [envor TPCL_TAG  base]
 set part  [envor TPCL_PART xcvu35p-fsvh2104-2L-e]
 set ronly [envor TPCL_REPORT_ONLY 0]
 set fsyn  [envor TPCL_FROM_SYNTH 0]
-set PC 5.000
+set impl  [envor TPCL_IMPL default]
+if {$impl ni {default explore}} { error "TPCL_ABORT: TPCL_IMPL '$impl' is not default or explore" }
+set PC [envor TPCL_PERIOD 5.000]
+set CYC [expr {int(round(1000.0 / $PC))}]
 set PL 6.206
 set NCORE 8
 set GATE 0.300
 if {$repo eq "" || ![file isdirectory [file join $repo rtl]]} { error "TPCL_ABORT: TPCL_REPO '$repo' has no rtl/" }
 file mkdir $out
-puts "TPCL_BEGIN tag=$tag part=$part repo=$repo out=$out clk=$PC lclk=$PL report_only=$ronly"
+puts "TPCL_BEGIN tag=$tag part=$part repo=$repo out=$out clk=$PC cyc_per_us=$CYC lclk=$PL report_only=$ronly"
 set_param general.maxThreads 8
 
 # ---------------------------------------------------------------------------- helpers
@@ -136,7 +145,7 @@ close $fh
 read_xdc -mode out_of_context $x
 
 set t0 [clock seconds]
-synth_design -mode out_of_context -top ooc_tp_card_link_top -part $part -flatten_hierarchy rebuilt
+synth_design -mode out_of_context -top ooc_tp_card_link_top -part $part -flatten_hierarchy rebuilt -generic CYC=$CYC
 puts "TPCL_SYNTH_SECONDS [expr {[clock seconds] - $t0}]"
 set nbufg [llength [get_cells -quiet -hier -filter {REF_NAME =~ BUFG*}]]
 puts "TPCL_BUFG $nbufg"
@@ -192,13 +201,17 @@ puts "TPCL_PBLOCK [get_property GRID_RANGES [get_pblocks pb_tpcl]] clock_regions
 
 # ---------------------------------------------------------------------------- implement
 set t0 [clock seconds]
-opt_design
-place_design
+puts "TPCL_IMPL $impl"
+if {$impl eq "explore"} { opt_design -directive ExploreWithRemap; place_design -directive ExtraTimingOpt } else { opt_design; place_design }
 puts "TPCL_PLACE_SECONDS [expr {[clock seconds] - $t0}]"
 write_checkpoint -force [file join $out placed_$tag.dcp]
-phys_opt_design
+if {$impl eq "explore"} { phys_opt_design -directive AggressiveExplore } else { phys_opt_design }
 set t1 [clock seconds]
-route_design
+if {$impl eq "explore"} {
+  route_design -directive AggressiveExplore
+  puts "TPCL_ROUTED_WNS_BEFORE_POSTPHYSOPT [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]"
+  phys_opt_design -directive AggressiveExplore
+} else { route_design }
 puts "TPCL_ROUTE_SECONDS [expr {[clock seconds] - $t1}]"
 write_checkpoint -force [file join $out routed_$tag.dcp]
 } else {
@@ -302,6 +315,8 @@ if {$bad != 0} { error "TPCL_EXC_FAIL $bad inter-clock paths carry no datapath-o
 # ---------------------------------------------------------------------------- the gate
 if {![string is double -strict $wns_core]} {
   puts "TPCL_GATE MISS clk intra WNS is '$wns_core' (no clk -> clk path?)"
+} elseif {abs($PC - 8.0) > 0.001} {
+  puts "TPCL_GATE NA clk_wns=$wns_core at period $PC (the gate is defined at 8.000 ns)"
 } elseif {$wns_core >= $GATE} {
   puts "TPCL_GATE PASS clk_wns=$wns_core >= $GATE"
 } else {

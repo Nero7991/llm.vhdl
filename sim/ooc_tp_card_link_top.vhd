@@ -26,7 +26,8 @@ entity ooc_tp_card_link_top is
   generic(
     N_TX  : positive := 4;
     N_RX  : positive := 4;
-    NCORE : positive := 8);
+    NCORE : positive := 8;
+    CYC   : positive := 200);    -- clk_core MHz, passed to tp_card_link's CYC_PER_US
   port(
     clk_in        : in  std_logic;
     lclk_in       : in  std_logic_vector(NCORE-1 downto 0);
@@ -164,7 +165,7 @@ begin
   end process;
 
   u : entity work.tp_card_link
-    generic map(N_TX => N_TX, N_RX => N_RX, NCORE => NCORE)
+    generic map(N_TX => N_TX, N_RX => N_RX, NCORE => NCORE, CYC_PER_US => CYC)
     port map(
       clk => clk, rst => rst_r, start => i_start, cfg_role => i_role, cfg_epoch => i_epoch,
       cfg_tx_en => i_tx_en, cfg_rx_en => i_rx_en, cfg_core_rst => i_core_rst,
@@ -186,5 +187,5 @@ begin
       aur_tx_clk => lclk, aur_tx_tdata => w_tx_tdata, aur_tx_tlast => w_tx_tlast,
       aur_tx_tvalid => w_tx_tvalid, aur_tx_tready => l_tx_tready, aur_tx_up => l_tx_up,
       aur_rx_clk => lclk, aur_rx_tdata => l_rx_tdata, aur_rx_tlast => l_rx_tlast,
-      aur_rx_tvalid => l_rx_tvalid, aur_rx_up => l_rx_up);
+      aur_rx_tvalid => l_rx_tvalid, aur_rx_up => l_rx_up, obs_rx_lvl => open, obs_tx_lvl => open);
 end architecture;

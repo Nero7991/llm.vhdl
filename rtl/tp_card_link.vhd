@@ -294,8 +294,10 @@ architecture rtl of tp_card_link is
   signal tl_flanes : std_logic_vector(23 downto 0);
   signal tl_tx_tdata : std_logic_vector(N_TX*64-1 downto 0);
   signal tl_tx_tlast, tl_tx_tvalid, tl_tx_tready, tl_tx_up : std_logic_vector(N_TX-1 downto 0);
-  signal tl_rx_tdata : std_logic_vector(N_RX*64-1 downto 0);
-  signal tl_rx_tlast, tl_rx_tvalid, tl_rx_up : std_logic_vector(N_RX-1 downto 0);
+  signal tl_rx_tdata : std_logic_vector(N_RX*64-1 downto 0) := (others => '0');
+  signal tl_rx_tlast, tl_rx_tvalid, tl_rx_up : std_logic_vector(N_RX-1 downto 0) := (others => '0');
+  signal rc_tdata : std_logic_vector(N_RX*64-1 downto 0);
+  signal rc_tlast, rc_tvalid, rc_up : std_logic_vector(N_RX-1 downto 0);
   signal k_txf, k_txd, k_txr, k_txa, k_txfl : tp_u32_arr(0 to N_TX-1);
   signal k_rxf, k_rxc, k_rxm, k_rxd, k_rxs : tp_u32_arr(0 to N_RX-1);
   signal k_dnh : tp_u32_arr(0 to 8*N_RX-1);
@@ -408,11 +410,22 @@ begin
     end loop;
     for i in 0 to N_RX-1 loop
       k := rxcore(role_l, i);
-      tl_rx_up(i) <= s_rxup(k) and en_rx(i) and not crst_r(k);
-      tl_rx_tvalid(i) <= cq_v(k) and en_rx(i);
-      tl_rx_tlast(i) <= cq_d(k)(64);
-      tl_rx_tdata(64*i+63 downto 64*i) <= cq_d(k)(63 downto 0);
+      rc_up(i) <= s_rxup(k) and en_rx(i) and not crst_r(k);
+      rc_tvalid(i) <= cq_v(k) and en_rx(i);
+      rc_tlast(i) <= cq_d(k)(64);
+      rc_tdata(64*i+63 downto 64*i) <= cq_d(k)(63 downto 0);
     end loop;
+  end process;
+
+  -- the RX beat into tp_link is REGISTERED (Task 8, 2026-12-05): the lane FIFO's output stage and
+  -- the role mux were the head of the routed critical path (rxf ob_rp -> tp_link RX parse).  The RX
+  -- FIFOs pop every cycle (q_ready '1'), so this is a plain one-cycle delay of beat, valid, last and
+  -- the lane-up level together.
+  rxreg : process(clk)
+  begin
+    if rising_edge(clk) then
+      tl_rx_up <= rc_up; tl_rx_tvalid <= rc_tvalid; tl_rx_tlast <= rc_tlast; tl_rx_tdata <= rc_tdata;
+    end if;
   end process;
 
   gcore : for k in 0 to NCORE-1 generate

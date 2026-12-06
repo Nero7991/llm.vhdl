@@ -8,7 +8,7 @@
 # tag           default base
 # commit        the tree to build, default HEAD; exported with `git archive` into <build_root>/src
 #               (a snapshot: a live edit of the worktree cannot reach the run)
-# Env: TPCL_CAP (default 11G), TPCL_FROM_SYNTH=1 / TPCL_REPORT_ONLY=1 reuse <build_root>/out's
+# Env: TPCL_CAP (default 11G), TPCL_PERIOD (clk_core ns, default 5.000), TPCL_IMPL (default / explore), TPCL_FROM_SYNTH=1 / TPCL_REPORT_ONLY=1 reuse <build_root>/out's
 #      checkpoints and the existing src/ (no re-export).
 #
 # ONE Vivado per box: waits while any process whose /proc/PID/exe is a Vivado binary exists
@@ -68,7 +68,7 @@ LOG="$OUT/run_$TAG.log"
 CGF="$OUT/cgroup_$TAG.txt"
 rm -f "$CGF"
 unit="tpcl_${TAG}_$$"
-( cd "$OUT" && env TPCL_REPO="$BR/src" TPCL_OUT="$OUT" TPCL_TAG="$TAG" \
+( cd "$OUT" && env TPCL_REPO="$BR/src" TPCL_OUT="$OUT" TPCL_TAG="$TAG" TPCL_PERIOD="${TPCL_PERIOD:-5.000}" TPCL_IMPL="${TPCL_IMPL:-default}" \
     systemd-run --user --scope --quiet --unit="$unit" -p MemoryHigh="$CAP" \
     bash -c "cat /proc/self/cgroup > '$CGF'; exec vivado -mode batch -nojournal -log '$OUT/vivado_$TAG.log' -source '$BR/src/sim/ooc_tp_card_link.tcl'" ) > "$LOG" 2>&1 &
 pid=$!

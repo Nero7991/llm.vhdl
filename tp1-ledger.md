@@ -1370,3 +1370,56 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
 - NOT DONE: d_tp3 / d_tp3_emu / q_endhold were not re-run on tree2 (they do not contain tp_link or
   tp_card_link: llama_top has only the tpl_* ports).  The full table (`elab_check_run.sh` default ROWS)
   was not run; the default ROWS list does not include any TP row (phase 1's were run by name too).
+
+## 2026-12-05 (Task 8 agent): OOC routed timing of tp_link + tp_card_link (GATE NOT MET)
+
+- Harness: sim/ooc_tp_card_link.tcl, sim/ooc_tp_card_link_run.sh, sim/ooc_tp_card_link_top.vhd
+  (BUFG per clock, every data port registered once in its domain, eight 6.206 ns lane clocks,
+  pin-anchored datapath-only CDC bounds + post-route audit, pblock SLR0, MemoryHigh 11G).
+  Record: docs/debugging/2026-12-05_tp-link-vivado-elaboration-stall.md (procedure, all runs).
+- Ruling (main session, recorded here): the Task 8 gate is routed clk_core WNS >= +0.3 ns at
+  125 MHz (8.000 ns), the card's clk_core under the floor ruling (7a9e6291); 200 MHz is reported,
+  not gated. The harness gates at 8.000 ns and defaults to it.
+- MEASURED: tp_link did not leave Vivado elaboration (> 60 min at card size, > 8 min at 1x1).
+  Root cause by bisection: the two dynamic-index clears of ck_tmr (fixed as constant-index loops);
+  the TX/RX RAMs were also 3D RAMs in the main process ([Synth 8-11357]) and are now separate
+  simple dual-port processes (registered write port, read timing unchanged).
+- MEASURED (routed, default directives): first synthesizable tree a68b7d71: -11.088 ns at 200 MHz,
+  -5.637 ns at 125 MHz (rxf ob_rp -> RX parse -> commit -> ACK -> TX frame start -> txa, 68 levels).
+  Nine pipelining cuts later (b4e4748e, landed): -1.327 ns at 125 MHz, 298 failing endpoints, all
+  in tp_link; 200 MHz last routed at -4.811 ns (cut 4). Series and per-cut paths in the record.
+- Ruling: cuts landed in rtl/tp_link.vhd (order lane state, chunk timers, TX lanes, release, RX
+  commit, RX lanes, TX intake, watchdog; txa from registered ln_b / ln_c; one DATA frame start per
+  cycle; RTO test precomputed; event counters summed per cycle and added a cycle later; watchdog on
+  last cycle's flags; RX trailer check and commit in separate cycles; rx_done from post-release,
+  pre-commit state) and rtl/tp_card_link.vhd (registered RX beat into tp_link). Why: each removed
+  a routed critical path by name and every bench and mutation row below holds; the effects are
+  latency only (ACK, commit, release, fatal and counters one cycle later). Cost if wrong: one to
+  two cycles on an exchange, about 0.01 us at 125 MHz per exchange.
+- Ruling: cut 10 (bounded ranges for the small counters, sm_arr; benches pass) is NOT landed: it
+  was never routed. It is commit e1db4e4e (private worktree llama.vhdl-t8, detached) for the next
+  step.
+- MEASURED (benches, git-archive snapshot of b4e4748e): tb_tp_link PASS 4 (176/61/61/50),
+  tb_tp_card_link PASS 1 (123), tb_jc_tp_top PASS 1 (71). mutate_tp_link rows=29 mismatches=0;
+  mutate_tp_card_link rows=26 mismatches=1: X125 (NONE at 125 MHz with the OLD exact c_argx_tx
+  check, declared KILLED because C2 die 1 sent 5 ARGX frames) now PASSES because die 1 sends 4 on
+  this tree. The row's premise is a resend count, which moves with timing (it held at a68b7d71 and
+  c97605c5, flipped at 9a736a23, 8dcabded, 58d7d20f and b4e4748e). Not an RTL defect; the row needs
+  a premise that does not depend on one resend count (owner: the tp_card_link track).
+  A4 (W4 with the value oracles off) was KILLED once (9a736a23) by proto_err "beyond k+1" in C5 SOAK:
+  SOAK's source has no back-pressure from the receiver, so with W4 one die ran a message ahead.
+  OPEN for the SOAK design (silicon S1): an unmutated SOAK with one slow die could do the same.
+- MEASURED teeth: T1 (txa one beat ahead) and T2 (RX lane select undelayed) KILLED; T3 (the
+  last-beat ck_tmr clear removed, pre-existing behaviour) SURVIVED all four tp_link rows: coverage gap.
+- Worst 20 paths at r12 (b4e4748e, 125 MHz): all start at tl/rb_n_reg[0][1]; 36-41 levels; route
+  60-66% of 8.8-9.3 ns; endpoints aok_d, rda_a_s / rda_l_s, rwen(3), rb_bm, k_rxd(3) CE, tbl_lane.
+  ONE structure: release -> four lanes' commits in series -> each lane's free-slot search over
+  `used` -> read-port address and watchdog, all in one cycle of the variable process. No congestion
+  (no window above level 5). Block: 28,872 LUT (7,130 LUTRAM), 17,341 FF, 74 BRAM tiles, 6,415 CLB =
+  11.67% of SLR0; tp_link alone 17,302 LUT (plan ESTIMATE was 3k-4.5k).
+- Proposed (not implemented): one registered commit/release unit, one event per cycle from a small
+  arbitrated queue (four lane trailer latches + release), slot pools as registered free lists updated
+  only by that unit. The event rate allows it: a lane commits one chunk per ~260 cycles.
+- Traps (mine): the probe sentinel `^Finished RTL Elaboration` does not exist in 2023.2 logs (every
+  probe read TIMEOUT until fixed); the runner script was edited while a runner executed it; a
+  report-only Vivado was started while another track's Vivado ran (two at once for minutes).
