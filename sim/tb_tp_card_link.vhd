@@ -49,6 +49,22 @@
 --               peer_abort.  Peak occupancies (each FIFO's write-side used_w, from the wrappers'
 --               OBS ports; GHDL 1.0 has no generate index in an external name) are reported.
 --   RX_DEPTH    the wrappers' RX_LFIFO_DEPTH (the mutation teeth set it below the requirement).
+--
+-- 2026-12-05 SOAK pacing (tp1-ledger.md; rtl/tp_card_link.vhd header, PACING):
+--   C8          (default suite, after C5) SOAK on both dies, 3 positions, no injected faults, with
+--               die 1's clk_core SLOWF times slower than nominal for the whole case (die 0 nominal).
+--               Checks as C5 (soak_done on both dies, c_soak_ok = c_soak_tx = 3 x (N_EXCH+1),
+--               c_soak_bad 0, no fatal / protocol / ordinal / wrapper error, no rxm write), plus
+--               the SENTINEL that die 1 really ran SLOWF times slower (edge counts of both clocks
+--               over the case, within 1%).  Mutant W10 (sim/mutate_tp_card_link.sh: the pacing
+--               removed) must fail it.
+--   SLOWF       C8's slow-down factor for die 1 (default 3).
+--   ARGX_LOSE   1 = in C1 the A->B channels (cores 0-3, which carry die 0's ACK chunks to die 1)
+--               drop every ACK chunk (sim/tp_link_chan_model.vhd ack_win) for 2 x T_RTO + 200
+--               die-1 cycles from die 1's first ARGX send, so that ARGX's acknowledgement is lost
+--               and die 1 resends it at least once whatever the timing (SENTINEL: die 1's
+--               c_argx_tx > NPOS in C1).  The dropped ACKs count as channel drops, so the bound
+--               (ARGX_EXACT 0) absorbs them and the exact check (ARGX_EXACT 1) fails in C1.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -65,7 +81,9 @@ entity tb_tp_card_link is
     ARGX_EXACT : natural := 0;
     BKLOG      : natural := 0;
     HOLD_US    : positive := 5;
-    RX_DEPTH   : positive := 512);
+    RX_DEPTH   : positive := 512;
+    SLOWF      : positive := 3;
+    ARGX_LOSE  : natural := 0);
 end entity;
 
 architecture sim of tb_tp_card_link is
@@ -142,6 +160,10 @@ architecture sim of tb_tp_card_link is
   signal rxdn : std_logic_vector(0 to NCORE-1) := (others => '0');
   signal n_frames, n_burst, n_drop, n_dn, n_cut : nat_c;
   signal txhold : std_logic_vector(0 to NCORE-1) := (others => '0');
+  signal ackw : std_logic_vector(0 to NCORE-1) := (others => '0');      -- ack_win per channel
+  signal alose_arm, alose_done : std_logic := '0';                      -- ARGX_LOSE (C1)
+  signal slow1 : positive := 1;                                         -- die 1 clock divisor (C8)
+  signal ne0, ne1 : natural := 0;                                       -- rising edges of clk(0), clk(1)
   signal hd_arm, hd_seen : std_logic_vector(0 to 1) := "00";   -- C7: a DATA header left die d's core 4d
   -- peak write-side occupancy of each die's lane FIFOs (index d * NCORE + k)
   type nat_dc is array (0 to 2*NCORE-1) of natural;
@@ -174,7 +196,28 @@ architecture sim of tb_tp_card_link is
   end procedure;
 begin
   clk(0) <= not clk(0) after half(CLK_MHZ, false);   -- CLK_MHZ (200 by default)
-  clk(1) <= not clk(1) after half(CLK_MHZ, true);    -- CLK_MHZ - 100 ppm
+  -- CLK_MHZ - 100 ppm, slow1 times slower in C8 (slow1 = 1: the original half period exactly)
+  process
+  begin
+    wait for half(CLK_MHZ, true) * slow1;
+    clk(1) <= not clk(1);
+  end process;
+  process(clk(0)) begin if rising_edge(clk(0)) then ne0 <= ne0 + 1; end if; end process;
+  process(clk(1)) begin if rising_edge(clk(1)) then ne1 <= ne1 + 1; end if; end process;
+
+  -- ARGX_LOSE: from die 1's first ARGX send in C1, drop every ACK chunk on cores 0-3 for
+  -- 2 x T_RTO + 200 die-1 cycles (die 1's ARGX is then acknowledged only after a resend)
+  alose : process
+  begin
+    wait until alose_arm = '1';
+    wait until rising_edge(clk(1)) and argx_send(1) = '1';
+    ackw(0 to 3) <= "1111";
+    for i in 1 to 2 * to_integer(t_rto(1)) + 200 loop wait until rising_edge(clk(1)); end loop;
+    ackw(0 to 3) <= "0000";
+    alose_done <= '1';
+    wait until alose_arm = '0';
+    alose_done <= '0';
+  end process;
   la <= not la after 3.10309 ns;                     -- 161.13 MHz
   lb <= not lb after 3.10278 ns;                     -- 161.13 MHz + 100 ppm
 
@@ -401,7 +444,7 @@ begin
         m_tdata => m_tdata, m_tlast => m_tlast, m_tvalid => m_tvalid,
         tx_up => t_up, rx_up => r_up,
         p_burst => p_burst(k), p_drop => p_drop(k), p_ackdrop => 0.0, burst_max => 6,
-        ack_win => '0', data_win => '0', rx_down => rxdn(k), full_down => '0', tx_hold => txhold(k),
+        ack_win => ackw(k), data_win => '0', rx_down => rxdn(k), full_down => '0', tx_hold => txhold(k),
         cap_req => '0', rep_req => '0',
         n_frames => n_frames(k), n_burst => n_burst(k), n_drop => n_drop(k), n_ackdrop => open,
         n_cut => n_cut(k), n_rep => open, n_dn => n_dn(k));
@@ -605,6 +648,40 @@ begin
       end loop;
       tot := tot + sq_deliv(0) + sq_deliv(1);
     end procedure;
+    -- a SOAK run on both dies (3 positions) and its checks (C5, C8)
+    procedure soak_case(nm : string; dl : natural) is
+      variable r : std_logic_vector(31 downto 0);
+      variable nfr : natural := 0;
+      variable tmo : boolean := false;
+    begin
+      start_case('1', 3);
+      while not (soak_done(0) = '1' and soak_done(1) = '1') loop
+        tick(1); nfr := nfr + 1;
+        if nfr > dl then tmo := true; exit; end if;
+      end loop;
+      chkb(3, not tmo, nm & ": both dies finished 3 positions before the deadline");
+      if bit_on(5) then
+        for d in 0 to 1 loop
+          page(d, 19, r);
+          chk(to_integer(unsigned(r)) = 3 * (NEX + 1), nm & ": die " & integer'image(d) & " c_soak_ok "
+              & integer'image(to_integer(unsigned(r))) & " = " & integer'image(3 * (NEX + 1)));
+          page(d, 20, r);
+          chk(unsigned(r) = 0, nm & ": die " & integer'image(d) & " c_soak_bad "
+              & integer'image(to_integer(unsigned(r))) & " = 0");
+          page(d, 21, r);
+          chk(to_integer(unsigned(r)) = 3 * (NEX + 1), nm & ": die " & integer'image(d) & " c_soak_tx "
+              & integer'image(to_integer(unsigned(r))));
+        end loop;
+      end if;
+      for d in 0 to 1 loop
+        chkb(3, fatal(d) = '0' and proto_err(d) = '0' and ord_err(d) = '0' and wrap_err(d) = '0',
+             nm & ": die " & integer'image(d) & " no fatal / protocol / ordinal / wrapper error ("
+             & std_logic'image(fatal(d)) & std_logic'image(proto_err(d)) & std_logic'image(ord_err(d))
+             & std_logic'image(wrap_err(d)) & ")");
+        chkb(1, nwr(d) = nw0(d), nm & ": die " & integer'image(d) & " " & integer'image(nwr(d) - nw0(d))
+             & " rxm writes reached llama_top during SOAK");
+      end loop;
+    end procedure;
     procedure faults_off is
     begin
       p_burst <= (others => 0.0); p_drop <= (others => 0.0); rxdn <= (others => '0');
@@ -612,6 +689,7 @@ begin
     end procedure;
     variable r : std_logic_vector(31 downto 0);
     variable nfr : natural;
+    variable e0, e1 : natural;
   begin
     t_hb <= (to_unsigned(100, 32), to_unsigned(100, 32));
     t_rto <= (to_unsigned(1500, 32), to_unsigned(1500, 32));
@@ -697,8 +775,18 @@ begin
 
     ------------------------------------------------------------------ C1 clean, 4x4
     start_case('0', 0);
+    if ARGX_LOSE = 1 then alose_arm <= '1'; end if;
     run_seq(NPOS, 60000, tmo);
     finish_case("C1 clean 4x4", NPOS, tmo);
+    if ARGX_LOSE = 1 then
+      page(1, 12, r);
+      report NAME & ": C1 (ARGX_LOSE) die 1 c_argx_tx " & integer'image(to_integer(unsigned(r)))
+           severity note;
+      chkb(3, alose_done = '1' and to_integer(unsigned(r)) > NPOS, "C1 SENTINEL (ARGX_LOSE): die 1's "
+           & "ARGX acknowledgement was lost and resent (c_argx_tx " & integer'image(to_integer(unsigned(r)))
+           & " > " & integer'image(NPOS) & ", window done " & std_logic'image(alose_done) & ")");
+      alose_arm <= '0';
+    end if;
     for k in 0 to NCORE-1 loop
       chkb(3, n_frames(k) - fr0(k) > 0, "C1: channel of core " & integer'image(k) & " carried frames");
     end loop;
@@ -786,33 +874,28 @@ begin
 
     ------------------------------------------------------------------ C5 SOAK
     p_burst <= (0.0, 0.0, 0.04, 0.04, 0.05, 0.05, 0.02, 0.02);
-    start_case('1', 3);
-    nfr := 0; tmo := false;
-    while not (soak_done(0) = '1' and soak_done(1) = '1') loop
-      tick(1); nfr := nfr + 1;
-      if nfr > 80000 then tmo := true; exit; end if;
-    end loop;
-    chkb(3, not tmo, "C5 SOAK: both dies finished 3 positions before the deadline");
-    if bit_on(5) then
-      for d in 0 to 1 loop
-        page(d, 19, r);
-        chk(to_integer(unsigned(r)) = 3 * (NEX + 1), "C5 SOAK: die " & integer'image(d) & " c_soak_ok "
-            & integer'image(to_integer(unsigned(r))) & " = " & integer'image(3 * (NEX + 1)));
-        page(d, 20, r);
-        chk(unsigned(r) = 0, "C5 SOAK: die " & integer'image(d) & " c_soak_bad "
-            & integer'image(to_integer(unsigned(r))) & " = 0");
-        page(d, 21, r);
-        chk(to_integer(unsigned(r)) = 3 * (NEX + 1), "C5 SOAK: die " & integer'image(d) & " c_soak_tx "
-            & integer'image(to_integer(unsigned(r))));
-      end loop;
-    end if;
-    for d in 0 to 1 loop
-      chkb(3, fatal(d) = '0' and proto_err(d) = '0' and ord_err(d) = '0' and wrap_err(d) = '0',
-           "C5 SOAK: die " & integer'image(d) & " no fatal / protocol / ordinal / wrapper error");
-      chkb(1, nwr(d) = nw0(d), "C5 SOAK: die " & integer'image(d) & " " & integer'image(nwr(d) - nw0(d))
-           & " rxm writes reached llama_top during SOAK");
-    end loop;
+    soak_case("C5 SOAK", 80000);
     faults_off;
+    tick(400);
+
+    ------------------------------------------------------------------ C8 SOAK, die 1 slow
+    -- die 1's clk_core SLOWF times slower for the whole case (changed while both dies are idle)
+    slow1 <= SLOWF;
+    tick(200);
+    e0 := ne0; e1 := ne1;
+    soak_case("C8 SOAK die 1 slow", 80000 * SLOWF);
+    e0 := ne0 - e0; e1 := ne1 - e1;
+    report NAME & ": C8 clock edges die 0 " & integer'image(e0) & ", die 1 " & integer'image(e1)
+         & " (SLOWF " & integer'image(SLOWF) & ")" severity note;
+    chkb(3, e1 > 0 and real(e0) >= 0.99 * real(SLOWF) * real(e1) and real(e0) <= 1.01 * real(SLOWF) * real(e1),
+         "C8 SENTINEL: die 1 ran " & integer'image(SLOWF) & "x slower (edges " & integer'image(e0) & " / "
+         & integer'image(e1) & ")");
+    for d in 0 to 1 loop
+      page(d, 6, r);
+      report NAME & ": C8 die " & integer'image(d) & " c_proto " & integer'image(to_integer(unsigned(r)))
+           severity note;
+    end loop;
+    slow1 <= 1;
     tick(400);
 
     ------------------------------------------------------------------ C6 long downs (optional)

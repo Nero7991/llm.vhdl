@@ -85,6 +85,15 @@
 -- the same gearbox, tp_link and copy engine; the checker regenerates the PEER's stream from the
 -- key it armed and compares every copied group, the exponent, the residual CRC and every ARGX
 -- field: c_soak_ok / c_soak_bad / c_soak_tx.  Restart with a new epoch for longer soaks.
+-- PACING (2026-12-05, tp1-ledger.md): the source taps ordinal k+1 only once the peer's message k
+-- has been copied and freed here (s_out = 0: every peer message armed so far is consumed), the
+-- dependency the real exchange has (a die computes k+1 from the peer's k).  That is what keeps the
+-- peer's two RX buffers sufficient: our k+2 exists only after the peer consumed and released our
+-- k (it sent its k+1 only then), so tp_link's "beyond k+1" cannot fire however slow either die
+-- is.  The consumer frees each copied message at once, independently of the source.  Without the
+-- pacing the 2-deep arm queue still bounds the source, but only to "k+2 after OUR copy of the
+-- peer's k", and a slow die then receives k+2 while it still holds k and k+1 (tb_tp_card_link C8,
+-- die 1 at 1/3 clock: 8 "beyond k+1" under mutant W10, MEASURED; 0 with the pacing).
 --
 -- Mutation anchors are the "-- MUT:" line tags (sim/mutate_tp_card_link.sh).
 library ieee;
@@ -567,6 +576,7 @@ begin
     variable s_key : u32 := (others => '0');
     variable s_slot : natural range 0 to 1 := 0;
     variable s_g : natural range 0 to TPNG := 0;
+    variable s_out : natural range 0 to 7 := 0;     -- SOAK: peer messages armed and not yet copied
     variable s_st, ck_st : std_logic_vector(30 downto 0) := (others => '1');
     variable s_o, ck_o : std_logic_vector(127 downto 0);
     variable ck_bad : boolean := false;
@@ -624,7 +634,7 @@ begin
         sst := (others => 0); oqn := 0; eact := false; ehold := 0; sage := (others => 0);
         aqn := 0; cact := false; cset := false; kst := 0; pv := "000";
         rs_busy := (others => false); rel_pend := (others => false); rx_ev := (others => false);
-        sgs := 0; s_pos := 0; s_ord := 0; ck_bad := false;
+        sgs := 0; s_pos := 0; s_ord := 0; s_out := 0; ck_bad := false;
         werr := (others => '0'); axp := false; axh := 0;
         kl := (others => '0'); kcp := (others => '0'); kso := (others => '0');
         ksb := (others => '0'); kst_tx := (others => '0');
@@ -811,6 +821,12 @@ begin
 
         ------------------------------------------------------------ SOAK
         if soak_l = '1' and rdy_r = '1' then
+          -- the consumer: each copied peer message is freed at once (VEC_RES3's done, immediate)
+          for s in 0 to 1 loop
+            if rx_ev(s) then
+              rx_ev(s) := false; sg_free(s) <= '1'; s_out := s_out - 1;
+            end if;
+          end loop;
           case sgs is
             when 0 =>                                   -- next exchange
               if s_pos >= s_lim then
@@ -823,7 +839,7 @@ begin
                   sg_arm <= '1'; sg_arm_key <= s_key;
                   if s_slot = 1 then sg_arm_slot <= '1'; else sg_arm_slot <= '0'; end if;
                   s_st := sk_seed(ep_l, s_key, role_l); s_g := 0;
-                  rx_ev(s_slot) := false;
+                  s_out := s_out + 1;
                   sgs := 1;
                 end if;
               else
@@ -847,10 +863,8 @@ begin
               sg_exp <= sk_exp(ep_l, s_key, role_l); sg_rcrc <= sk_rcrc(ep_l, s_key, role_l);
               kst_tx := kst_tx + 1;
               sgs := 3;
-            when 3 =>                                   -- the peer's message copied: free it
-              if rx_ev(s_slot) then
-                rx_ev(s_slot) := false;
-                if s_slot = 1 then sg_free <= "10"; else sg_free <= "01"; end if;
+            when 3 =>                                   -- PACING (header, SOAK)
+              if s_out = 0 then                                                 -- MUT:W10
                 s_ord := s_ord + 1; sgs := 0;
               end if;
             when 4 =>                                   -- the peer's ARGX

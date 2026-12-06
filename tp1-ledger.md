@@ -1423,3 +1423,68 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
 - Traps (mine): the probe sentinel `^Finished RTL Elaboration` does not exist in 2023.2 logs (every
   probe read TIMEOUT until fixed); the runner script was edited while a runner executed it; a
   report-only Vivado was started while another track's Vivado ran (two at once for minutes).
+
+## 2026-12-05 (SOAK pacing agent): the A4 "beyond k+1" root cause, SOAK pacing made explicit, X125
+
+- MEASURED (re-run of the 9a736a23 A4 row, its own snapshot and mutant, instrumented copy of that
+  tp_link; scratch/tp1/soakbp/repro9a): C5's proto_err was die 0, c_proto 4, all at the "beyond k+1"
+  site, c_third_cu 0.  Die 0's RX buffer 0 held key 983044 (0x000F0004: real key 4 with w1 bits
+  16-19 flipped by a channel burst) that NO TX header carried (every DATA header traced); the frame
+  passed the trailer CRC because, under W4 (`null`: odd beats never written), the odd payload beats
+  are 'U' in GHDL and rtl/jc_loader_pkg.vhd crc32_bit treats a 'U'/'X' data bit as a match: each
+  one erases a bit of CRC state, so after the first X beat the trailer no longer depends on the
+  header.  The bogus key held a buffer forever; the next real key (5) found none.  So the Task 8
+  attribution ("SOAK has no back-pressure, one die ran a message ahead") is WITHDRAWN: it was a
+  simulator X artefact of the mutant (silicon RAM holds definite values; no CRC escape).  A4 had
+  survived on other trees only because no burst hit a DATA key on those timings.
+- MEASURED by reading (rtl/tp_card_link.vhd at c82f9de3): the SOAK source WAS already paced: state 3
+  waited for the copy of the peer's message with our ordinal (rx_ev(s_slot)) before freeing it and
+  tapping the next ordinal.  The window: our k+2 exists only after we copied the peer's k+1, which
+  the peer tapped only after copying and freeing our k, so the peer's two RX buffers suffice.  The
+  coupling of free and advance made it untestable (removing the wait also removed the free).
+- Ruling (pacing rule, made explicit and testable): the consumer frees every copied peer message at
+  once, independently of the source; the source counts peer messages armed and not yet copied
+  (s_out) and taps ordinal k+1 only at s_out = 0 (`-- MUT:W10`).  Same rule as before, same
+  message counts (c_soak_ok = c_soak_tx = positions x (N_EXCH+1)), so hw/jc/host/jc_tp3.py's soak
+  rule is unchanged.  Why: the mutant W10 (`if true`) now leaves only the arm queue's bound (k+2
+  after OUR copy of the peer's k), which is the unpaced source the Task 8 note feared.  Cost if
+  wrong: none found (frees go out up to one message earlier than before).
+- Ruling (W4's mutant): W4 now ZEROES the odd beat (fill_bwe kept, fill_beat zero) instead of
+  dropping it.  Why: the null form's A4 outcome depends on GHDL's 'U' semantics in crc32_bit and on
+  where a burst lands.  Cost: W4 tests "wrong odd-beat value" rather than "odd beat never written".
+- Bench sim/tb_tp_card_link.vhd: C8 (default suite, after C5): SOAK 3 positions, no faults, die 1's
+  clk_core SLOWF (3) times slower for the case; C5's checks (now procedure soak_case) plus the
+  SENTINEL that die 1 ran 3x slower (edge counts within 1%).  ARGX_LOSE (0): in C1, every ACK chunk on
+  cores 0-3 dropped for 2 x T_RTO + 200 die-1 cycles from die 1's first ARGX send (chan model
+  ack_win; the drops count as channel drops in the bound), SENTINEL die 1 c_argx_tx > NPOS in C1.
+- Exploratory (dev snapshot scratch/tp1/soakbp/dev1, before the table was declared): unmutated PASS
+  checks=135 (123 + 12 C8) at 200, and at SLOWF 2 / 5 and CLK_MHZ 125 (SLOWF 3 and 2); C8 edges
+  5218 / 1738.  W10: KILLED (C5 and C8 c_soak_ok short, C8 die 1 proto_err and ord_err, c_proto 8,
+  all 8 at the "beyond k+1" site by an instrumented copy of HEAD's tp_link); bit 5 off still KILLED
+  by C8's protocol check; bit 5 off with SLOWF 1 PASS; bits 3 and 5 off PASS.  ARGX_LOSE at 125:
+  die 1 c_argx_tx 6 in C1; bound PASS (6 in [4, 133]); exact FAIL (only that check, errors=1); the
+  same at 200.
+- X125 rewritten (sim/mutate_tp_card_link.sh): old premise "C2 die 1 sends exactly 5" (one resend
+  count, timing-dependent).  New premise: with ARGX_LOSE=1 die 1's C1 ARGX ack is certainly lost, so
+  the OLD exact check fails whatever the timing; companion L125 (bound, same loss) PASS.
+- DECLARED before the table run (2026-12-05 21:25 EST), sim/mutate_tp_card_link.sh from a git-archive
+  snapshot of 94b33be0 (HEAD moved from c82f9de3 to the RXBK tp_link commit before any table run;
+  the exploratory runs above were on c82f9de3 and are repeated on 94b33be0) plus this agent's files: every pre-existing row keeps its declared
+  outcome (C0 PASS; W1-W7 KILLED; A1 SURVIVED; A2 KILLED; A2b, A3, A4, A5, A6, A7 SURVIVED; B0, B50
+  PASS; E8, W8 KILLED; A8 SURVIVED; W9 KILLED; A9 SURVIVED; C125 PASS; X200 PASS) with W4/A4 now the
+  zeroing mutant; X125 KILLED (new premise); L125 PASS; W10 KILLED; W10b KILLED; S10 SURVIVED; A10
+  SURVIVED.  30 rows, 0 mismatches expected.
+- MEASURED (GHDL 1.0 --jobs 1, git-archive snapshot of 94b33be0 plus this agent's files,
+  scratch/tp1/soakbp/snap1): `--only tb_tp_card_link` OVERALL PASS 1 (checks=135 = 123 + 12 for
+  C8); `--only tb_jc_tp_top` OVERALL PASS 1 (checks=71).  sim/mutate_tp_card_link.sh
+  (scratch/tp1/soakbp/mut/mutate_20261205_192417_3732354): rows=31 mismatches=0 (the declaration
+  above said 30 rows: a miscount, 26 existing + L125 + W10, W10b, S10, A10 = 31; every outcome as
+  declared).  W10's first kill is C5's c_soak_ok (14 = 15); W10b's is C8 die 1 proto_err + ord_err.
+  pytest hw/jc/host/test_jc_tp3.py 33 passed; the soak tool's count rule is unchanged (pacing does
+  not change any count), so no tool edit and no new tooth.
+- Debugging record: docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md.
+- OPEN: X200 (old exact check at 200 MHz, PASS) still rests on C2's fault-dependent ARGX count, the
+  same class as the old X125 premise; tb_tp_link's mutants were not audited for 'U' on a CRC path.
+- Re-check after HEAD moved to 57c2881f (RXBK run 2, tp_link only), snapshot scratch/tp1/soakbp/snap2:
+  `--only tb_tp_card_link` OVERALL PASS 1 (checks=135); ONLY=10 rows=4 mismatches=0; ONLY=125
+  (C125, X125, L125) rows=3 mismatches=0.  The full 31-row table was NOT re-run on 57c2881f.

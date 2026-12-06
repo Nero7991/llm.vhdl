@@ -31,11 +31,18 @@ mut_spec() {
     W1) echo '{"W1": "          if pi(2) = MB - 1 - CHUNK_BEATS then cset := true; end if;"}' ;;
     W2) echo '{"W2": "                then"}' ;;
     W3) echo '{"W3a": "  en_tx <= (others => '"'"'1'"'"');", "W3b": "  en_rx <= (others => '"'"'1'"'"');"}' ;;
-    W4) echo '{"W4": "          null;"}' ;;
+    # W4 ZEROES the odd beat (2026-12-05): the first form (null: the odd beat never written) left
+    # tp_link's TX RAM words 'U' in GHDL, and crc32_bit treats a 'U'/'X' data bit as a match, so
+    # each one erases a bit of CRC state; a frame's trailer then no longer depended on its header,
+    # a burst-corrupted DATA key passed the CRC, took an RX buffer and A4 died of "beyond k+1"
+    # (9a736a23).  That is a simulator artefact, not a property of the gearbox; zeros are a real
+    # wrong value that the CRC covers.
+    W4) echo '{"W4": "          if fw and fb = 1 then tl_fill_bwe <= '"'"'1'"'"'; tl_fill_beat <= (others => '"'"'0'"'"'); end if;"}' ;;
     W5) echo '{"W5": "        role_l <= '"'"'0'"'"';"}' ;;
     W6) echo '{"W6": "  constant WIN  : natural := 0;"}' ;;
     W7) echo '{"W7": "              peer := role_l;"}' ;;
     W8) echo '{"W8": "  constant CHK_RX : natural range 0 to 0 := 0;"}' ;;
+    W10) echo '{"W10": "              if true then"}' ;;
     W89) echo '{"W8": "  constant CHK_RX : natural range 0 to 0 := 0;", "W9": "  tl_ffat <= '"'"'0'"'"';"}' ;;
   esac
 }
@@ -94,7 +101,7 @@ row C0  NONE ""                 PASS     "unmutated"
 row W1  W1   ""                 KILLED   "rx_set one chunk early (the copy's last chunk lands after rx_valid)"
 row W2  W2   ""                 KILLED   "copy started before tp_link shows the message committed (rx_done ignored)"
 row W3  W3   ""                 KILLED   "lane masks ignored (a masked lane carries frames / commits)"
-row W4  W4   ""                 KILLED   "gearbox drops the odd beat of every group"
+row W4  W4   ""                 KILLED   "gearbox zeroes the odd beat of every group"
 row W5  W5   ""                 KILLED   "role mux stuck at role 0 (die 1 transmits on die 0's channels)"
 row W6  W6   ""                 KILLED   "dn_coinc window 0"
 row W7  W7   ""                 KILLED   "SOAK checker regenerates its OWN stream, not the peer's"
@@ -120,7 +127,21 @@ row A8  W8   "$BK -gNPOS=2 -gRX_DEPTH=64 -gCHECK_MASK=375" SURVIVED "ATTR W8 wit
 row W9  W89  "$BK -gNPOS=2 -gRX_DEPTH=64 -gCHECK_MASK=375" KILLED   "CHK_RX bypassed AND the overflow not fatal (force_fatal tied 0): bit 8 kills it"
 row A9  W89  "$BK -gNPOS=2 -gRX_DEPTH=64 -gCHECK_MASK=119" SURVIVED "ATTR W9 with bits 3, 7, 8 off: an overflow that is not fatal passes every value check"
 row C125 NONE "-gCLK_MHZ=125"                  PASS     "C1-C5 at clk_core 125 MHz with the ARGX bound"
-row X125 NONE "-gCLK_MHZ=125 -gARGX_EXACT=1"   KILLED   "C1-C5 at 125 MHz with the OLD exact c_argx_tx check (C2 die 1 sends 5)"
+# X125's first premise (C2 die 1 sends exactly 5 ARGX frames at 125 MHz) was one resend count, which
+# moved with timing (4 on b4e4748e).  Now (2026-12-05) the resend is FORCED: ARGX_LOSE=1 drops every
+# ACK chunk to die 1 for 2 x T_RTO from its first ARGX send in C1, so die 1 sends > NPOS ARGX frames
+# in C1 whatever the timing (the bench's C1 sentinel checks it).  The old exact check must fail there
+# and the bound must not.
+row X125 NONE "-gCLK_MHZ=125 -gARGX_EXACT=1 -gARGX_LOSE=1" KILLED "125 MHz, OLD exact c_argx_tx check, die 1's first ARGX ack forced lost in C1"
+row L125 NONE "-gCLK_MHZ=125 -gARGX_LOSE=1"   PASS     "125 MHz, the bound, die 1's first ARGX ack forced lost in C1 (the dropped ACKs are counted)"
 row X200 NONE "-gARGX_EXACT=1"                 PASS     "C1-C5 at 200 MHz with the OLD exact check (it passed there)"
+# 2026-12-05 SOAK pacing (rtl/tp_card_link.vhd header, PACING): C8 runs SOAK with die 1's clk_core
+# SLOWF (3) times slower.  W10 removes the pacing (the source taps k+1 without waiting for the peer's
+# k; only the 2-deep arm queue bounds it): die 1 then receives die 0's k+2 while it still holds k and
+# k+1 (tp_link "beyond k+1", proto_err).  Bit 5 is the SOAK counters, bit 3 protocol / liveness.
+row W10  W10 ""                                KILLED   "SOAK pacing removed"
+row W10b W10 "-gCHECK_MASK=479"                KILLED   "W10 with the SOAK counters (bit 5) off: C8's protocol check (bit 3) still kills it"
+row S10  W10 "-gCHECK_MASK=479 -gSLOWF=1"      SURVIVED "CONTROL W10, bit 5 off, C8 at equal clocks: the slow die is what exposes the protocol error"
+row A10  W10 "-gCHECK_MASK=471"                SURVIVED "ATTR W10 with bits 3 and 5 off"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]
