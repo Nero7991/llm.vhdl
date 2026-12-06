@@ -531,6 +531,26 @@ def test_allowed_list_refuses_near_misses(tmp_path):
 
 
 @pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
+def test_allowed_list_job_srst_replicas(tmp_path):
+    """jccard_tp1b (routed, 2026-12-05): phys_opt replicated b_srst_p into b_srst_p_reg_rep,
+    _rep__0, _rep__1, and report_cdc listed j_srst_reg -> each replica's D (MEASURED, the three
+    JCCARD_B_CDC_UNLISTED rows).  They are job_srst; near misses are refused: another flag into
+    a replica, a replica name that is not phys_opt's form, and b_tadv_p's replica (not measured,
+    not listed)."""
+    ok = [("CDC-1", "Critical", BS + "/j_srst_reg/C", BS + "/b_srst_p_reg_rep/D"),
+          ("CDC-1", "Critical", BS + "/j_srst_reg/C", BS + "/b_srst_p_reg_rep__0/D"),
+          ("CDC-1", "Critical", BS + "/j_srst_reg/C", BS + "/b_srst_p_reg_rep__1/D")]
+    bad = [("CDC-1", "Critical", BS + "/j_tadv_reg/C", BS + "/b_srst_p_reg_rep/D"),
+           ("CDC-1", "Critical", BS + "/j_srst_reg/C", BS + "/b_srst_p_reg_repx/D"),
+           ("CDC-1", "Critical", BS + "/j_srst_reg/C", BS + "/b_srst_p_reg_rep__a/D"),
+           ("CDC-1", "Critical", BS + "/j_srst_reg/C", BS + "/b_srst_p_reg_rep/CE"),
+           ("CDC-1", "Critical", BS + "/j_tadv_reg/C", BS + "/b_tadv_p_reg_rep/D")]
+    (ns, nr, b, hits, _), = _scan([_report(tmp_path, "rep.rpt", ok + bad)], tmp_path)
+    assert (ns, nr, len(b)) == (8, 8, len(bad)), b
+    assert hits == {"job_srst": 3}, hits
+
+
+@pytest.mark.skipif(not TCLSH, reason="tclsh not installed")
 def test_allowed_list_lbase_registers(tmp_path):
     """Task 20c: the stub's base into gdn_state_store's bclk per-layer base registers
     (lbase_m/e/c/k, fabric D or DSP48E2 output) is static_state_base_lb; a non-stub source,

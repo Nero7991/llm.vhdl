@@ -294,7 +294,11 @@ proc b225_cdc_rules {bs bd {base_src {}}} {
     lappend r [list $lab "^$b/${s}_reg$ix/C\$" "^$b/${t}_reg$ix/D\$"]
   }
   lappend r [list job_tk0  "^$b/j_tk0_reg/C\$"  "^$b/bj_tk0_reg/D\$"]
-  lappend r [list job_srst "^$b/j_srst_reg/C\$" "^$b/b_srst_p_reg/D\$"]
+  # job_srst's destination includes phys_opt's fanout replicas of b_srst_p (MEASURED
+  # jccard_tp1b routed report_cdc, 2026-12-05: b_srst_p_reg_rep, _rep__0, _rep__1, each
+  # j_srst_reg/C -> D, Max Delay Datapath Only).  A replica samples the same held j_srst on
+  # the same enable as the original (bq's C_IDLE on x_go / C_BGW), so it is the same crossing.
+  lappend r [list job_srst "^$b/j_srst_reg/C\$" "^$b/b_srst_p_reg(_rep(__\\d+)?)?/D\$"]
   lappend r [list job_tadv "^$b/j_tadv_reg/C\$" "^$b/b_tadv_p_reg/D\$"]
   # job_flags_bq (N2, B_BG_MOVE; ruling 2026-12-03, docs/debugging/2026-12-03_n2-cdc-unlisted.md):
   # under BG_MOVE the start's class decides bq's next state on the crossed start
