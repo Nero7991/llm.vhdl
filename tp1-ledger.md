@@ -1761,3 +1761,36 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   side_gdn 1, side_emb 28), so the gates are unchanged; die 1's weight plan hash changed. Old outputs
   kept as card{0,1}.r1/, *.r1 files.
 - Open: the C side (fk33_imglock_addr, fk33_manifest_read) still has no job-count check on the slot.
+
+## 2026-12-06: jccard_tp3d link CDC audit refusal (28 unexpected), root-caused and fixed
+
+Record: docs/debugging/2026-12-06_jccard-tp3d-link-cdc.md.  MEASURED on a copy of jccard_tp3d's
+project (open_run synth_1, MemoryHigh 12G read back): the audit reproduced (28, PATHS 373); every
+unexpected endpoint's source named.
+- tpl rdata[0..15]: LINK (0x044) sampled the cores' raw tx_up (a LUT compare of the Aurora core's
+  counter2_r) and rx_up (RX_CHANNEL_UP_reg) into rdata in aclk, no synchroniser.  STATUS bit 10
+  sampled the MMCM LOCKED pin raw (unclocked, invisible to the audit).
+- tok (12): the phase 3 BD wired tok/user_clk and tok/init_clk to gtgclk/init_clk (o1); HAS_LINK
+  false reached only tok_loop, so jc_tok_top's FIFOs and synchronisers crossed aclk -> o1.
+- Ruling: tp_card_link exports its synchronised channel_up (st_tx_up / st_rx_up = s_t(1) / s_r(1),
+  already bounded and allowed) and LINK reads those (jc_tp_top: raw now aur_txup / aur_rxup, tx_up /
+  rx_up the synchronised copies, so tp3_sim's rtl_map reads LINK unchanged); STATUS bit 10 reads a
+  new 2-flop aclk synchroniser s_lck as gtg_locked_s (tp3_sim.py / test_jc_tp3.py follow; 37 pass).
+  No new crossing, no audit list change.
+- Ruling: tok's user_clk and init_clk on CORE_CLK (clk_wiz_0/clk_out3, tok's aclk) in tp_core_lines;
+  jc_tok_top under HAS_LINK false assigns nothing in its user_clk / init_clk processes and holds both
+  FIFOs in reset (inert, constant outputs, aur_tx_polarity's port default '0').  The RTL change alone
+  MEASURED short (OOC 11 -> 7: rxf rp_g_s1 keeps its D behind the held synchronous reset).  An
+  if-generate rejected: it renames txf / rxf to g_link.txf on every PP card (the names the PP audit,
+  bounds and report_cdc list use).  Allow-listing the 28 rejected: real unsynchronised / dead
+  crossings.  Not a Fable call.
+- Tests: tb_jc_tp_top PASS 94 (new: LINK through each core's synchroniser with quad 2's clock
+  stopped, STATUS bit 10 lag); old RTL fails exactly those 2.  tb_jc_tok_top_rst PASS 34 (new:
+  HAS_LINK false instance silent on every edge); old RTL 369 of 971 edges wrong.
+  tb_jc_tok_top_sysmon 111, tb_tp_card_link PASS.  test_jc_link_timing: the 28 measured names
+  (testdata) refused by jlk_tp_allowed, positive control, two widened-list mutants accept 16 / 12.
+  test_gen_jc_card: tok's three clock pins on CORE_CLK under TP (old generator fails it), PP
+  unchanged.  BD re-render on jccard_tp3d's src: exactly the two connect lines differ; BD-only
+  Vivado run JCCARD_BD_DONE, same 9 critical warnings as the tp3a BD fix run.
+- Expected on the relaunch (DERIVED, 373 - 28): `JCLINK_TP_CDC_PATHS 345`,
+  `JCCARD_LINK_CDC_UNEXPECTED 0`, no `JCLINK_CDC_UNEXPECTED` line.
