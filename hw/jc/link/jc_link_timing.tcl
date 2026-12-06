@@ -231,7 +231,9 @@ proc jlk_exc_audit {clk_a clk_u clk_i} {
 # user clock: txf (aclk -> user) and rxf (user -> aclk), each FIFO's Gray pointers and clear
 # handshake; and per core the reset synchronisers ut_rst_s / ur_rst_s (aclk -> user) and the status
 # levels s_t / s_r / s_o (user -> aclk), the same set sim/ooc_tp_card_link.tcl (Task 8) bounds.  The
-# cell's own i_rpb1 / i_pma1 cross aclk -> init_clk, and its TXPOL synchroniser gpol[k].tpol_s
+# cell's own i_rpb1 / i_pma1 cross aclk -> init_clk (each from one aclk register since jccard_tp3f;
+# its i_lck1 takes gtg_locked, unclocked, so like tok's i_lck it has no bound and is NOT on the
+# allowed list), and its TXPOL synchroniser gpol[k].tpol_s
 # (aclk -> core k's user clock, the gt_txpolarity drive; added 2026-12-05 after jccard_tp3a).  Each core's user clock is found from a register
 # it clocks (never by name: the gtg ECO re-derives the Aurora clocks, see jlk_src), and cores 2q and
 # 2q+1 must be on ONE clock (the SupportLevel-0 core takes its quad's user clock; MEASURED by IP

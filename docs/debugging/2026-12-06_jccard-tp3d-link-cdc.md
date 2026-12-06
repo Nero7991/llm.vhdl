@@ -227,3 +227,39 @@ mutants the fix must not be).
   depends on nothing else in the 373 having moved; a different number with 0 unexpected is still a
   pass of the audit, but should be explained.
 - The later report_cdc stage on the phase 3 card has never been reached by any build.
+
+## 2026-12-06 ADDENDUM: jccard_tp3f reached report_cdc and failed there (CDC-10 at i_rpb1 / i_pma1)
+
+The question: jccard_tp3f (tp1 5c7fb72f, same env as tp3d) routed and then stopped with
+`JCCARD_FAIL report_cdc: 9 critical crossing(s) at a named synchroniser of a refused kind`.
+
+The answer: a real defect in rtl/jc_tp_top.vhd, not a list problem.  The first stages i_rpb1(k)
+and i_pma1 (init_clk) took `r_lrst or core_rst_o(k) or not gtg_locked` and `r_pma or not
+gtg_locked`: aclk registers ORed with the unclocked MMCM LOCKED level in front of the
+synchroniser.  A glitch of that OR (one input falling while another rises) can be captured as a
+short reset deassertion in init_clk.  rtl/jc_tok_top.vhd never had this shape: it syncs
+link_ctrl bits and gtg_locked separately (i_lck) and ORs after.  Fix (tp1, this commit): a_rpb
+registered in aclk, i_pma1 from r_pma directly, gtg_locked through its own i_lck1/i_lck, and
+`aurk_reset_pb <= i_rpb(k) or not i_lck`, `aur_pma_init <= i_pma or not i_lck`.  i_lck1 gets no
+bound and is not allowed-listed, as tok's i_lck.
+
+Evidence (jccard_tp3f build.log):
+```
+JCCARD_OVERCONSTRAIN_RELEASED aclk_a slack -0.250 at the over-constraint, 0.100 at the real period
+JCCARD_TP_LINK_OK cores=8 channels=X0Y0,2,4,6,8,10,12,14 commons=4 bounds=post_opt(JCCARD_LINK_CDC_APPLIED) exc_bad=0
+JCCARD_BUS_SKEW constraints=96 rows=96 violated=0 worst=1.689 no_paths=0
+JCCARD_CDC_REPORT_NAMED REFUSED CDC-10 at */jcc_i/tpl/inst/i_pma1_reg*: ... u_bd/jcc_i/tpl/inst/r_pma_reg/C   u_bd/jcc_i/tpl/inst/i_pma1_reg/D
+JCCARD_CDC_REPORT_NAMED REFUSED CDC-10 at */jcc_i/tpl/inst/i_rpb1_reg*: ... u_bd/jcc_i/tpl/inst/r_lrst_reg/C  u_bd/jcc_i/tpl/inst/i_rpb1_reg[0]/D   (x8, [0]..[7])
+JCCARD_CDC_REPORT_CRITICAL summary=204 rows=204 unknown=0 named=25 named_refused=9
+```
+JCLINK_TP_CDC_PATHS was 345 with 0 unexpected (answers the first Open item above).  Everything
+else in the build passed; the routed design met timing at the real clocks.
+
+Test: hw/jc/card/test_sync_first_stage.py reads jc_tp_top and jc_tok_top and refuses any
+ASYNC_REG first stage fed by anything but one register or one input port.  Teeth: on the
+5c7fb72f text it refuses exactly i_pma1 and i_rpb1; a synthetic `x1 <= a or b` is refused.
+tb_jc_tp_top passes on the fix.
+
+Trap: the review that wrote i_rpb1 / i_pma1 into jlk_tp_allowed checked that the NAMES were
+synchronisers, not what fed them.  jccard_cdc_scan refuses CDC-10 by id at a named stage, which
+is what caught it, but only after a ~5 h build.  The static test now catches it in seconds.

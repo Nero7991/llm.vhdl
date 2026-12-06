@@ -319,13 +319,16 @@ architecture rtl of jc_tp_top is
   signal w_s  : std_logic_vector(3 downto 0) := (others => '0');
   signal rdata : std_logic_vector(31 downto 0) := (others => '0');
 
-  -- the cores' resets in init_clk
-  signal a_rpb : std_logic_vector(NCORE-1 downto 0);
-  signal a_pma : std_logic;
+  -- the cores' resets in init_clk.  Each synchroniser's first stage takes ONE register of one
+  -- domain (jccard_tp3f report_cdc CDC-10, 2026-12-06: the old a_rpb/a_pma ORed aclk registers
+  -- with the unclocked gtg_locked in front of i_rpb1/i_pma1).  a_rpb is registered in aclk,
+  -- gtg_locked has its own synchroniser i_lck (as rtl/jc_tok_top.vhd), and the OR is after.
+  signal a_rpb : std_logic_vector(NCORE-1 downto 0) := (others => '1');
   signal i_rpb, i_rpb1 : std_logic_vector(NCORE-1 downto 0) := (others => '1');
   signal i_pma, i_pma1 : std_logic := '1';
+  signal i_lck, i_lck1 : std_logic := '0';          -- gtg_locked in init_clk; '0' = not locked
   attribute ASYNC_REG : string;
-  attribute ASYNC_REG of i_rpb, i_rpb1, i_pma, i_pma1 : signal is "TRUE";
+  attribute ASYNC_REG of i_rpb, i_rpb1, i_pma, i_pma1, i_lck, i_lck1 : signal is "TRUE";
   -- gtg_locked (the GTG MMCM's LOCKED pin, no clock) into aclk for STATUS bit 10; "00" = not locked
   signal s_lck : std_logic_vector(1 downto 0) := "00";
   signal gtg_locked_s : std_logic;
@@ -491,18 +494,23 @@ begin
   gtg_locked_s <= s_lck(1);
 
   -- ---- the cores' resets, into init_clk --------------------------------------------------------
-  rst_a : for k in 0 to NCORE-1 generate
-    a_rpb(k) <= r_lrst or core_rst_o(k) or not gtg_locked;
-  end generate;
-  a_pma <= r_pma or not gtg_locked;
+  rst_a : process(aclk) is
+  begin
+    if rising_edge(aclk) then
+      for k in 0 to NCORE-1 loop
+        a_rpb(k) <= r_lrst or core_rst_o(k);
+      end loop;
+    end if;
+  end process;
   rst_i : process(init_clk) is
   begin
     if rising_edge(init_clk) then
-      i_rpb1 <= a_rpb; i_rpb <= i_rpb1;
-      i_pma1 <= a_pma; i_pma <= i_pma1;
+      i_rpb1 <= a_rpb;      i_rpb <= i_rpb1;
+      i_pma1 <= r_pma;      i_pma <= i_pma1;
+      i_lck1 <= gtg_locked; i_lck <= i_lck1;
     end if;
   end process;
-  aur_pma_init <= i_pma;
+  aur_pma_init <= i_pma or not i_lck;
 
   -- TXPOL: per core, aclk -> that core's user clock (the GT's TXPOLARITY is in TXUSRCLK2); the
   -- first stage tpol_s(0) is the crossing (jc_link_timing.tcl jlk_tp_cdc bounds gpol[k].tpol_s)
@@ -530,7 +538,7 @@ begin
   rx_tvalid(0) <= s_axis_rx0_tvalid;
   aur_txup(0) <= aur0_tx_up;
   aur_rxup(0) <= aur0_rx_up;
-  aur0_reset_pb <= i_rpb(0);
+  aur0_reset_pb <= i_rpb(0) or not i_lck;
   aur0_txpol <= txpol_u(0);
   aur_clk(1) <= aur1_user_clk;
   m_axis_tx1_tdata <= tx_tdata(127 downto 64);
@@ -543,7 +551,7 @@ begin
   rx_tvalid(1) <= s_axis_rx1_tvalid;
   aur_txup(1) <= aur1_tx_up;
   aur_rxup(1) <= aur1_rx_up;
-  aur1_reset_pb <= i_rpb(1);
+  aur1_reset_pb <= i_rpb(1) or not i_lck;
   aur1_txpol <= txpol_u(1);
   aur_clk(2) <= aur2_user_clk;
   m_axis_tx2_tdata <= tx_tdata(191 downto 128);
@@ -556,7 +564,7 @@ begin
   rx_tvalid(2) <= s_axis_rx2_tvalid;
   aur_txup(2) <= aur2_tx_up;
   aur_rxup(2) <= aur2_rx_up;
-  aur2_reset_pb <= i_rpb(2);
+  aur2_reset_pb <= i_rpb(2) or not i_lck;
   aur2_txpol <= txpol_u(2);
   aur_clk(3) <= aur3_user_clk;
   m_axis_tx3_tdata <= tx_tdata(255 downto 192);
@@ -569,7 +577,7 @@ begin
   rx_tvalid(3) <= s_axis_rx3_tvalid;
   aur_txup(3) <= aur3_tx_up;
   aur_rxup(3) <= aur3_rx_up;
-  aur3_reset_pb <= i_rpb(3);
+  aur3_reset_pb <= i_rpb(3) or not i_lck;
   aur3_txpol <= txpol_u(3);
   aur_clk(4) <= aur4_user_clk;
   m_axis_tx4_tdata <= tx_tdata(319 downto 256);
@@ -582,7 +590,7 @@ begin
   rx_tvalid(4) <= s_axis_rx4_tvalid;
   aur_txup(4) <= aur4_tx_up;
   aur_rxup(4) <= aur4_rx_up;
-  aur4_reset_pb <= i_rpb(4);
+  aur4_reset_pb <= i_rpb(4) or not i_lck;
   aur4_txpol <= txpol_u(4);
   aur_clk(5) <= aur5_user_clk;
   m_axis_tx5_tdata <= tx_tdata(383 downto 320);
@@ -595,7 +603,7 @@ begin
   rx_tvalid(5) <= s_axis_rx5_tvalid;
   aur_txup(5) <= aur5_tx_up;
   aur_rxup(5) <= aur5_rx_up;
-  aur5_reset_pb <= i_rpb(5);
+  aur5_reset_pb <= i_rpb(5) or not i_lck;
   aur5_txpol <= txpol_u(5);
   aur_clk(6) <= aur6_user_clk;
   m_axis_tx6_tdata <= tx_tdata(447 downto 384);
@@ -608,7 +616,7 @@ begin
   rx_tvalid(6) <= s_axis_rx6_tvalid;
   aur_txup(6) <= aur6_tx_up;
   aur_rxup(6) <= aur6_rx_up;
-  aur6_reset_pb <= i_rpb(6);
+  aur6_reset_pb <= i_rpb(6) or not i_lck;
   aur6_txpol <= txpol_u(6);
   aur_clk(7) <= aur7_user_clk;
   m_axis_tx7_tdata <= tx_tdata(511 downto 448);
@@ -621,6 +629,6 @@ begin
   rx_tvalid(7) <= s_axis_rx7_tvalid;
   aur_txup(7) <= aur7_tx_up;
   aur_rxup(7) <= aur7_rx_up;
-  aur7_reset_pb <= i_rpb(7);
+  aur7_reset_pb <= i_rpb(7) or not i_lck;
   aur7_txpol <= txpol_u(7);
 end architecture;
