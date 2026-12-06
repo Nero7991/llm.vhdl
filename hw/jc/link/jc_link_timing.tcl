@@ -258,7 +258,8 @@ proc jlk_tp_clocks {pre {ncore 8}} {
       error "JCLINK_CONSTRAINT_EMPTY TP user clock [get_property NAME $c] is no GTYE4_CHANNEL's TXOUTCLK clock"
     }
   }
-  puts "JCLINK_TP_USER_CLOCKS [llength [lsort -unique [lmap c $out {get_property NAME $c}]]] for $ncore cores"
+  set _ucn {}; foreach c $out { lappend _ucn [get_property NAME $c] }
+  puts "JCLINK_TP_USER_CLOCKS [llength [lsort -unique $_ucn]] for $ncore cores"
   return $out
 }
 proc jlk_tp_bound {pat src val {skew 0} {optional 0}} {

@@ -1063,7 +1063,8 @@ if {[catch {
   set ::tp_bounds [jlk_tp_cdc $CORE_TPL $aclk_clk $_tpc $clk_i]
   # 8 cores x (4 pointer bounds + 5 level/reset bounds + 1 TXPOL) + 2 init_clk bounds, the clears optional
   if {$::tp_bounds < 8 * 10 + 2} { error "TP link bounds: $::tp_bounds applied, want >= [expr {8 * 10 + 2}]" }
-  puts "JCCARD_LINK_CDC_APPLIED post_opt_design tp_bounds=$::tp_bounds user_clocks=[llength [lsort -unique [lmap c $_tpc {get_property NAME $c}]]]"
+  set _tpcn {}; foreach c $_tpc { lappend _tpcn [get_property NAME $c] }
+  puts "JCCARD_LINK_CDC_APPLIED post_opt_design tp_bounds=$::tp_bounds user_clocks=[llength [lsort -unique $_tpcn]]"
   }
 } err]} { jcc_fail "link constraints: $err" }
 # cb_data / cb_addr (jccard_loop2 root cause 2, MEASURED): eng's codebook write command

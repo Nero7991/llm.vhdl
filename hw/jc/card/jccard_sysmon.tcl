@@ -18,7 +18,8 @@ proc jccard_sysmon_eval {want cells need_loc} {
   set n [llength $cells]
   if {!$want} {
     if {$n == 0} { return [list 1 "want=0 n=0"] }
-    return [list 0 "JC_SYSMON off but $n SYSMONE4 cell(s): [join [lmap c $cells {lindex $c 0}] { }]"]
+    set _sn {}; foreach c $cells { lappend _sn [lindex $c 0] }
+    return [list 0 "JC_SYSMON off but $n SYSMONE4 cell(s): [join $_sn { }]"]
   }
   if {$n != 2} { return [list 0 "JC_SYSMON=1 needs exactly 2 SYSMONE4 cells, the netlist has $n"] }
   set sum "want=1 n=2"
