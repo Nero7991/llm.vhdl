@@ -1488,3 +1488,48 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
 - Re-check after HEAD moved to 57c2881f (RXBK run 2, tp_link only), snapshot scratch/tp1/soakbp/snap2:
   `--only tb_tp_card_link` OVERALL PASS 1 (checks=135); ONLY=10 rows=4 mismatches=0; ONLY=125
   (C125, X125, L125) rows=3 mismatches=0.  The full 31-row table was NOT re-run on 57c2881f.
+
+## 2026-12-05 ('U' audit agent): X200 forced premise, metavalue guard on the lanes, CRC-path audit
+
+- Ruling (X200): its old premise ("the OLD exact c_argx_tx check PASSES at 200 MHz") held only
+  because C2's random faults did not cost die 1 an ARGX resend at 200; the same class as the old
+  X125 premise.  X200 is now X125's forced loss at the default clock (`-gARGX_EXACT=1
+  -gARGX_LOSE=1`, KILLED) with companion L200 (`-gARGX_LOSE=1`, PASS).  Intent kept: X125 / X200
+  are the clock-axis pair for the exact check, and the pair now says the exact check fails at either
+  clock once an ARGX ack is lost (the 125/200 difference was never a clock property).  Both X rows
+  carry NEED: their FIRST error must be C1's exact check on die 1, so a KILLED from C2's random
+  count cannot stand in for the forced premise.  Why: the old PASS documented an accident.  Cost if
+  wrong: no row now shows the exact check passing anywhere (it is the retired check).
+- Ruling (guard): sim/tp_link_chan_model.vhd reports at severity error ("CRC input metavalue") any
+  accepted lane beat with a bit not '0'/'1'.  Every accepted beat is a CRC input (header and
+  payload; the trailer is the CRC) at both ends, and the RX side receives only what the TX side
+  presented (bursts flip bits, replay copies), so this one check covers every tp_link CRC input
+  that reaches a lane, in every bench that uses the model (tb_tp_link*, tb_tp_card_link,
+  tb_llama_top_pair3).  Both mutation scripts now (a) count the guard's reports per row (meta=N)
+  and make any row other than a declared tooth with meta > 0 a MISMATCH, (b) accept NEED="text":
+  the row's first error line must contain it.  Teeth: MU (tp_link, M11's anchor with ACK header
+  word 6 := 'U') and U4 (tp_card_link, W4's old `null;` form).
+- Exploratory (dev snapshot of d3156ee5 plus the three edited files, scratch/tp1/uaudit/dev1, before
+  the declaration): MU KILLED, first kill the guard (`00000000XXXXXXXX`, beat 3 of an ACK); U4
+  KILLED, first kill the guard (`XXXXXXXXXXXXXXXX`, beat 5 of frame 3); tb_tp_link C1 PASS meta=0.
+- Audit by reading (every substitution, both scripts): tp_link M1, M2a, M2b, M3, M4, M5, M5b, M6,
+  M7, M8, M10, M13, M14, M15, M16 replace a condition, a constant or an assignment of a defined
+  value; M11 removes an assignment (the header word keeps make_hdr's defined value); M9 and M12
+  change the RX read port (rd_data / rd_beat), downstream of the RX CRC and not fed back to a TX
+  lane in tb_tp_link.  tp_card_link W1, W2, W3, W5, W6, W7, W8, W9, W10 likewise; W2 can copy
+  tp_link RX RAM words that were never written into the card's rxm, which is not a CRC input (no
+  rxm data is retransmitted).  W4 already zeroes (a defined value).  No substitution is changed;
+  the run below is the evidence (meta=0 enforced on every non-tooth row).  A mutant that changes
+  control could still make the TX read RAM words never filled; that is exactly what meta=0 tests.
+- DECLARED before the table runs (2026-12-05 22:10 EST), from a git-archive snapshot of the commit
+  that lands these files: mutate_tp_link.sh every existing row as before (C1, C2, C3 PASS; M1
+  KILLED; M1_2l SURVIVED; M2a, M2b, M3, M4, M5, M5b, M6, M7 KILLED; M7_1l SURVIVED; M8, M9, M10
+  KILLED; A1, A2, A3, A4 SURVIVED; A5 KILLED; M11, M12, M13, M14 KILLED; A6, A7, A8 SURVIVED; M15
+  KILLED; A9 SURVIVED; M16 KILLED) plus MU KILLED (NEED guard): 33 rows, 0 mismatches, meta=0 on
+  all but MU.  mutate_tp_card_link.sh every existing row as before (C0 PASS; W1-W7 KILLED; A1
+  SURVIVED; A2 KILLED; A2b, A3, A4, A5, A6, A7 SURVIVED; B0, B50 PASS; E8, W8 KILLED; A8 SURVIVED;
+  W9 KILLED; A9 SURVIVED; C125 PASS; X125 KILLED (now with NEED C1); L125 PASS; W10, W10b KILLED;
+  S10, A10 SURVIVED) with X200 now KILLED (NEED C1), plus L200 PASS and U4 KILLED (NEED guard): 33
+  rows, 0 mismatches, meta=0 on all but U4.  Gate rows: --only tb_tp_link OVERALL PASS 4,
+  --only tb_tp_card_link PASS 1, --only tb_jc_tp_top PASS 1; also --only tb_llama_top_pair3 PASS 1
+  (it uses the channel model, so the guard reaches it).

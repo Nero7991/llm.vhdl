@@ -16,6 +16,14 @@
 --     frame verbatim between two sender frames (sender held off with tready low meanwhile), the
 --     stale-chunk injection of the epoch case.
 -- Frame types are read from the first beat (word 0 bits 31:24, rtl/tp_link_pkg.vhd).
+-- METAVALUE GUARD (2026-12-05, docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md): every beat the
+--   lane accepts is a CRC input (header and payload beats on both ends; the trailer is the CRC).
+--   rtl/jc_loader_pkg.vhd crc32_bit treats a 'U'/'X' data bit as a match, so in GHDL a metavalue
+--   beat erases CRC state and a corrupted frame can pass the trailer check.  An accepted beat with
+--   any bit not '0'/'1' (is_x) is therefore reported at severity error ("CRC input metavalue";
+--   the first 3 per lane, all counted), which every bench and mutation script reads as a failure.
+--   Silicon holds no metavalues; this keeps a mutant (or an RTL change) that leaves data
+--   uninitialised from passing or failing for a reason that exists only in the simulator.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -69,6 +77,7 @@ begin
     variable cap_n, rep_i : natural := 0;
     variable cap_arm, capping, rep_pend : boolean := false;
     variable kf, kb, kd, ka, kc, kr, kn : natural := 0;
+    variable kx : natural := 0;                             -- metavalue beats accepted
     variable dn_d : std_logic := '0';
   begin
     if rising_edge(clk) then
@@ -105,6 +114,14 @@ begin
             if k >= bbit and k < bbit + blen then b(k) := not b(k); end if;
           end loop;
           kb := kb + 1;
+        end if;
+        if is_x(s_tdata) then                               -- the metavalue guard
+          kx := kx + 1;
+          if kx <= 3 then
+            report "tp_link_chan_model: CRC input metavalue: accepted lane beat " & to_hstring(s_tdata)
+                 & " (beat " & integer'image(bi) & " of frame " & integer'image(kf) & ", metavalue beats "
+                 & integer'image(kx) & ")" severity error;
+          end if;
         end if;
         v := '1';
         if fdrop then v := '0'; end if;

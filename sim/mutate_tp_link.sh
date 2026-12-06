@@ -44,6 +44,9 @@ mut_spec() {
     M14) echo '{"M6": "                elsif rhdr(l)(0)(23 downto 16) /= ep and rhdr(l)(0)(31 downto 24) /= TP_T_ARGX then"}' ;;
     # Task 8 RXBK (2026-12-05)
     M15) echo '{"M15": "                  null;"}' ;;
+    # 2026-12-05 'U' audit: the metavalue guard's tooth (sim/tp_link_chan_model.vhd).  M11's anchor
+    # with the ARGX ack key in the ACK header replaced by 'U': a CRC input left undefined.
+    MU)  echo '{"M11": "                if ar_v then ln_hdr(l)(5)(6) := '"'"'1'"'"'; ln_hdr(l)(6) := (others => '"'"'U'"'"'); end if;"}' ;;
     M16) echo '{"M16": "        arb_go := hb_tmr(0)(5 downto 0) = \"000000\";"}' ;;
   esac
 }
@@ -91,9 +94,24 @@ row() {    # row <tag> <mutant> <tb> <generics> <expected> <desc>
     [ "$res" = SURVIVED ] && res=PASS
   fi
   [ "$res" = "$exp" ] || { ok=MISMATCH; NMIS=$((NMIS+1)); }
-  printf '%-8s %-5s %-16s %-16s expected %-9s %s  %s\n' "$tag" "$m" "$tb" "$res" "$exp" "$ok" "$desc"
+  # NEED (optional, set on the row's call): the row's FIRST error line must contain this text,
+  # i.e. the declared kill is attributed to that check and not to anything that fired earlier.
+  if [ -n "${NEED:-}" ] && [ "$ok" = OK ]; then
+    if ! grep -aE "\((report|assertion) error\)" "$log" | head -1 | grep -aqF "$NEED"; then
+      ok=MISMATCH; NMIS=$((NMIS+1))
+    fi
+  fi
+  # the metavalue guard (sim/tp_link_chan_model.vhd): count its reports in every row.  Only a row
+  # declared as the guard's tooth (NEED names the guard) may show one; on any other row a metavalue
+  # on a CRC input is a MISMATCH whatever the outcome (the 'U' audit, 2026-12-05).
+  local nmeta=0
+  [ -f "$log" ] && nmeta=$(grep -acF "CRC input metavalue" "$log")
+  if [ "$nmeta" != 0 ] && [ "${NEED:-}" != "CRC input metavalue" ] && [ "$ok" = OK ]; then
+    ok=MISMATCH; NMIS=$((NMIS+1))
+  fi
+  printf '%-8s %-5s %-16s %-16s expected %-9s %-8s meta=%-3s %s\n' "$tag" "$m" "$tb" "$res" "$exp" "$ok" "$nmeta" "$desc"
   if [ -f "$log" ]; then
-    grep -aE "report error" "$log" | sed 's/^.*(report error): //' | head -3 | sed 's/^/           first kill: /'
+    grep -aE "(report|assertion) error" "$log" | sed -E 's/^.*\((report|assertion) error\): //' | head -3 | sed 's/^/           first kill: /'
     grep -aE "resend thrash count" "$log" | sed 's/^.*(report note): //' | sed 's/^/           /'
   fi
 }
@@ -135,5 +153,9 @@ row A8     M14  tb_tp_link      "-gCHECK_MASK=95"  SURVIVED  "ATTR M14 with the 
 row M15    M15  tb_tp_link      ""                 KILLED    "no RTO restart at the end of a send (C15 sees an early RTO)"
 row A9     M15  tb_tp_link      "-gCHECK_MASK=127" SURVIVED  "ATTR M15 with C15's no-RTO check off"
 row M16    M16  tb_tp_link      ""                 KILLED    "RXBK unit served only when hb_tmr(0) mod 64 = 0 (the overflow assertion)"
+# 2026-12-05 'U' audit: the metavalue guard fires on MU as its FIRST error; every other row must
+# show meta=0 (row() enforces it).
+NEED="CRC input metavalue" \
+row MU     MU   tb_tp_link      ""                 KILLED    "TOOTH: ACK header word 6 'U' (a CRC input undefined): the metavalue guard"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]

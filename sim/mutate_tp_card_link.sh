@@ -38,6 +38,9 @@ mut_spec() {
     # (9a736a23).  That is a simulator artefact, not a property of the gearbox; zeros are a real
     # wrong value that the CRC covers.
     W4) echo '{"W4": "          if fw and fb = 1 then tl_fill_bwe <= '"'"'1'"'"'; tl_fill_beat <= (others => '"'"'0'"'"'); end if;"}' ;;
+    # W4U is W4's first (null) form, kept ONLY as the metavalue guard's tooth (2026-12-05): the odd
+    # beats of tp_link's TX RAM stay 'U' and reach the lanes, so the guard must be its first kill.
+    W4U) echo '{"W4": "          null;"}' ;;
     W5) echo '{"W5": "        role_l <= '"'"'0'"'"';"}' ;;
     W6) echo '{"W6": "  constant WIN  : natural := 0;"}' ;;
     W7) echo '{"W7": "              peer := role_l;"}' ;;
@@ -90,9 +93,24 @@ row() {    # row <tag> <mutant> <generics> <expected> <desc>
     [ "$res" = SURVIVED ] && res=PASS
   fi
   [ "$res" = "$exp" ] || { ok=MISMATCH; NMIS=$((NMIS+1)); }
-  printf '%-6s %-5s %-18s %-9s expected %-9s %s  %s\n' "$tag" "$m" "${gen:--}" "$res" "$exp" "$ok" "$desc"
+  # NEED (optional, set on the row's call): the row's FIRST error line must contain this text,
+  # i.e. the declared kill is attributed to that check and not to anything that fired earlier.
+  if [ -n "${NEED:-}" ] && [ "$ok" = OK ]; then
+    if ! grep -aE "\((report|assertion) error\)" "$log" | head -1 | grep -aqF "$NEED"; then
+      ok=MISMATCH; NMIS=$((NMIS+1))
+    fi
+  fi
+  # the metavalue guard (sim/tp_link_chan_model.vhd): count its reports in every row.  Only a row
+  # declared as the guard's tooth (NEED names the guard) may show one; on any other row a metavalue
+  # on a CRC input is a MISMATCH whatever the outcome (the 'U' audit, 2026-12-05).
+  local nmeta=0
+  [ -f "$log" ] && nmeta=$(grep -acF "CRC input metavalue" "$log")
+  if [ "$nmeta" != 0 ] && [ "${NEED:-}" != "CRC input metavalue" ] && [ "$ok" = OK ]; then
+    ok=MISMATCH; NMIS=$((NMIS+1))
+  fi
+  printf '%-6s %-5s %-18s %-9s expected %-9s %-8s meta=%-3s %s\n' "$tag" "$m" "${gen:--}" "$res" "$exp" "$ok" "$nmeta" "$desc"
   if [ -f "$log" ]; then
-    grep -aE "report error" "$log" | sed 's/^.*(report error): //' | head -3 | sed 's/^/           first kill: /'
+    grep -aE "(report|assertion) error" "$log" | sed -E 's/^.*\((report|assertion) error\): //' | head -3 | sed 's/^/           first kill: /'
   fi
 }
 
@@ -132,9 +150,17 @@ row C125 NONE "-gCLK_MHZ=125"                  PASS     "C1-C5 at clk_core 125 M
 # ACK chunk to die 1 for 2 x T_RTO from its first ARGX send in C1, so die 1 sends > NPOS ARGX frames
 # in C1 whatever the timing (the bench's C1 sentinel checks it).  The old exact check must fail there
 # and the bound must not.
+# X200's first premise (the old exact check PASSES at 200 MHz) was the same class: it held only
+# because C2's faults happened not to cost die 1 an ARGX resend at 200.  Now (2026-12-05) X200 is
+# X125's forced loss at the default 200 MHz: the old exact check fails at either clock once an ARGX
+# ack is lost, so the 125/200 difference was never a clock property.  NEED: each X row's FIRST
+# error is C1's exact check on die 1 (the forced loss), not a count from C2's random faults.
+NEED="C1 clean 4x4: die 1 page c_argx_tx" \
 row X125 NONE "-gCLK_MHZ=125 -gARGX_EXACT=1 -gARGX_LOSE=1" KILLED "125 MHz, OLD exact c_argx_tx check, die 1's first ARGX ack forced lost in C1"
 row L125 NONE "-gCLK_MHZ=125 -gARGX_LOSE=1"   PASS     "125 MHz, the bound, die 1's first ARGX ack forced lost in C1 (the dropped ACKs are counted)"
-row X200 NONE "-gARGX_EXACT=1"                 PASS     "C1-C5 at 200 MHz with the OLD exact check (it passed there)"
+NEED="C1 clean 4x4: die 1 page c_argx_tx" \
+row X200 NONE "-gARGX_EXACT=1 -gARGX_LOSE=1"   KILLED   "200 MHz, OLD exact c_argx_tx check, die 1's first ARGX ack forced lost in C1"
+row L200 NONE "-gARGX_LOSE=1"                  PASS     "200 MHz, the bound, die 1's first ARGX ack forced lost in C1"
 # 2026-12-05 SOAK pacing (rtl/tp_card_link.vhd header, PACING): C8 runs SOAK with die 1's clk_core
 # SLOWF (3) times slower.  W10 removes the pacing (the source taps k+1 without waiting for the peer's
 # k; only the 2-deep arm queue bounds it): die 1 then receives die 0's k+2 while it still holds k and
@@ -143,5 +169,9 @@ row W10  W10 ""                                KILLED   "SOAK pacing removed"
 row W10b W10 "-gCHECK_MASK=479"                KILLED   "W10 with the SOAK counters (bit 5) off: C8's protocol check (bit 3) still kills it"
 row S10  W10 "-gCHECK_MASK=479 -gSLOWF=1"      SURVIVED "CONTROL W10, bit 5 off, C8 at equal clocks: the slow die is what exposes the protocol error"
 row A10  W10 "-gCHECK_MASK=471"                SURVIVED "ATTR W10 with bits 3 and 5 off"
+# 2026-12-05 'U' audit: the metavalue guard (sim/tp_link_chan_model.vhd) fires on W4U, as its FIRST
+# error, before any bench check runs; every other row must show meta=0 (row() enforces it).
+NEED="CRC input metavalue" \
+row U4   W4U ""                                KILLED   "TOOTH: odd beat never written ('U' on the lanes): the metavalue guard"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]
