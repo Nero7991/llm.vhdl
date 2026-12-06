@@ -1678,3 +1678,15 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   ~3.4 GB): `JCCARD_TP_LINK cores=8`, `JCCARD_TP_LINK face=36`, validate_bd_design passed,
   `FK33_UNCONNECTED count=0`, `JCCARD_BD_TCL_DONE`, `JCCARD_WRAPPER_PORTS_OK`, `JCCARD_BD_DONE`.
   Remaining validation warnings: five "incomplete address path" (also in jccard_tp1b), none on aurtp.
+- MEASURED (GHDL 1.0 --jobs 1, git-archive snapshot of f0923d86 = b917b21f + these files;
+  tp_link / tp_card_link / chan model identical to 7b7e5e61; scratch/tp1/uaudit): `--only
+  tb_tp_link` OVERALL PASS 4 (190 / 87 / 99 / 50 checks); `--only tb_tp_card_link` PASS 1 (135);
+  `--only tb_jc_tp_top` PASS 1 (71); `--only tb_llama_top_pair3` PASS 1 (the guard reaches it).
+  mutate_tp_link.sh rows=39 mismatches=0 (A1 SURVIVED; M17, M17e, M17_7 KILLED; A10, A11, M17_1l
+  SURVIVED; MU KILLED by the guard, meta=6; meta=0 on every other row).  mutate_tp_card_link.sh
+  rows=33 mismatches=0 (X125, X200 KILLED, first kill C1 die 1 c_argx_tx 6 = 4; L125, L200 PASS;
+  U4 KILLED by the guard, meta=24; meta=0 on every other row).  Every outcome as declared.
+- HEAD moved to fa155a0f during the runs (jc_tp_top.vhd, tb_jc_tp_top.vhd, hw/jc/* changed; no
+  file in the tp_link / tp_card_link closure): `--only tb_jc_tp_top` re-run on its snapshot PASS 1
+  (checks=88).
+- Debugging record: docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md (addendum).

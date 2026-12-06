@@ -102,3 +102,63 @@ if (crc(0) xor b) = '1' then c := c xor x"EDB88320"; end if;
 
 - Other benches whose mutants leave 'U' on a CRC path (tb_tp_link's M rows) were not audited.
 - X200 (old exact ARGX count at 200 MHz, PASS) still rests on a fault-dependent count in C2.
+
+## Addendum 2026-12-05 (the 'U' audit): X200, every mutant, a guard on the lanes
+
+Answer: no mutant in sim/mutate_tp_link.sh or sim/mutate_tp_card_link.sh other than the old W4
+puts a metavalue on a CRC input; this is now enforced, not argued.  sim/tp_link_chan_model.vhd
+reports at severity error ("CRC input metavalue") any accepted lane beat with a bit that is not
+'0'/'1' (`is_x`).  Every accepted beat is a CRC input of tp_link (header and payload beats; the
+trailer beat is the CRC), and the receiving end gets only what the sender presented (bursts flip
+bits, replay copies), so one check at the channel input covers both ends in every bench that uses
+the model (tb_tp_link, _2l, _7l, _full, tb_tp_card_link, tb_llama_top_pair3).  Both mutation
+scripts print `meta=N` per row and make any row other than a declared tooth with N > 0 a MISMATCH.
+
+Procedure:
+1. Read every substitution (both scripts).  Only conditions, constants and defined assignments; M9
+   and M12 change tp_link's RX read port (downstream of the RX CRC, not fed back to a TX lane); W2
+   copies possibly-unwritten tp_link RX RAM words into the card's rxm (not a CRC input).  Reading
+   cannot exclude a control mutant that makes the TX read never-filled RAM, hence step 3.
+2. Teeth for the guard: MU (tp_link M11's anchor with ACK header word 6 := 'U') and U4 (W4's old
+   `null;` form).  Both carry NEED="CRC input metavalue": the guard must be the row's FIRST error.
+3. Ran both tables in full from git-archive snapshots, guard on in every row.
+4. X200: same class as the old X125 (a resend count from C2's random faults).  Now X125's forced
+   loss at 200 MHz (`-gARGX_EXACT=1 -gARGX_LOSE=1`, KILLED) with L200 (bound, PASS); both X rows
+   carry NEED="C1 clean 4x4: die 1 page c_argx_tx" so a C2 random kill cannot stand in.
+
+Evidence (snapshot of f0923d86, scratch/tp1/uaudit/mut2/mutate_20261205_211052_75095 and
+mutate_20261205_215337_215299; tp_link / tp_card_link RTL identical to 7b7e5e61):
+
+```
+mutate_tp_link.sh       rows=39 mismatches=0   meta=0 on every row but MU (meta=6)
+MU   KILLED  first kill: tp_link_chan_model: CRC input metavalue: accepted lane beat 00000000XXXXXXXX (beat 3 of frame 7618, metavalue beats 1)
+mutate_tp_card_link.sh  rows=33 mismatches=0   meta=0 on every row but U4 (meta=24)
+U4   KILLED  first kill: tp_link_chan_model: CRC input metavalue: accepted lane beat XXXXXXXXXXXXXXXX (beat 5 of frame 3, metavalue beats 1)
+X125 KILLED  first kill: tb_tp_card_link: C1 clean 4x4: die 1 page c_argx_tx 6 = 4
+X200 KILLED  first kill: tb_tp_card_link: C1 clean 4x4: die 1 page c_argx_tx 6 = 4
+L125 PASS    L200 PASS
+```
+
+Same brief, second part (tp_link_bench): A1's C9 cut sentinel was timing-dependent (the stall
+record's addendum); C9's cut is now forced (B's RX-only down raised inside one of A's DATA frames,
+SENTINEL "the forced cut fired").  A1 SURVIVED (dev run: C9 cut=16, hb=0).  New case D6 (2l / 7l):
+bench-built ARGX frames on 2-3 of B's RX lanes, trailers in one cycle, against the old lane-ordered
+rule; M17 (lower-lane comparison removed) KILLED by "D6 S1 ... frames taken 2 = the lane-ordered
+rule's 1", M17e (strict) KILLED by "D6 S2 equal keys frames taken 2 = ... 1".  The D6 sentinel's
+teeth (bench copies only): lane 1's CRC flipped -> "(1 decided, 1 cycles with a change, crc 1)";
+lane 1 one cycle late -> "(2 decided, 2 cycles with a change, crc 0)".
+
+Measured and REJECTED (do not retry):
+- "Some other mutant also feeds 'U' into a CRC": REJECTED for all 37 non-tooth mutant/bench rows
+  run (meta=0 on each).  Rows that are KILLED stop at their kill; the guard covers them only up to
+  it.
+
+Traps hit:
+- The guard prints 'U' as X (to_hstring); the count line is the reliable signal, not the hex.
+- A killed row's log is the evidence only up to the kill; a metavalue after a failure severity
+  stop is not seen.
+
+Open, not answered:
+- The guard sees lane beats only.  A metavalue that enters tp_link's TX CRC accumulator and is then
+  dropped with its frame (TX lane down mid-frame) is not checked; it never reaches a receiver.
+- mutate_tp1.sh and other benches' mutation scripts were not audited (out of scope).
