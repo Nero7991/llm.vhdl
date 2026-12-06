@@ -33,7 +33,7 @@
 #       TPCL_OUT    output directory (checkpoints, reports)
 #       TPCL_TAG    run tag (default base)
 #       TPCL_PART   default xcvu35p-fsvh2104-2L-e
-#       TPCL_PERIOD clk_core period in ns (default 5.000 = 200 MHz; 8.000 = the card's 125 MHz);
+#       TPCL_PERIOD clk_core period in ns (default 8.000 = the card's 125 MHz; 5.000 = 200 MHz);
 #                   CYC_PER_US follows it.  The gate is defined at 8.000 ns (125 MHz) only.
 #       TPCL_IMPL   default | explore.  explore = the card's -impl explore directives
 #                   (hw/jc/card/build_card.tcl): opt ExploreWithRemap, place ExtraTimingOpt,
@@ -54,7 +54,7 @@ set ronly [envor TPCL_REPORT_ONLY 0]
 set fsyn  [envor TPCL_FROM_SYNTH 0]
 set impl  [envor TPCL_IMPL default]
 if {$impl ni {default explore}} { error "TPCL_ABORT: TPCL_IMPL '$impl' is not default or explore" }
-set PC [envor TPCL_PERIOD 5.000]
+set PC [envor TPCL_PERIOD 8.000]
 set CYC [expr {int(round(1000.0 / $PC))}]
 set PL 6.206
 set NCORE 8
