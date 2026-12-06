@@ -1631,3 +1631,50 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   rows, 0 mismatches, meta=0 except MU; A1 SURVIVED.  mutate_tp_card_link.sh as declared above (33
   rows, 0 mismatches).  Gate: --only tb_tp_link OVERALL PASS 4, --only tb_tp_card_link PASS 1,
   --only tb_jc_tp_top PASS 1, --only tb_llama_top_pair3 PASS 1.
+
+## 2026-12-05 (BD-fix agent): jccard_tp3a refused at the BD, gt_txpolarity unconnected on the aurtp cores
+
+- Cause: `gt_txpolarity` is in hw/jc/link/aurora_ties.py MAPPED (the PP card drives it from tok), so
+  gen_jc_card.py tp_core_lines' tie loop skipped it and nothing connected it; the BD's own oracle
+  refused (`JCCARD_TP_LINK FAIL: aurtp0 inputs with no net: gt_txpolarity`, jccard_tp3a.run.log:53).
+  The stale generator comment "gt_txpolarity 0 on all eight" described a tie that was never emitted.
+- Enumeration (MEASURED: Task 7's generated stubs, scratch/tp1/t7/ipgen/out/.../aur_y2_sl{1,0}_stub.vhdl;
+  SL1 45 inputs, SL0 50 at drp_mode as generated, s_axi_* absent on the BD cell at drp_mode Disabled):
+  every input is tied from aurora_ties (gt_txdiffctrl 11000, gt_txpostcursor / gt_txprecursor 00000,
+  the ZERO_OK set: gt_eyescanreset, gt_eyescantrigger, gt_pcsrsvdin, gt_rxbufreset, gt_rxcdrhold,
+  gt_rxdfelpmreset, gt_rxlpmen, gt_rxpcsreset, gt_rxpmareset, gt_rxprbscntreset, gt_rxprbssel,
+  gt_rxrate, gt_txinhibit, gt_txpcsreset, gt_txpmareset, gt_txprbsforceerr, gt_txprbssel, power_down,
+  gt_rxcdrovrden_in), connected (init_clk from gtgclk, tx/rx_reset_pb and pma_init from tpl, the SL0
+  cores' refclk1_in / user_clk / sync_clk / mmcm_not_locked / gt_qpll*_quad1 from their quad's SL1
+  core) or an interface member (GT_DIFF_REFCLK1, GT_SERIAL_RX, USER_DATA_S_AXIS_TX).  The ONLY open
+  input was gt_txpolarity, on all eight cores.
+- Ruling: gt_txpolarity is driven per core from a new tpl host register TXPOL (0x048, RW, bits 7:0,
+  bit k = core k = GT channel 2k), synchronised into core k's own user clock (gpol[k].tpol_s, two
+  ASYNC_REG stages), reset 0.  Why: the MEASURED lane map (2026-12-04_jc-lane-map-after-cap-rework)
+  runs all eight lanes error-free or at ~1e-6 at polarity 0 on both dies, so one image serves both
+  roles at reset 0; a register (not a tie) lets the host invert a lane after a board change without
+  a rebuild, and it is per die by construction.  The BD refuses if aurora_cfg.tcl JC_TP_CORES'
+  txpol column ever leaves 0 (new proc jc_tp_txpol_mask), the PP card's TXPOL_MASK pattern.  Cost if
+  wrong: one register and eight 2-FF synchronisers.
+- Timing: jlk_tp_cdc bounds `${pre}gpol?k?.tpol_s_reg*` from aclk at the user period, jlk_tp_allowed
+  lists it; build_card.tcl's floor is now 8 x 10 + 2 bounds.  NOT executed (needs a netlist).
+- Host: jc_tp3.py REG TXPOL / RW / TXPOL_RESET 0; snapshot records TXPOL; configure(txpol=None) leaves
+  it as it is unless given; soak and relink take `--txpol DIE=MASK` (relink writes it before the
+  reset).  tp3_sim.rtl_map reads the reset from the declaration and the arst branch; compare()
+  refuses a mismatch.
+- MEASURED: tb_jc_tp_top (GHDL --jobs 1, snapshot scratch/tp1/bdfix/snap) PASS checks=88 (was 71),
+  four quad user clocks; mutants T1 reset 1, T2 no synchroniser, T3 every core on core 0's clock,
+  T4 core 5 from bit 4, T5 write ignored, T6 core 3 tied 0: all KILLED by the TXPOL checks.  A
+  one-stage synchroniser is NOT distinguishable by the bench (depth is not value-observable).
+  pytest hw/jc/card 594 pass (new: every-input coverage oracle with attribution control naming
+  exactly aurtp0..7/gt_txpolarity on the pre-fix BD; SL0 stub coverage, tooth: sync_clk dropped from
+  TP_SHARE KILLED; TXPOL wiring + tclsh refusal tooth; CDC names), hw/jc/host 142 pass (teeth: RTL
+  reset 1, read decode removed, header address shifted, tool reset changed), tools/jc 845 pass.
+  Existing hash pins pass (no levers-off or JC_TP_LEVERS-only byte changed).  Elaboration row
+  j_tptop (Vivado -rtl, cap 11G read back 11811160064): PASS, 36 s, 2821 MB.
+- MEASURED BD-only (build_card.tcl bd_only on a copy of jccard_tp3a's src with the five changed files
+  overlaid, jc_card_bd.tcl regenerated from its GENSTAMP: diff = the TXPOL check, eight connects, the
+  comment; xdc / top / model package byte-identical; MemoryHigh 11G read back 11811160064, peak
+  ~3.4 GB): `JCCARD_TP_LINK cores=8`, `JCCARD_TP_LINK face=36`, validate_bd_design passed,
+  `FK33_UNCONNECTED count=0`, `JCCARD_BD_TCL_DONE`, `JCCARD_WRAPPER_PORTS_OK`, `JCCARD_BD_DONE`.
+  Remaining validation warnings: five "incomplete address path" (also in jccard_tp1b), none on aurtp.

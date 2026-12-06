@@ -20,7 +20,7 @@ rtl/tp_link.vhd's (the histogram edges); test_jc_tp3.py parses those files and a
 module's tables equal them, with a shifted-address mutant that must fail.
 
 status  read-only.  Per die: the register page (ID, GEN, ROLE, EPOCH, masks, CORE_RST, timers in
-        cycles and us, ROW_BASE, STATUS decoded, DIV_KEY, LINK) and the counter page decoded.
+        cycles and us, ROW_BASE, STATUS decoded, DIV_KEY, LINK, TXPOL) and the counter page decoded.
         Lines: ^JCTP3_STATUS die=D ..., ^JCTP3_LINK_OK / ^JCTP3_LINK_DOWN die=D ... (with --die2 the
         lanes that must be up are the pair's a run will configure: --die role 0, --die2 role 1,
         --ab-mask / --ba-mask; with one die, its own ROLE and masks), and ^JCTP3_STATUS_OK or
@@ -45,14 +45,17 @@ soak    S1-S3: the engine idle, tp_card_link's SOAK mode on both dies (PRBS-31 m
         telemetry; never part of the verdict).  ^JCTP3_SOAK_PASS / ^JCTP3_SOAK_FAIL <why>.
         --core-rst DIE=MASK holds those cores in reset for the whole soak (S3: die A's RX cores);
         --pulse-core DIE=MASK@AT+FOR sets them AT seconds into each run and releases them FOR
-        seconds later (S2).
+        seconds later (S2).  --txpol DIE=MASK writes that die's TXPOL (bit k inverts core k's TX
+        polarity, GT channel 2k) in each run's configuration; without it TXPOL is left as it is (reset
+        0, the MEASURED lane map's polarity on all eight lanes, or a relink --txpol value).
 relink  per-core resets.  --cores MASK on each named die: CORE_RST |= MASK, --hold-s, then
         CORE_RST &= ~MASK (--hold leaves them set; --release only clears).  --all: the Aurora
         reset of every core (CTRL LINK_RST|PMA_INIT 2 s, LINK_RST 1 s, then clear; SOAK kept),
         jc_relink.py's 2026-12-03 sequence on this page.  Then polls each die's LINK until the
         lanes are up (--wait-s): with --die2 the pair's lanes as in `status`, with one die the
         lanes its own ROLE and masks name.  ^JCTP3_RELINK_DONE / _HELD / _FAIL.
-        Refused (nothing written) on a die whose token loop is RUNNING unless --force.
+        Refused (nothing written) on a die whose token loop is RUNNING unless --force.  --txpol
+        DIE=MASK writes (and reads back) that die's TXPOL first, so the reset retrains on it.
 
 A broker client like tools/jc/jc_loop.py (one client at a time).  NO direct hardware access: a
 real run drives the card and is the main session's or Oren's (CLAUDE.md).
@@ -69,9 +72,14 @@ import jc_loop as L  # noqa: E402
 TP_BASE = 0x30000
 REG = dict(ID=0x000, GEN=0x004, CTRL=0x008, ROLE=0x00C, EPOCH=0x010, TX_EN=0x014, RX_EN=0x018,
            CORE_RST=0x01C, T_HB=0x020, T_RTO=0x024, T_FATAL=0x028, SOAK_N=0x02C, ROW_BASE=0x030,
-           STATUS=0x034, DIV_KEY=0x038, CP_ADDR=0x03C, CP_DATA=0x040, LINK=0x044)
+           STATUS=0x034, DIV_KEY=0x038, CP_ADDR=0x03C, CP_DATA=0x040, LINK=0x044, TXPOL=0x048)
 RW = frozenset(["CTRL", "ROLE", "EPOCH", "TX_EN", "RX_EN", "CORE_RST", "T_HB", "T_RTO", "T_FATAL",
-                "SOAK_N", "ROW_BASE", "CP_ADDR"])
+                "SOAK_N", "ROW_BASE", "CP_ADDR", "TXPOL"])
+# TXPOL (bit k = core k's gt_txpolarity, GT channel 2k) resets to 0: the MEASURED lane map
+# (docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md) is polarity 0 on all eight lanes and
+# both dies.  configure() leaves TXPOL as it is (the reset, or what `relink --txpol` set) unless
+# given a value (soak --txpol DIE=MASK); every snapshot records it.
+TXPOL_RESET = 0
 ID_MAGIC = 0x54503301                     # ID_V: "TP", 3, version 1
 CTRL_BIT = dict(START=0, SOAK=1, LINK_RST=2, PMA_INIT=3)
 STATUS_BIT = dict(running=0, ready=1, fatal=2, peer_abort=3, proto_err=4, ord_err=5, wrap_err=6,
@@ -248,7 +256,7 @@ def snapshot(tp, role=None, with_page=True, intent=None):
     be configured: after a reset both dies read ROLE 0)."""
     r = {k: tp.rd(k) for k in ("ID", "GEN", "CTRL", "ROLE", "EPOCH", "TX_EN", "RX_EN", "CORE_RST",
                                "T_HB", "T_RTO", "T_FATAL", "SOAK_N", "ROW_BASE", "STATUS", "DIV_KEY",
-                               "LINK")}
+                               "LINK", "TXPOL")}
     g = decode_gen(r["GEN"])
     rl = r["ROLE"] & 1 if role is None else role
     out = dict(die=tp.name, id_ok=r["ID"] == ID_MAGIC, id="%#010x" % r["ID"], gen=g, role=rl,
@@ -325,7 +333,8 @@ def pick_epoch(tps, want=None):
             return e
 
 
-def configure(tp, role, epoch, tx_en, rx_en, core_rst, timers, row_base, soak_n=0, soak=False):
+def configure(tp, role, epoch, tx_en, rx_en, core_rst, timers, row_base, soak_n=0, soak=False,
+              txpol=None):
     """Every configuration register written and read back, CTRL first (SOAK as asked, no START,
     LINK_RST / PMA_INIT released)."""
     tp.ctrl(CTRL_BIT_V("SOAK") if soak else 0)
@@ -340,6 +349,8 @@ def configure(tp, role, epoch, tx_en, rx_en, core_rst, timers, row_base, soak_n=
         tp.wr_check(k, timers[k])
     tp.wr_check("SOAK_N", soak_n, (1 << SOAK_N_BITS) - 1)
     tp.wr_check("ROW_BASE", row_base)
+    if txpol is not None:
+        tp.wr_check("TXPOL", txpol, 0xFF)
 
 
 def CTRL_BIT_V(*names):
@@ -482,14 +493,26 @@ def parse_core_opts(items, names, pulse):
     return out
 
 
-def soak_run(a, tps, gens, roles, masks, held, pulses, k):
+def parse_txpol(items, names):
+    """--txpol DIE=MASK -> {die: mask} (0..0xFF, bit k = core k's TX polarity)."""
+    out = {}
+    for it in items or ():
+        m = re.fullmatch(r"([^=]+)=(0x[0-9a-fA-F]+|\d+)", it)
+        if not m or m.group(1) not in names or not 0 <= int(m.group(2), 0) < 256:
+            raise ValueError("bad --txpol DIE=MASK %r (dies %s, mask 0..0xff)" % (it, ",".join(names)))
+        out[m.group(1)] = int(m.group(2), 0)
+    return out
+
+
+def soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols=None):
     """One soak run (fresh epoch); returns (snaps, why_or_None)."""
     epoch = pick_epoch(tps)
     for tp in tps:
         g = gens[tp.name]
         timers = timers_cycles(g["clk_mhz"], dict(T_HB=a.t_hb_us, T_RTO=a.t_rto_us, T_FATAL=a.t_fatal_us))
         configure(tp, roles[tp.name], epoch, masks[tp.name][0], masks[tp.name][1],
-                  held.get(tp.name, (0,))[0], timers, 0, a.positions, soak=True)
+                  held.get(tp.name, (0,))[0], timers, 0, a.positions, soak=True,
+                  txpol=(txpols or {}).get(tp.name))
     for tp in reversed(tps):
         start(tp, epoch, soak=True)
     print("jc_tp3: soak run %d epoch %d started (positions %d)" % (k, epoch, a.positions))
@@ -596,6 +619,7 @@ def cmd_soak(a, br):
     try:
         held = parse_core_opts(a.core_rst, names, False)
         pulses = parse_core_opts(a.pulse_core, names, True)
+        txpols = parse_txpol(a.txpol, names)
     except ValueError as e:
         print("JCTP3_SOAK_FAIL %s" % e)
         return 1
@@ -616,7 +640,7 @@ def cmd_soak(a, br):
     k = 0
     while True:
         k += 1
-        snaps, epoch, why = soak_run(a, tps, gens, roles, masks, held, pulses, k)
+        snaps, epoch, why = soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols)
         runs.append(snaps); epochs.append(epoch)
         if why:
             fail = "run %d (epoch %d): %s" % (k, epoch, why)
@@ -667,6 +691,11 @@ def lanes_up(tp, intent=None):
 def cmd_relink(a, br):
     names = [a.die] + ([a.die2] if a.die2 else [])
     tps = [Tp(br, n, a.tp_base) for n in names]
+    try:
+        txpols = parse_txpol(a.txpol, names)
+    except ValueError as e:
+        print("JCTP3_RELINK_FAIL %s; nothing was written" % e)
+        return 1
     for tp in tps:
         i = tp.rd("ID")
         if i != ID_MAGIC:
@@ -676,6 +705,9 @@ def cmd_relink(a, br):
             print("JCTP3_RELINK_FAIL die %s token loop is RUNNING (a reset mid-run drops it); --force to "
                   "reset anyway; nothing was written" % tp.name)
             return 1
+    for tp in tps:                                    # the new polarity first: the reset retrains on it
+        if tp.name in txpols:
+            tp.wr_check("TXPOL", txpols[tp.name], 0xFF)
     if a.all:
         keep = {tp.name: tp.rd("CTRL") & CTRL_BIT_V("SOAK") for tp in tps}
         for v, hold in ((CTRL_BIT_V("LINK_RST", "PMA_INIT"), 2.0), (CTRL_BIT_V("LINK_RST"), 1.0), (0, 0.0)):
@@ -728,6 +760,9 @@ def main(argv=None):
             p.add_argument("--json")
         p.add_argument("--ab-mask", type=num, default=0xF, help="die 0 TX_EN and die 1 RX_EN (with --die2)")
         p.add_argument("--ba-mask", type=num, default=0xF, help="die 1 TX_EN and die 0 RX_EN (with --die2)")
+        if name in ("soak", "relink"):
+            p.add_argument("--txpol", action="append",
+                           help="DIE=MASK: TXPOL (bit k = core k's TX polarity) on that die; default: left as is")
         if name == "soak":
             p.add_argument("--positions", type=int, default=1000, help="SOAK_N per run (0 = 65,536)")
             p.add_argument("--duration-s", type=float, default=0.0, help="repeat runs until this has elapsed")

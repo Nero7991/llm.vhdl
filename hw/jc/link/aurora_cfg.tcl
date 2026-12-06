@@ -171,6 +171,15 @@ proc jc_tp_aurora_config {k rate mode} {
     CONFIG.C_EXAMPLE_SIMULATION [expr {$mode eq "sim" ? "true" : "false"}]]
 }
 
+# jc_tp_txpol_mask -> JC_TP_CORES' TX polarity column as an integer, bit k = core k (the reset value
+# rtl/jc_tp_top.vhd's TXPOL register must have; the BD refuses when it is not that register's 0)
+proc jc_tp_txpol_mask {} {
+  global JC_TP_CORES
+  set m 0
+  dict for {k v} $JC_TP_CORES { if {[lindex $v 1]} { set m [expr {$m | (1 << $k)}] } }
+  return $m
+}
+
 # jc_tp_aurora_refclk obj k: C_REFCLK_SOURCE = MGTREFCLK0 of the core's own quad, set and read back
 proc jc_tp_aurora_refclk {obj k} {
   global JC_TP_CORES

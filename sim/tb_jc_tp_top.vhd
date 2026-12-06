@@ -14,6 +14,10 @@
 --      PMA_INIT raises aur_pma_init only.
 --   5. ROW_BASE drives tpl_row_base; LINK reads the per-core tx_up / rx_up inputs and core_rst_o;
 --      STATUS bit 8 / 9 / 10 and DIV_KEY read tpl_diverge, err_tp, gtg_locked and tpl_div_key.
+--   6. TXPOL (0x048, reset 0): bit k reaches exactly aur<k>_txpol (one-hot walk), through a
+--      synchroniser in core k's OWN user clock: with quad 2's clock (cores 4 and 5) stopped, a write
+--      of all ones moves every other core's pin and not those two; restarting it moves them.  The
+--      cores of each quad share one clock here as on the card (four clocks, distinct periods).
 -- Checks are counted in a variable; the verdict line is `TB_JC_TP_TOP PASS checks=<n>`.
 library ieee;
 use ieee.std_logic_1164.all;
@@ -45,9 +49,16 @@ architecture sim of tb_jc_tp_top is
   signal z1 : std_logic := '0';
   signal z64 : std_logic_vector(63 downto 0) := (others => '0');
   signal z8 : std_logic_vector(7 downto 0) := (others => '0');
+  signal tpol : std_logic_vector(7 downto 0);
+  type qb_t is array (0 to 3) of boolean;
+  signal qrun : qb_t := (others => true);
+  signal qclk : std_logic_vector(3 downto 0) := (others => '0');
 begin
   aclk <= not aclk after 2.5 ns when running else '0';
   init_clk <= not init_clk after 4 ns when running else '0';
+  gq : for q in 0 to 3 generate
+    qclk(q) <= not qclk(q) after (3100 + 200 * q) * 1 ps when running and qrun(q) else '0';
+  end generate;
 
   dut : entity work.jc_tp_top
     generic map(CLK_MHZ => CLK_MHZ, GADDR_W => 11, EXP_W => 16, TPNG => 8, CHUNK_BEATS => 4,
@@ -71,38 +82,38 @@ begin
       tpl_ax_rx_valid => open, tpl_ax_rx_key => open, tpl_ax_rx_val => open,
       tpl_ax_rx_idx => open, tpl_ax_rx_exp => open, tpl_row_base => row_base, tpl_fatal => open,
       tpl_diverge => diverge, tpl_div_key => div_key,
-      aur0_user_clk => init_clk, m_axis_tx0_tdata => open, m_axis_tx0_tkeep => open,
+      aur0_user_clk => qclk(0), m_axis_tx0_tdata => open, m_axis_tx0_tkeep => open,
       m_axis_tx0_tlast => open, m_axis_tx0_tvalid => open, m_axis_tx0_tready => z1,
       s_axis_rx0_tdata => z64, s_axis_rx0_tkeep => z8, s_axis_rx0_tlast => z1, s_axis_rx0_tvalid => z1,
-      aur0_tx_up => tx_up(0), aur0_rx_up => rx_up(0), aur0_reset_pb => rpb(0),
-      aur1_user_clk => init_clk, m_axis_tx1_tdata => open, m_axis_tx1_tkeep => open,
+      aur0_tx_up => tx_up(0), aur0_rx_up => rx_up(0), aur0_reset_pb => rpb(0), aur0_txpol => tpol(0),
+      aur1_user_clk => qclk(0), m_axis_tx1_tdata => open, m_axis_tx1_tkeep => open,
       m_axis_tx1_tlast => open, m_axis_tx1_tvalid => open, m_axis_tx1_tready => z1,
       s_axis_rx1_tdata => z64, s_axis_rx1_tkeep => z8, s_axis_rx1_tlast => z1, s_axis_rx1_tvalid => z1,
-      aur1_tx_up => tx_up(1), aur1_rx_up => rx_up(1), aur1_reset_pb => rpb(1),
-      aur2_user_clk => init_clk, m_axis_tx2_tdata => open, m_axis_tx2_tkeep => open,
+      aur1_tx_up => tx_up(1), aur1_rx_up => rx_up(1), aur1_reset_pb => rpb(1), aur1_txpol => tpol(1),
+      aur2_user_clk => qclk(1), m_axis_tx2_tdata => open, m_axis_tx2_tkeep => open,
       m_axis_tx2_tlast => open, m_axis_tx2_tvalid => open, m_axis_tx2_tready => z1,
       s_axis_rx2_tdata => z64, s_axis_rx2_tkeep => z8, s_axis_rx2_tlast => z1, s_axis_rx2_tvalid => z1,
-      aur2_tx_up => tx_up(2), aur2_rx_up => rx_up(2), aur2_reset_pb => rpb(2),
-      aur3_user_clk => init_clk, m_axis_tx3_tdata => open, m_axis_tx3_tkeep => open,
+      aur2_tx_up => tx_up(2), aur2_rx_up => rx_up(2), aur2_reset_pb => rpb(2), aur2_txpol => tpol(2),
+      aur3_user_clk => qclk(1), m_axis_tx3_tdata => open, m_axis_tx3_tkeep => open,
       m_axis_tx3_tlast => open, m_axis_tx3_tvalid => open, m_axis_tx3_tready => z1,
       s_axis_rx3_tdata => z64, s_axis_rx3_tkeep => z8, s_axis_rx3_tlast => z1, s_axis_rx3_tvalid => z1,
-      aur3_tx_up => tx_up(3), aur3_rx_up => rx_up(3), aur3_reset_pb => rpb(3),
-      aur4_user_clk => init_clk, m_axis_tx4_tdata => open, m_axis_tx4_tkeep => open,
+      aur3_tx_up => tx_up(3), aur3_rx_up => rx_up(3), aur3_reset_pb => rpb(3), aur3_txpol => tpol(3),
+      aur4_user_clk => qclk(2), m_axis_tx4_tdata => open, m_axis_tx4_tkeep => open,
       m_axis_tx4_tlast => open, m_axis_tx4_tvalid => open, m_axis_tx4_tready => z1,
       s_axis_rx4_tdata => z64, s_axis_rx4_tkeep => z8, s_axis_rx4_tlast => z1, s_axis_rx4_tvalid => z1,
-      aur4_tx_up => tx_up(4), aur4_rx_up => rx_up(4), aur4_reset_pb => rpb(4),
-      aur5_user_clk => init_clk, m_axis_tx5_tdata => open, m_axis_tx5_tkeep => open,
+      aur4_tx_up => tx_up(4), aur4_rx_up => rx_up(4), aur4_reset_pb => rpb(4), aur4_txpol => tpol(4),
+      aur5_user_clk => qclk(2), m_axis_tx5_tdata => open, m_axis_tx5_tkeep => open,
       m_axis_tx5_tlast => open, m_axis_tx5_tvalid => open, m_axis_tx5_tready => z1,
       s_axis_rx5_tdata => z64, s_axis_rx5_tkeep => z8, s_axis_rx5_tlast => z1, s_axis_rx5_tvalid => z1,
-      aur5_tx_up => tx_up(5), aur5_rx_up => rx_up(5), aur5_reset_pb => rpb(5),
-      aur6_user_clk => init_clk, m_axis_tx6_tdata => open, m_axis_tx6_tkeep => open,
+      aur5_tx_up => tx_up(5), aur5_rx_up => rx_up(5), aur5_reset_pb => rpb(5), aur5_txpol => tpol(5),
+      aur6_user_clk => qclk(3), m_axis_tx6_tdata => open, m_axis_tx6_tkeep => open,
       m_axis_tx6_tlast => open, m_axis_tx6_tvalid => open, m_axis_tx6_tready => z1,
       s_axis_rx6_tdata => z64, s_axis_rx6_tkeep => z8, s_axis_rx6_tlast => z1, s_axis_rx6_tvalid => z1,
-      aur6_tx_up => tx_up(6), aur6_rx_up => rx_up(6), aur6_reset_pb => rpb(6),
-      aur7_user_clk => init_clk, m_axis_tx7_tdata => open, m_axis_tx7_tkeep => open,
+      aur6_tx_up => tx_up(6), aur6_rx_up => rx_up(6), aur6_reset_pb => rpb(6), aur6_txpol => tpol(6),
+      aur7_user_clk => qclk(3), m_axis_tx7_tdata => open, m_axis_tx7_tkeep => open,
       m_axis_tx7_tlast => open, m_axis_tx7_tvalid => open, m_axis_tx7_tready => z1,
       s_axis_rx7_tdata => z64, s_axis_rx7_tkeep => z8, s_axis_rx7_tlast => z1, s_axis_rx7_tvalid => z1,
-      aur7_tx_up => tx_up(7), aur7_rx_up => rx_up(7), aur7_reset_pb => rpb(7),
+      aur7_tx_up => tx_up(7), aur7_rx_up => rx_up(7), aur7_reset_pb => rpb(7), aur7_txpol => tpol(7),
       aur_pma_init => pma);
 
   stim : process is
@@ -175,7 +186,8 @@ begin
       (16#028#, x"FFFFFFFF", std_logic_vector(to_unsigned(100000 * CLK_MHZ, 32))),  -- T_FATAL 100 ms
       (16#02C#, x"0001FFFF", x"00000000"),                                  -- SOAK_N
       (16#030#, x"FFFFFFFF", x"00000000"),                                  -- ROW_BASE
-      (16#03C#, x"000000FF", x"00000000"));                                 -- CP_ADDR
+      (16#03C#, x"000000FF", x"00000000"),                                  -- CP_ADDR
+      (16#048#, x"000000FF", x"00000000"));                                 -- TXPOL
   begin
     for i in 0 to 9 loop wait until rising_edge(aclk); end loop;
     arst <= '0';
@@ -191,6 +203,7 @@ begin
     -- 4a. resets held while the GTG MMCM is unlocked
     settle;
     chk(rpb = x"FF" and pma = '1', "resets while gtg unlocked: rpb " & to_hstring(rpb) & " pma " & std_logic'image(pma));
+    chk(tpol = x"00", "aur<k>_txpol at reset: " & to_hstring(tpol));
     expect(16#034#, x"00000000", "STATUS before START, gtg unlocked");
     gtg_locked <= '1';
     settle;
@@ -211,7 +224,7 @@ begin
     expect(16#024#, x"1122CC44", "byte-strobed T_RTO");
     wr(16#000#, x"FFFFFFFF");
     expect(16#000#, x"54503301", "ID after a write");
-    expect(16#048#, x"00000000", "unmapped 0x048");
+    expect(16#04C#, x"00000000", "unmapped 0x04C");
     expect(16#FFC#, x"00000000", "unmapped 0xFFC");
     -- 5. ROW_BASE drives tpl_row_base
     wr(16#030#, x"0001D880");                          -- 120,960 (die 1's first LM row)
@@ -251,6 +264,31 @@ begin
     expect(16#034#, x"00000700", "STATUS diverge / err_tp / gtg_locked");
     expect(16#038#, x"00012345", "DIV_KEY");
     diverge <= '0'; err_tp <= '0';
+
+    -- 6. TXPOL: bit k -> aur<k>_txpol only, synchronised in core k's own (quad) user clock
+    wr(16#048#, x"00000000");
+    settle;
+    chk(tpol = x"00", "TXPOL 0: tpol " & to_hstring(tpol));
+    for k in 0 to 7 loop
+      v := (others => '0'); v(k) := '1';
+      wr(16#048#, v);
+      settle;
+      chk(tpol = v(7 downto 0), "TXPOL bit " & integer'image(k) & ": tpol " & to_hstring(tpol));
+    end loop;
+    wr(16#048#, x"00000000");
+    settle;
+    qrun(2) <= false;                                  -- cores 4 and 5's clock stops
+    settle;
+    wr(16#048#, x"000000FF");
+    settle;
+    chk(tpol = x"CF", "TXPOL all ones, quad 2 clock stopped: tpol " & to_hstring(tpol));
+    qrun(2) <= true;
+    settle;
+    chk(tpol = x"FF", "TXPOL all ones, quad 2 clock restarted: tpol " & to_hstring(tpol));
+    expect(16#048#, x"000000FF", "TXPOL readback");
+    wr(16#048#, x"00000000");
+    settle;
+    chk(tpol = x"00", "TXPOL cleared: tpol " & to_hstring(tpol));
 
     -- 3. START: reads 0, starts the wrapper (running 0 -> 1)
     v := (others => '0');

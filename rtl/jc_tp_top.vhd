@@ -40,6 +40,12 @@
 --   0x03C CP_ADDR   RW  7:0, tp_card_link's counter page address
 --   0x040 CP_DATA   RO  the counter page word at CP_ADDR (tp_card_link's map)
 --   0x044 LINK      RO  7:0 tx_up per core, 15:8 rx_up per core, 23:16 core_rst_o
+--   0x048 TXPOL     RW  NCORE-1:0 TX polarity per core: bit k is core k's gt_txpolarity (GT channel
+--                       2k), through a two-register synchroniser in that core's user clock.  Reset 0:
+--                       the MEASURED lane map (docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md)
+--                       runs all eight lanes clean at polarity 0 on both dies, so one image serves
+--                       both roles; the register lets the host invert a lane without a rebuild.
+--                       aurora_cfg.tcl's JC_TP_CORES txpol column must read 0 (the BD refuses else).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -128,6 +134,7 @@ entity jc_tp_top is
     aur0_tx_up        : in  std_logic;
     aur0_rx_up        : in  std_logic;
     aur0_reset_pb     : out std_logic;
+    aur0_txpol        : out std_logic;
     -- core 1 (GT channel 2, quad 0)
     aur1_user_clk     : in  std_logic;
     m_axis_tx1_tdata  : out std_logic_vector(63 downto 0);
@@ -142,6 +149,7 @@ entity jc_tp_top is
     aur1_tx_up        : in  std_logic;
     aur1_rx_up        : in  std_logic;
     aur1_reset_pb     : out std_logic;
+    aur1_txpol        : out std_logic;
     -- core 2 (GT channel 4, quad 1)
     aur2_user_clk     : in  std_logic;
     m_axis_tx2_tdata  : out std_logic_vector(63 downto 0);
@@ -156,6 +164,7 @@ entity jc_tp_top is
     aur2_tx_up        : in  std_logic;
     aur2_rx_up        : in  std_logic;
     aur2_reset_pb     : out std_logic;
+    aur2_txpol        : out std_logic;
     -- core 3 (GT channel 6, quad 1)
     aur3_user_clk     : in  std_logic;
     m_axis_tx3_tdata  : out std_logic_vector(63 downto 0);
@@ -170,6 +179,7 @@ entity jc_tp_top is
     aur3_tx_up        : in  std_logic;
     aur3_rx_up        : in  std_logic;
     aur3_reset_pb     : out std_logic;
+    aur3_txpol        : out std_logic;
     -- core 4 (GT channel 8, quad 2)
     aur4_user_clk     : in  std_logic;
     m_axis_tx4_tdata  : out std_logic_vector(63 downto 0);
@@ -184,6 +194,7 @@ entity jc_tp_top is
     aur4_tx_up        : in  std_logic;
     aur4_rx_up        : in  std_logic;
     aur4_reset_pb     : out std_logic;
+    aur4_txpol        : out std_logic;
     -- core 5 (GT channel 10, quad 2)
     aur5_user_clk     : in  std_logic;
     m_axis_tx5_tdata  : out std_logic_vector(63 downto 0);
@@ -198,6 +209,7 @@ entity jc_tp_top is
     aur5_tx_up        : in  std_logic;
     aur5_rx_up        : in  std_logic;
     aur5_reset_pb     : out std_logic;
+    aur5_txpol        : out std_logic;
     -- core 6 (GT channel 12, quad 3)
     aur6_user_clk     : in  std_logic;
     m_axis_tx6_tdata  : out std_logic_vector(63 downto 0);
@@ -212,6 +224,7 @@ entity jc_tp_top is
     aur6_tx_up        : in  std_logic;
     aur6_rx_up        : in  std_logic;
     aur6_reset_pb     : out std_logic;
+    aur6_txpol        : out std_logic;
     -- core 7 (GT channel 14, quad 3)
     aur7_user_clk     : in  std_logic;
     m_axis_tx7_tdata  : out std_logic_vector(63 downto 0);
@@ -226,6 +239,7 @@ entity jc_tp_top is
     aur7_tx_up        : in  std_logic;
     aur7_rx_up        : in  std_logic;
     aur7_reset_pb     : out std_logic;
+    aur7_txpol        : out std_logic;
     aur_pma_init      : out std_logic);
 end entity;
 
@@ -278,6 +292,8 @@ architecture rtl of jc_tp_top is
   signal r_soak_n  : unsigned(16 downto 0) := (others => '0');
   signal r_row_base : std_logic_vector(31 downto 0) := (others => '0');
   signal r_cp_addr : unsigned(7 downto 0) := (others => '0');
+  signal r_txpol   : std_logic_vector(NCORE-1 downto 0) := (others => '0');
+  signal txpol_u   : std_logic_vector(NCORE-1 downto 0);
   signal cp_data   : std_logic_vector(31 downto 0);
 
   signal running, ready, fatal, peer_abort, proto_err, ord_err, wrap_err, soak_done : std_logic;
@@ -331,6 +347,7 @@ begin
         r_t_hb <= to_unsigned(2 * CLK_MHZ, 32); r_t_rto <= to_unsigned(20 * CLK_MHZ, 32);
         r_t_fatal <= to_unsigned(100000 * CLK_MHZ, 32); r_soak_n <= (others => '0');
         r_row_base <= (others => '0'); r_cp_addr <= (others => '0');
+        r_txpol <= (others => '0');
       else
         -- write: address and data in either order, one response
         if s_ctl_awvalid = '1' and aw_ok = '0' and bvalid = '0' then
@@ -370,6 +387,9 @@ begin
             when 15 =>
               d := merge(std_logic_vector(resize(r_cp_addr, 32)), w_d, sm);
               r_cp_addr <= unsigned(d(7 downto 0));
+            when 18 =>
+              d := merge(std_logic_vector(resize(unsigned(r_txpol), 32)), w_d, sm);
+              r_txpol <= d(NCORE-1 downto 0);
             when others => null;
           end case;
         end if;
@@ -401,6 +421,7 @@ begin
             when 16 => d := cp_data;
             when 17 => d(7 downto 0) := tx_up; d(15 downto 8) := rx_up;
                        d(23 downto 16) := core_rst_o;
+            when 18 => d(NCORE-1 downto 0) := r_txpol;
             when others => null;
           end case;
           rdata <= d;
@@ -461,6 +482,21 @@ begin
   end process;
   aur_pma_init <= i_pma;
 
+  -- TXPOL: per core, aclk -> that core's user clock (the GT's TXPOLARITY is in TXUSRCLK2); the
+  -- first stage tpol_s(0) is the crossing (jc_link_timing.tcl jlk_tp_cdc bounds gpol[k].tpol_s)
+  gpol : for k in 0 to NCORE-1 generate
+    signal tpol_s : std_logic_vector(1 downto 0) := "00";
+    attribute ASYNC_REG of tpol_s : signal is "TRUE";
+  begin
+    process(aur_clk(k)) is
+    begin
+      if rising_edge(aur_clk(k)) then
+        tpol_s <= tpol_s(0) & r_txpol(k);
+      end if;
+    end process;
+    txpol_u(k) <= tpol_s(1);
+  end generate;
+
   aur_clk(0) <= aur0_user_clk;
   m_axis_tx0_tdata <= tx_tdata(63 downto 0);
   m_axis_tx0_tkeep <= (others => '1');
@@ -473,6 +509,7 @@ begin
   tx_up(0) <= aur0_tx_up;
   rx_up(0) <= aur0_rx_up;
   aur0_reset_pb <= i_rpb(0);
+  aur0_txpol <= txpol_u(0);
   aur_clk(1) <= aur1_user_clk;
   m_axis_tx1_tdata <= tx_tdata(127 downto 64);
   m_axis_tx1_tkeep <= (others => '1');
@@ -485,6 +522,7 @@ begin
   tx_up(1) <= aur1_tx_up;
   rx_up(1) <= aur1_rx_up;
   aur1_reset_pb <= i_rpb(1);
+  aur1_txpol <= txpol_u(1);
   aur_clk(2) <= aur2_user_clk;
   m_axis_tx2_tdata <= tx_tdata(191 downto 128);
   m_axis_tx2_tkeep <= (others => '1');
@@ -497,6 +535,7 @@ begin
   tx_up(2) <= aur2_tx_up;
   rx_up(2) <= aur2_rx_up;
   aur2_reset_pb <= i_rpb(2);
+  aur2_txpol <= txpol_u(2);
   aur_clk(3) <= aur3_user_clk;
   m_axis_tx3_tdata <= tx_tdata(255 downto 192);
   m_axis_tx3_tkeep <= (others => '1');
@@ -509,6 +548,7 @@ begin
   tx_up(3) <= aur3_tx_up;
   rx_up(3) <= aur3_rx_up;
   aur3_reset_pb <= i_rpb(3);
+  aur3_txpol <= txpol_u(3);
   aur_clk(4) <= aur4_user_clk;
   m_axis_tx4_tdata <= tx_tdata(319 downto 256);
   m_axis_tx4_tkeep <= (others => '1');
@@ -521,6 +561,7 @@ begin
   tx_up(4) <= aur4_tx_up;
   rx_up(4) <= aur4_rx_up;
   aur4_reset_pb <= i_rpb(4);
+  aur4_txpol <= txpol_u(4);
   aur_clk(5) <= aur5_user_clk;
   m_axis_tx5_tdata <= tx_tdata(383 downto 320);
   m_axis_tx5_tkeep <= (others => '1');
@@ -533,6 +574,7 @@ begin
   tx_up(5) <= aur5_tx_up;
   rx_up(5) <= aur5_rx_up;
   aur5_reset_pb <= i_rpb(5);
+  aur5_txpol <= txpol_u(5);
   aur_clk(6) <= aur6_user_clk;
   m_axis_tx6_tdata <= tx_tdata(447 downto 384);
   m_axis_tx6_tkeep <= (others => '1');
@@ -545,6 +587,7 @@ begin
   tx_up(6) <= aur6_tx_up;
   rx_up(6) <= aur6_rx_up;
   aur6_reset_pb <= i_rpb(6);
+  aur6_txpol <= txpol_u(6);
   aur_clk(7) <= aur7_user_clk;
   m_axis_tx7_tdata <= tx_tdata(511 downto 448);
   m_axis_tx7_tkeep <= (others => '1');
@@ -557,4 +600,5 @@ begin
   tx_up(7) <= aur7_tx_up;
   rx_up(7) <= aur7_rx_up;
   aur7_reset_pb <= i_rpb(7);
+  aur7_txpol <= txpol_u(7);
 end architecture;

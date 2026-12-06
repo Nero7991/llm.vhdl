@@ -231,7 +231,8 @@ proc jlk_exc_audit {clk_a clk_u clk_i} {
 # user clock: txf (aclk -> user) and rxf (user -> aclk), each FIFO's Gray pointers and clear
 # handshake; and per core the reset synchronisers ut_rst_s / ur_rst_s (aclk -> user) and the status
 # levels s_t / s_r / s_o (user -> aclk), the same set sim/ooc_tp_card_link.tcl (Task 8) bounds.  The
-# cell's own i_rpb1 / i_pma1 cross aclk -> init_clk.  Each core's user clock is found from a register
+# cell's own i_rpb1 / i_pma1 cross aclk -> init_clk, and its TXPOL synchroniser gpol[k].tpol_s
+# (aclk -> core k's user clock, the gt_txpolarity drive; added 2026-12-05 after jccard_tp3a).  Each core's user clock is found from a register
 # it clocks (never by name: the gtg ECO re-derives the Aurora clocks, see jlk_src), and cores 2q and
 # 2q+1 must be on ONE clock (the SupportLevel-0 core takes its quad's user clock; MEASURED by IP
 # generation 2026-12-05).  Every bound datapath-only, the FIFO pointers also bus-skewed, at
@@ -298,6 +299,8 @@ proc jlk_tp_cdc {pre clk_a clks clk_i} {
     incr n [jlk_tp_bound "${c}.s_t_reg*" $cu $pa]
     incr n [jlk_tp_bound "${c}.s_r_reg*" $cu $pa]
     incr n [jlk_tp_bound "${c}.s_o_reg*" $cu $pa]
+    # the cell's TXPOL register into core k's user clock (rtl/jc_tp_top.vhd gpol)
+    incr n [jlk_tp_bound "${pre}gpol?${k}?.tpol_s_reg*" $clk_a $pu]
   }
   incr n [jlk_tp_bound "${pre}i_rpb1_reg*" $clk_a $pi]
   incr n [jlk_tp_bound "${pre}i_pma1_reg*" $clk_a $pi]
@@ -313,6 +316,7 @@ proc jlk_tp_allowed {pre {ncore 8}} {
       foreach r {wp_g_s1_reg* rp_g_s1_reg* clr_r_s1_reg* clr_a_s1_reg*} { lappend ok "${c}.${f}/$r" }
     }
     foreach r {ut_rst_s_reg* ur_rst_s_reg* s_t_reg* s_r_reg* s_o_reg*} { lappend ok "${c}.$r" }
+    lappend ok "${pre}gpol?${k}?.tpol_s_reg*"
   }
   return $ok
 }

@@ -1327,6 +1327,11 @@ def tp_core_lines(P, mhz, rate):
               % (w, cell),
               _c("%s/dout" % cell, "%s/%s" % (TOK_CELL, name))]
     L += [
+        "# TX polarity: tpl's TXPOL register (rtl/jc_tp_top.vhd, 0x048) drives each core's gt_txpolarity",
+        "# and resets to 0, the MEASURED lane map's polarity on all eight lanes and both dies.",
+        "if {[jc_tp_txpol_mask] != 0} {",
+        "  error \"JCCARD_TP_LINK FAIL: aurora_cfg.tcl JC_TP_CORES TX polarity mask is [jc_tp_txpol_mask], tpl's TXPOL resets to 0\"",
+        "}",
         "create_bd_cell -type module -reference %s %s" % (TP_MODULE, TP_CELL),
         "set_property -dict [list CONFIG.CLK_MHZ {%d} CONFIG.GADDR_W {%d}] [get_bd_cells %s]"
         % (mhz, tp_gaddr_w(P), TP_CELL),
@@ -1392,11 +1397,12 @@ def tp_core_lines(P, mhz, rate):
             _c("%s/aur%d_reset_pb" % (TP_CELL, k), "%s/tx_reset_pb" % cell),
             _c("%s/aur%d_reset_pb" % (TP_CELL, k), "%s/rx_reset_pb" % cell),
             _c("%s/aur_pma_init" % TP_CELL, "%s/pma_init" % cell),
+            _c("%s/aur%d_txpol" % (TP_CELL, k), "%s/gt_txpolarity" % cell),
         ]
     # every other Aurora input: ONE tie cell per port, on every core that has the pin
     L += ["# Every other Aurora input, tied from hw/jc/link/aurora_ties.py, one tie per port on every",
-          "# core that has the pin (the SL0 cores lack some); gt_txpolarity 0 on all eight (MEASURED",
-          "# lane map: polarity 0)."]
+          "# core that has the pin (the SL0 cores lack some).  gt_txpolarity is MAPPED (not tied):",
+          "# tpl/aur<k>_txpol above, the host's TXPOL register."]
     cells = " ".join(TP_AUR % k for k in range(TP_NCORE))
     for name, d, w in aurora_core_ports():
         if d != "in" or name in T.MAPPED or name.startswith("s_axi_"):

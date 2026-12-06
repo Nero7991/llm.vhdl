@@ -2227,6 +2227,106 @@ def test_tp_link_top_and_xdc_have_eight_cores_and_four_refclks():
     assert "[get_ports gt_refclk_clk_p]" not in on["xdc"]
 
 
+# ---- jccard_tp3a (2026-12-05) refused at the BD: "aurtp0 inputs with no net: gt_txpolarity" ----
+# gt_txpolarity is in aurora_ties.MAPPED (the PP card drives it from tok), so the tie loop skipped it
+# and nothing in tp_core_lines connected it.  The oracle below enumerates the Aurora core's inputs
+# (aurora_core_ports: the committed wrapper, generated from the IP's own stub) and requires every one
+# to be either tied (aurora_ties), driven by a connect line on EVERY core, or an interface member.
+_TP_INTF_IN = {"gt_refclk1_p", "gt_refclk1_n", "rxp", "rxn",
+               "s_axi_tx_tdata", "s_axi_tx_tkeep", "s_axi_tx_tlast", "s_axi_tx_tvalid"}
+# the Task 7 IP generation's SupportLevel 0 stub (scratch, not committed): read when present
+_SL0_STUB = ("/mnt/storage/fk33_builds/scratch/tp1/t7/ipgen/out/prj/aur.gen/sources_1/ip/aur_y2_sl0/"
+             "aur_y2_sl0_stub.vhdl")
+
+
+def _tp_core_open_inputs(tcl, ports, sl0=False):
+    """Per core k, the inputs of `ports` that no tie and no connect line in `tcl` drives."""
+    import importlib
+    T = importlib.import_module("aurora_ties")
+    share_in = [i for _, i in G.TP_SHARE]
+    bad = []
+    for k in range(8):
+        cell = G.TP_AUR % k
+        for name, d, w in ports:
+            if d != "in" or name in _TP_INTF_IN or name.startswith("s_axi_"):
+                continue
+            if name not in T.MAPPED and T.tie_value(name, w or 1, 1) is not None \
+                    and ("create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 tie_tp_%s\n" % name) in tcl:
+                continue
+            if re.search(r"^connect_bd_net \[get_bd_pins [\w/]+\] \[get_bd_pins %s/%s\]$" % (cell, name), tcl, re.M):
+                continue
+            if sl0 and k % 2 and any(re.fullmatch(i.replace("*", r"\w*"), name) for i in share_in):
+                continue
+            bad.append("%s/%s" % (cell, name))
+    return bad
+
+
+def test_tp_link_every_aurora_input_is_tied_or_connected_on_every_core():
+    sys.path.insert(0, os.path.join(REPO, "hw", "jc", "link"))
+    tcl = _outputs(_TPLON)["tcl"]
+    ports = G.aurora_core_ports()
+    assert "gt_txpolarity" in [n for n, d, _ in ports if d == "in"]
+    assert _tp_core_open_inputs(tcl, ports) == []
+    # attribution control: the pre-fix BD (no txpolarity connect) names exactly gt_txpolarity on all eight
+    pre = re.sub(r"^connect_bd_net \[get_bd_pins tpl/aur\d_txpol\] \[get_bd_pins aurtp\d/gt_txpolarity\]\n", "",
+                 tcl, flags=re.M)
+    assert pre != tcl
+    assert _tp_core_open_inputs(pre, ports) == ["aurtp%d/gt_txpolarity" % k for k in range(8)]
+
+
+@pytest.mark.skipif(not os.path.exists(_SL0_STUB), reason="Task 7's SupportLevel 0 stub not on this machine")
+def test_tp_link_sl0_stub_inputs_are_all_driven():
+    sys.path.insert(0, os.path.join(REPO, "hw", "jc", "link"))
+    stub = _read(_SL0_STUB)
+    ports = [(m.group(1), m.group(2), None if m.group(3) is None else abs(int(m.group(3)) - int(m.group(4))) + 1)
+             for m in re.finditer(r"^\s+(\w+) : (in|out) STD_LOGIC(?:_VECTOR \( (\d+) (?:downto|to) (\d+) \))?", stub, re.M)]
+    assert len([p for p in ports if p[1] == "in"]) == 50
+    tcl = _outputs(_TPLON)["tcl"]
+    # only the odd (SupportLevel 0) cores carry these pins; the even ones are the committed wrapper's
+    odd_open = [b for b in _tp_core_open_inputs(tcl, ports, sl0=True) if int(b[5]) % 2]
+    assert odd_open == [], odd_open
+
+
+def test_tp_link_txpol_register_drives_each_core_and_the_lane_table_must_match_its_reset():
+    tcl = _outputs(_TPLON)["tcl"]
+    jct = _read(os.path.join(REPO, "rtl", "jc_tp_top.vhd"))
+    for k in range(8):
+        assert tcl.count("connect_bd_net [get_bd_pins tpl/aur%d_txpol] [get_bd_pins aurtp%d/gt_txpolarity]\n"
+                         % (k, k)) == 1
+        assert re.search(r"^\s+aur%d_txpol\s+: out std_logic;" % k, jct, re.M), k
+    assert "tie_tp_gt_txpolarity" not in tcl
+    assert re.search(r"^--\s+0x048 TXPOL\s+RW\b", jct, re.M)
+    # the emitted refusal, run in tclsh against the real aurora_cfg.tcl: passes as committed, refuses
+    # a table with core 5 inverted (the tooth)
+    import subprocess
+    chk = tcl[tcl.index("if {[jc_tp_txpol_mask] != 0} {"):]
+    chk = chk[:chk.index("\n}\n") + 3]
+    src = "source %s\n" % os.path.join(REPO, "hw", "jc", "link", "aurora_cfg.tcl")
+    def run(pre):
+        s = src + pre + "if {[catch {\n" + chk + "} e]} { puts \"REFUSED $e\"; exit 1 }\nputs TXPOL_OK\n"
+        return subprocess.run(["tclsh"], input=s, capture_output=True, text=True)
+    ok = run("")
+    assert ok.returncode == 0 and "TXPOL_OK" in ok.stdout, (ok.stdout, ok.stderr)
+    r = run("dict set JC_TP_CORES 5 {10 1 0}\n")
+    assert r.returncode == 1 and "REFUSED JCCARD_TP_LINK FAIL" in r.stdout and "mask is 32" in r.stdout, r.stdout
+
+
+def test_tp_link_txpol_crossing_is_bounded_under_the_rtls_names():
+    # jc_tp_top's gpol[k].tpol_s (aclk -> core k's user clock) is bounded and allowed by name; the
+    # names must be the RTL's, and build_card's bound floor counts one TXPOL bound per core
+    jct = _read(os.path.join(REPO, "rtl", "jc_tp_top.vhd"))
+    assert re.search(r"^\s+gpol : for k in 0 to NCORE-1 generate\n\s+signal tpol_s : std_logic_vector\(1 downto 0\)",
+                     jct, re.M)
+    assert re.search(r"^\s+process\(aur_clk\(k\)\) is$", jct, re.M)
+    lt = _read(os.path.join(REPO, "hw", "jc", "link", "jc_link_timing.tcl"))
+    cdc = lt[lt.index("proc jlk_tp_cdc "):lt.index("proc jlk_tp_allowed ")]
+    alw = lt[lt.index("proc jlk_tp_allowed "):lt.index("proc jlk_tp_exc_audit ")]
+    assert 'incr n [jlk_tp_bound "${pre}gpol?${k}?.tpol_s_reg*" $clk_a $pu]' in cdc
+    assert 'lappend ok "${pre}gpol?${k}?.tpol_s_reg*"' in alw
+    bc = _read(os.path.join(HERE, "build_card.tcl"))
+    assert "if {$::tp_bounds < 8 * 10 + 2}" in bc
+
+
 def test_tp_link_refuses_idle_power():
     with pytest.raises(SystemExit) as e:
         G.tp_link(dict(_TPLON, JC_IDLE_PWR="1"))

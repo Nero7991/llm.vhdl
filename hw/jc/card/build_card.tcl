@@ -1057,8 +1057,8 @@ if {[catch {
   set _tpc [jlk_tp_clocks $CORE_TPL]
   set clk_i [jlk_clock_of_pin "${CORE_TPL}i_rpb1_reg*/C"]
   set ::tp_bounds [jlk_tp_cdc $CORE_TPL $aclk_clk $_tpc $clk_i]
-  # 8 cores x (4 pointer bounds + 5 level/reset bounds) + 2 init_clk bounds, the clears optional
-  if {$::tp_bounds < 8 * 9 + 2} { error "TP link bounds: $::tp_bounds applied, want >= [expr {8 * 9 + 2}]" }
+  # 8 cores x (4 pointer bounds + 5 level/reset bounds + 1 TXPOL) + 2 init_clk bounds, the clears optional
+  if {$::tp_bounds < 8 * 10 + 2} { error "TP link bounds: $::tp_bounds applied, want >= [expr {8 * 10 + 2}]" }
   puts "JCCARD_LINK_CDC_APPLIED post_opt_design tp_bounds=$::tp_bounds user_clocks=[llength [lsort -unique [lmap c $_tpc {get_property NAME $c}]]]"
   }
 } err]} { jcc_fail "link constraints: $err" }

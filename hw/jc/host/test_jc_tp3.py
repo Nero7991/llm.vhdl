@@ -71,6 +71,8 @@ def compare(t, m):
     if (t.EPOCH_BITS, t.SOAK_N_BITS, t.CP_ADDR_BITS) != (m["widths"]["epoch"], m["widths"]["soak_n"],
                                                        m["widths"]["cp_addr"]):
         bad.append("widths %s" % m["widths"])
+    if t.TXPOL_RESET != m["txpol_reset"]:
+        bad.append("TXPOL reset %r != RTL %r" % (t.TXPOL_RESET, m["txpol_reset"]))
     if t.N_EXCH_DEFAULT != m["top_generics"]["N_EXCH"]:
         bad.append("N_EXCH")
     ch = m["chan"]
@@ -135,6 +137,26 @@ def test_tooth_a_shifted_status_bit_in_the_rtl_decode_fails():
     mut = top.replace("d(8) := tpl_diverge", "d(11) := tpl_diverge", 1)
     assert mut != top
     assert any(b.startswith("STATUS") for b in compare(T, S.rtl_map(top_text=mut)))
+
+
+def test_tooth_txpol_reset_and_address():
+    # jccard_tp3a fix: TXPOL (0x048) is in the header and both decodes; its reset is the tool's
+    top = open(os.path.join(REPO, "rtl", "jc_tp_top.vhd")).read()
+    assert S.rtl_map()["txpol_reset"] == 0 and T.REG["TXPOL"] == 0x048 and "TXPOL" in T.RW
+    mut = top.replace("        r_txpol <= (others => '0');", "        r_txpol <= (others => '1');", 1)
+    assert mut != top
+    assert any(b.startswith("TXPOL reset") for b in compare(T, S.rtl_map(top_text=mut)))
+    mut = top.replace("            when 18 => d(NCORE-1 downto 0) := r_txpol;\n", "", 1)
+    assert mut != top
+    assert any(b.startswith("header offsets") for b in compare(T, S.rtl_map(top_text=mut)))
+    mut = top.replace("--   0x048 TXPOL     RW", "--   0x04C TXPOL     RW", 1)
+    assert mut != top
+    assert any(b.startswith("REG ") for b in compare(T, S.rtl_map(top_text=mut)))
+
+
+def test_tooth_txpol_reset_in_the_tool_fails(monkeypatch):
+    monkeypatch.setattr(T, "TXPOL_RESET", 0x01)
+    assert any(b.startswith("TXPOL reset") for b in compare(T, S.rtl_map()))
 
 
 def test_tooth_a_shifted_address_in_the_tool_fails(monkeypatch):
@@ -432,6 +454,29 @@ def test_soak_holds_and_pulses_core_resets(rig, tmp_path):
     b = [v for n, v in r.writes("B") if n == "CORE_RST"]
     assert b == [0, 1, 0], b                        # configure 0, held, released
     assert r.pages["B"].core_rst == 0 and r.pages["A"].core_rst == 0xF0
+
+
+def test_soak_writes_txpol_only_for_the_named_die(rig):
+    r = rig(pages=("soak", "soak"))
+    r.pages["A"].txpol = 0x10                       # e.g. a relink --txpol: left as it is
+    rc, out = r.run(*soak_args("--txpol", "B=0x24"))
+    assert rc == 0, out
+    assert [v for n, v in r.writes("A") if n == "TXPOL"] == []
+    assert [v for n, v in r.writes("B") if n == "TXPOL"] == [0x24]
+    assert r.pages["B"].txpol == 0x24 and r.pages["A"].txpol == 0x10
+    rc, out = r.run(*soak_args("--txpol", "B=0x100"))
+    assert rc == 1 and "bad --txpol" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+
+
+def test_relink_txpol_is_written_before_the_reset(rig):
+    r = rig()
+    rc, out = r.run("relink", "--die", "A", "--all", "--txpol", "A=0x81", "--time-scale", "0", "--wait-s", "1")
+    assert rc == 0, out
+    w = [n for n, _ in r.writes("A")]
+    assert w[0] == "TXPOL" and w[1:] == ["CTRL"] * 3, w
+    assert r.pages["A"].txpol == 0x81
+    rc, out = r.run("relink", "--die", "A", "--all", "--txpol", "C=1", "--time-scale", "0")
+    assert rc == 1 and "nothing was written" in (last(out, "JCTP3_RELINK_FAIL") or ""), out
 
 
 def test_relink_all_brings_dead_lanes_back(rig):

@@ -94,6 +94,12 @@ def rtl_map(rtl_dir=RTL, top_text=None):
     gens = dict(re.findall(r"^\s*(\w+)\s*:\s*positive\s*:=\s*(\d+);", top[:top.index("port(")], re.M))
     r["top_generics"] = {k: int(v) for k, v in gens.items()}
     r["top_consts"] = {k: int(v) for k, v in re.findall(r"constant (NCORE|N_TX|N_RX)\s*:\s*positive\s*:=\s*(\d+);", top)}
+    # TXPOL's reset: the declaration's initial value and the arst branch's, each (others => 'b')
+    tx = [re.search(r"signal r_txpol\s*:\s*std_logic_vector\(NCORE-1 downto 0\)\s*:=\s*\(others => '([01])'\);", top),
+          re.search(r"^\s+r_txpol <= \(others => '([01])'\);", top, re.M)]
+    bits = {m.group(1) for m in tx if m}
+    r["txpol_reset"] = ((1 << r["top_consts"].get("NCORE", 8)) - 1) * int(bits.pop()) \
+        if len(bits) == 1 and all(tx) else None
     # -- tp_card_link
     ch = dict(re.findall(r"^\s*(TX_CH0|RX_CH0|TX_CH1|RX_CH1)\s*:\s*tp_chan_arr\s*:=\s*\(([\d,\s]+)\)", tcl, re.M))
     r["chan"] = {k: tuple(int(x) for x in v.split(",")) for k, v in ch.items()}
@@ -163,6 +169,7 @@ class TpPage:
         r = s.m["reset_us"]
         s.t = dict(hb=r["hb"] * s.clk, rto=r["rto"] * s.clk, fatal=r["fatal"] * s.clk)
         s.soak_n = s.row_base = s.cp_addr = 0
+        s.txpol = s.m["txpol_reset"]
         s.lat = {k: 0 for k in s.sb}              # latched status signals by RTL name
         s.div_key = 0
         s.werr = 0
@@ -259,7 +266,7 @@ class TpPage:
                        | (s.pma << s.m["ctrl_bits"]["PMA_INIT"]),
                "ROLE": s.role, "EPOCH": s.epoch, "TX_EN": s.tx_en, "RX_EN": s.rx_en, "CORE_RST": s.core_rst,
                "T_HB": s.t["hb"], "T_RTO": s.t["rto"], "T_FATAL": s.t["fatal"], "SOAK_N": s.soak_n,
-               "ROW_BASE": s.row_base, "DIV_KEY": s.div_key, "CP_ADDR": s.cp_addr,
+               "ROW_BASE": s.row_base, "DIV_KEY": s.div_key, "CP_ADDR": s.cp_addr, "TXPOL": s.txpol,
                "LINK": None, "STATUS": None, "CP_DATA": None}[n]
         if n == "STATUS":
             s.on_status_read()
@@ -305,6 +312,8 @@ class TpPage:
             s.row_base = v & 0xFFFFFFFF
         elif n == "CP_ADDR":
             s.cp_addr = v & ((1 << w["cp_addr"]) - 1)
+        elif n == "TXPOL":
+            s.txpol = v & ((1 << s.ncore) - 1)
 
 
 class Proxy:
