@@ -192,6 +192,53 @@ def _desc_stride():
 
 DESC_STRIDE = _desc_stride()
 
+# THE IMAGE RECORD (hw/fk33/host/fk33_imgfp.py RECORD_BYTES, server/fk33_imglock.h
+# FK33_IMGLOCK_BYTES): 512 B at `desc_arena_base + desc_arena_bytes - 512`, the LAST
+# bytes of the descriptor arena.  Until 2026-12-05 the arena was sized at
+# align_up(jobs * stride, PAGE) with NO room for it, so whether a set had a record
+# slot was decided by page rounding: 311, 599, 607, 612 jobs left >= 512 B over and
+# 600 (TP phase 3 die 1) left 0, so record_addr refused and jc_side_image asserted
+# (docs/debugging/2026-12-05_tp3-die1-no-image-record-slot.md).  The reservation is
+# now jobs * stride + IMAGE_RECORD_BYTES, page-rounded (desc_arena_need), and
+# check_arenas FAILs a manifest whose declared arena cannot hold both.  Restated
+# here rather than imported because fk33_imgfp imports this module;
+# tools/test_image_record_slot.py pins the three copies equal.
+IMAGE_RECORD_BYTES = 512
+
+
+def desc_arena_need(n_jobs, stride=None):
+    """Bytes the descriptor arena reserves for `n_jobs`: the descriptors, then
+    the 512-byte image record, page-rounded.  THE ONE SIZING RULE."""
+    stride = DESC_STRIDE if stride is None else stride
+    return align_up(stride * n_jobs + IMAGE_RECORD_BYTES, PAGE)
+
+
+def record_slot_fail(hbm):
+    """None if the declared arena holds its declared descriptors AND the image
+    record after them, else the reason.  The same test as
+    fk33_imgfp.record_addr, stated on the hbm block alone."""
+    if "desc_arena_bytes" not in hbm:
+        return None
+    nbytes = int(hbm["desc_arena_bytes"])
+    jobs, stride = hbm.get("desc_arena_jobs"), hbm.get("desc_arena_stride")
+    if jobs is None or stride is None:
+        if nbytes < IMAGE_RECORD_BYTES:
+            return ("<A descriptor arena>: hbm.desc_arena_bytes %d is less than the "
+                    "%d-byte image record" % (nbytes, IMAGE_RECORD_BYTES))
+        return None
+    used = int(jobs) * int(stride)
+    if used + IMAGE_RECORD_BYTES > nbytes:
+        return ("<A descriptor arena>: NO IMAGE RECORD SLOT.  %d jobs x %d B = %d B of "
+                "descriptors in a %d B reservation leaves %d B, less than the %d-byte "
+                "image record at desc_arena_base + desc_arena_bytes - %d: writing it "
+                "would overwrite descriptor %d (fk33_imgfp.record_addr refuses, "
+                "jc_side_image asserts, pl_open finds no record).  Repack with "
+                "hbm_map.desc_arena_need's sizing."
+                % (int(jobs), int(stride), used, nbytes, nbytes - used,
+                   IMAGE_RECORD_BYTES, IMAGE_RECORD_BYTES,
+                   (nbytes - IMAGE_RECORD_BYTES) // int(stride)))
+    return None
+
 
 # ------------------------------------------------- the shape, scraped from RTL
 #
@@ -649,6 +696,11 @@ def check_arenas(mani, ncards=1):
     NOTE.  Returns (fails, notes)."""
     fails, notes = [], []
     hbm = mani.get("hbm") or {}
+    # THE IMAGE RECORD SLOT (2026-12-05).  Shape-independent, so it is checked
+    # before the shape lookup can return early.
+    rs = record_slot_fail(hbm)
+    if rs:
+        fails.append(rs)
     name, cfg = shape_of_manifest(mani)
     if cfg is None:
         notes.append(
@@ -1220,10 +1272,10 @@ def desc_arena(n_jobs, base=None, policy="allocate-below-host",
     if not n_jobs:
         return [], None
     stride = DESC_STRIDE if stride is None else stride
-    need = align_up(stride * n_jobs, PAGE)
+    need = desc_arena_need(n_jobs, stride)
     if base is None:
         if policy == "top-down":
-            base = align_down(HBM_TOP - stride * n_jobs, PAGE)
+            base = align_down(HBM_TOP - (stride * n_jobs + IMAGE_RECORD_BYTES), PAGE)
         elif policy in ("allocate-below-host", "below-host"):
             if host_floor is None:
                 # NO HOST BLOCKS MEANS NO FLOOR TO SIT UNDER.  A producer that
@@ -1551,11 +1603,12 @@ def plan(mani, desc_jobs=311, desc_base=None, policy="manifest",
         else:
             da = [Region("<A descriptor arena>", base, declared_bytes, "desc",
                          "manifest hbm.desc_arena_base", stack_of(base))]
-            need = align_up(DESC_STRIDE * desc_jobs, PAGE) if desc_jobs else 0
+            need = desc_arena_need(desc_jobs) if desc_jobs else 0
             if need > declared_bytes:
                 arena_fail = (
                     "<A descriptor arena>: the manifest reserves %d B but %d "
-                    "jobs at %d B/descriptor need %d B.  The reservation is in "
+                    "jobs at %d B/descriptor plus the 512-byte image record "
+                    "need %d B.  The reservation is in "
                     "the right place and TOO SMALL, so the tail of the program "
                     "would run past it into %s."
                     % (declared_bytes, desc_jobs, DESC_STRIDE, need,
