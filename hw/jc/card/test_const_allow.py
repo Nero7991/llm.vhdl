@@ -1,6 +1,7 @@
 """jccard_const_allow.tcl: every jccard2 constant input bit is allowed, and nothing else."""
 import os
 import subprocess
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALLOW = os.path.join(HERE, "jccard_const_allow.tcl")
@@ -84,3 +85,40 @@ def test_tp_card_narrows_job_index_to_bits_10_up():
         "puts [jcc_const_allowed {%s} %s]\n" % (p, t) for p, t in other)
     r = subprocess.run(["tclsh"], input=script, capture_output=True, text=True, check=True)
     assert [int(x) for x in r.stdout.split()] == [1] * len(other)
+
+
+TP3B = os.path.join(HERE, "testdata", "jccard_tp3b_netlist_const.txt")
+
+
+def _tplink(pins, call=True):
+    script = "source {%s}\n" % ALLOW + ("jcc_const_allow_tplink\n" if call else "") + "".join(
+        "puts [jcc_const_allowed {%s} %s]\n" % (p, t) for p, t in pins)
+    r = subprocess.run(["tclsh"], input=script, capture_output=True, text=True, check=True)
+    return [int(x) for x in r.stdout.split()]
+
+
+def test_tplink_allows_exactly_jccard_tp3b_measured_constants():
+    # MEASURED: jccard_tp3b's synthesized netlist refused these 90 inputs (JCCARD_NETLIST_CONST).
+    rows = [l.strip().rsplit(":", 1) for l in open(TP3B) if l.strip()]
+    assert len(rows) == 90
+    assert _tplink(rows) == [1] * 90
+    # attribution control: without jcc_const_allow_tplink every one of them is refused
+    assert _tplink(rows, call=False) == [0] * 90
+
+
+def test_tplink_refuses_near_misses():
+    bad = [("u_bd/jcc_i/card/tpl_rxm_wa[10]", "GROUND"),        # bit 10 carries 1024..1279
+           ("u_bd/jcc_i/card/tpl_ax_rx_key[24]", "GROUND"),     # inside KEY_W
+           ("u_bd/jcc_i/card/tpl_ax_rx_key[31]", "POWER"),      # wrong polarity
+           ("u_bd/jcc_i/tok/s_axis_rx_tdata[64]", "GROUND"),    # outside the port
+           ("u_bd/jcc_i/tok/s_axis_rx_tvalid", "POWER"),
+           ("u_bd/jcc_i/card/tpl_rxm_we", "GROUND"),            # a live tpl port
+           ("u_bd/jcc_i/tok/m_seam_rdata[0]", "GROUND")]
+    assert _tplink(bad) == [0] * len(bad)
+
+
+def test_tplink_is_called_only_under_the_tp_link_stamp():
+    t = open(os.path.join(HERE, "build_card.tcl")).read()
+    m = re.search(r"if \{\[regexp -line \{\^#\\s\+env\\s\+JC_TP_LINK\\s\*=\\s\*1\$\} \$_cabt\]\} \{\n  jcc_const_allow_tplink\n", t)
+    assert m, "jcc_const_allow_tplink must be called only under the JC_TP_LINK=1 GENSTAMP line"
+    assert t.count("jcc_const_allow_tplink") == 1

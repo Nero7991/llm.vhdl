@@ -60,6 +60,32 @@ proc jcc_const_allow_tp {} {
   set JCC_CONST_ALLOW $out
 }
 
+# jcc_const_allow_tplink: the phase 3 TP card (JC_TP_LINK=1 in the BD's GENSTAMP, 2026-12-05).
+# APPENDS entries (it never widens an existing one). MEASURED on jccard_tp3b's synthesized netlist:
+# 90 constant inputs, exactly these. tok is built with HAS_LINK false (the card's eight-core link
+# replaces tok_loop's single Aurora core, gen_jc_card.py tp_link()), so the BD ties tok's link-side
+# inputs to 0; and two tpl -> card ports carry bits that are constant by construction.
+proc jcc_const_allow_tplink {} {
+  global JCC_CONST_ALLOW
+  foreach e $JCC_CONST_ALLOW {
+    if {[string match {tok/s_axis_rx_*} [lindex $e 0]] || [string match {card/tpl_*} [lindex $e 0]]} {
+      error "jcc_const_allow_tplink: [lindex $e 0] is already on the list"
+    }
+  }
+  set why "tok HAS_LINK false under JC_TP_LINK: no aur cell, the BD ties tok's link inputs to 0 (gen_jc_card.py tp_link)"
+  lappend JCC_CONST_ALLOW \
+    [list tok/s_axis_rx_tdata  0 63 GROUND $why] \
+    [list tok/s_axis_rx_tkeep  0  7 GROUND $why] \
+    [list tok/s_axis_rx_tlast -1 -1 GROUND $why] \
+    [list tok/s_axis_rx_tvalid -1 -1 GROUND $why] \
+    [list tok/m_axis_tx_tready -1 -1 GROUND $why] \
+    [list tok/rx_channel_up   -1 -1 GROUND $why] \
+    [list tok/tx_channel_up   -1 -1 GROUND $why] \
+    [list tok/gt_pll_lock     -1 -1 GROUND $why] \
+    [list card/tpl_rxm_wa     11 15 GROUND "rxm write address = slot*TPNG + group < 2*TPNG = 1280 < 2048 (tp_card_link.vhd:785; llama_top.vhd:3163 refuses >= 2*TPNG)"] \
+    [list card/tpl_ax_rx_key  25 31 GROUND "ARGX key masked to KEY_W = 25 bits: KMASK (tp_link.vhd:107,207), position 16 + block 7 + slot 2"]
+}
+
 # jcc_const_allowed <pin> <GROUND|POWER>: 1 if <pin> (a full hierarchical pin name
 # ending in <cell>/<port> or <cell>/<port>[n]) is on JCC_CONST_ALLOW with that
 # polarity and inside that bit range, else 0. No wildcards: a scalar entry (-1 -1)

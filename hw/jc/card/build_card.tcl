@@ -469,6 +469,10 @@ if {[regexp -line {^#\s+env\s+JC_TP_LEVERS\s*=\s*1$} $_cabt]} {
   jcc_const_allow_tp
   puts "JCCARD_CONST_ALLOW_TP eng/job_index 10..31"
 }
+if {[regexp -line {^#\s+env\s+JC_TP_LINK\s*=\s*1$} $_cabt]} {
+  jcc_const_allow_tplink
+  puts "JCCARD_CONST_ALLOW_TPLINK tok link inputs (HAS_LINK false), card/tpl_rxm_wa 11..15, card/tpl_ax_rx_key 25..31"
+}
 set total_nin 0; set total_bad {}; set total_allowed 0
 foreach cname $EXPECT_CELLS {
   # anchored on the IP REF_NAME: fk33_engine has an inner instance also named `eng`
