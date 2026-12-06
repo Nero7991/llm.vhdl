@@ -412,13 +412,18 @@ begin
     variable tx_ex   : natural := 0;
     variable oerr    : boolean := false;
     variable k_oer, k_axt, k_axr : u32 := (others => '0');
+    -- (RXBK run 2) the parallel ARGX receive: per lane valid, key, taken; per-cycle counts
+    variable axv, axa : bool_arr(0 to N_RX-1);
+    variable axk     : u32_arr(0 to N_RX-1);
+    variable n_axr   : natural range 0 to N_RX;
+    variable n_oer   : natural range 0 to N_RX + 2;
 
     -- the sender's exchange count against the ordinal a key carries
     procedure ord_step(k : u32) is
     begin
       if N_EXCH > 0 then
         if ordk(k) /= tx_ex then                                                  -- MUT:M13
-          oerr := true; k_oer := k_oer + 1;
+          oerr := true; n_oer := n_oer + 1;
         end if;
         if ordk(k) >= N_EXCH then tx_ex := 0; else tx_ex := ordk(k) + 1; end if;
       end if;
@@ -523,7 +528,7 @@ begin
       else
         -- (Task 8) the die-wide event counters bumped from several sections and lanes in one cycle
         -- (k_pro, k_tcu, k_hb) are counted in small per-cycle counts and added once, at the end.
-        n_pro := 0; n_tcu := 0; n_hb := 0;
+        n_pro := 0; n_tcu := 0; n_hb := 0; n_oer := 0;
 
         ------------------------------------------------------------------ read port, RX outstanding
         -- (RXBK) from the start-of-cycle buffer state, so no commit or release of this cycle feeds the
@@ -764,6 +769,39 @@ begin
         ------------------------------------------------------------------ RX lanes
         -- (Task 8) RX COMMIT: the actions of a good trailer latched last cycle (cm_*), before this
         -- cycle's beats are parsed, so the CRC / header checks and the commit are separate cycles.
+        -- (RXBK run 2) the received ARGX frames of all lanes are decided in parallel, not lane after
+        -- lane through ar_key (routed r1: every path under 1.2 ns of slack was that chain into k_oer /
+        -- k_rxd).  Lane l's frame is taken iff its key is above the latched one (if any) and above
+        -- every lower lane's ARGX key this cycle: the same frames the lane-ordered rule takes, since
+        -- a key that was not taken is at or below the running maximum.  The highest taken lane's
+        -- frame is the one latched (the lane-ordered rule's last write).
+        for l in 0 to N_RX-1 loop
+          axv(l) := cm_v(l) and cm_h(l)(0)(31 downto 24) = TP_T_ARGX;
+          axk(l) := unsigned(cm_h(l)(1)) and KMASK;
+        end loop;
+        for l in 0 to N_RX-1 loop
+          axa(l) := axv(l) and not (ar_v and axk(l) <= ar_key);
+          for j in 0 to N_RX-1 loop
+            if j < l and axv(j) and axk(l) <= axk(j) then axa(l) := false; end if;
+          end loop;
+        end loop;
+        n_axr := 0;
+        for l in 0 to N_RX-1 loop
+          if axv(l) then
+            if not axa(l) then
+              k_rxd(l) := k_rxd(l) + 1;                  -- a duplicate (or older): re-ACK
+            else
+              if N_EXCH > 0 and ordk(axk(l)) /= N_EXCH then
+                oerr := true; n_oer := n_oer + 1;
+              end if;
+              ar_v := true; ar_key := axk(l); ar_val := cm_h(l)(6); ar_idx := cm_h(l)(7);
+              ar_exp := cm_h(l)(0)(15 downto 0);
+              n_axr := n_axr + 1; progress := true;
+            end if;
+            ack_req := true;
+          end if;
+        end loop;
+        k_axr := k_axr + n_axr;
         for l in 0 to N_RX-1 loop
           if cm_v(l) then
             cm_v(l) := false;
@@ -777,20 +815,7 @@ begin
                and (unsigned(cm_h(l)(6)) and KMASK) = ax_key then
               ax_busy := false; ax_pend := false; progress := true;     -- ARGX acknowledged
             end if;
-            if typ = TP_T_ARGX then
-              kk := unsigned(cm_h(l)(1)) and KMASK;
-              if ar_v and kk <= ar_key then
-                k_rxd(l) := k_rxd(l) + 1;                -- a duplicate (or older): re-ACK
-              else
-                if N_EXCH > 0 and ordk(kk) /= N_EXCH then
-                  oerr := true; k_oer := k_oer + 1;
-                end if;
-                ar_v := true; ar_key := kk; ar_val := cm_h(l)(6); ar_idx := cm_h(l)(7);
-                ar_exp := cm_h(l)(0)(15 downto 0);
-                k_axr := k_axr + 1; progress := true;
-              end if;
-              ack_req := true;
-            end if;
+            -- (an ARGX frame was decided above, all lanes at once)
             -- (RXBK) a DATA chunk's buffer commit is not here: the trailer latched it in dq (below)
             -- and the bookkeeping unit applies it; only its ACK field is applied here.
           end if;
@@ -1052,6 +1077,7 @@ begin
           end if;
         end if;
         if ex_on and ex_t /= x"FFFFFFFF" then ex_t := ex_t + 1; end if;
+        k_oer := k_oer + n_oer;                           -- (RXBK run 2) ordinal errors, added once
 
 
         ------------------------------------------------------------------ watchdog
