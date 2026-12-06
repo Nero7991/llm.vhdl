@@ -263,8 +263,12 @@ class Rig:
         s.sock = os.path.join(d, "s.sock")
         s.px = tp3_sim.Proxy(s.sock, s.up, s.pages, **proxy_kw)
 
-    def run(s, *args, timeout=120):
-        r = subprocess.run([sys.executable, TOOL] + list(args[:1]) + ["--sock", s.sock] + list(args[1:]),
+    def run(s, *args, timeout=120, tool=None):
+        """tool: a mutant's source path, executed as if it were jc_tp3.py (its __file__ is TOOL)."""
+        head = [sys.executable, TOOL] if tool is None else [
+            sys.executable, "-c", "import sys; sys.argv[0] = %r; exec(compile(open(%r).read(), %r, 'exec'), "
+            "{'__name__': '__main__', '__file__': %r})" % (TOOL, tool, TOOL, TOOL)]
+        r = subprocess.run(head + list(args[:1]) + ["--sock", s.sock] + list(args[1:]),
                            capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout + r.stderr
 
@@ -454,6 +458,135 @@ def test_soak_holds_and_pulses_core_resets(rig, tmp_path):
     b = [v for n, v in r.writes("B") if n == "CORE_RST"]
     assert b == [0, 1, 0], b                        # configure 0, held, released
     assert r.pages["B"].core_rst == 0 and r.pages["A"].core_rst == 0xF0
+
+
+# ---- --mask-at (S2: lanes out of a running soak, through CORE_RST because TX_EN/RX_EN are latched)
+MASK_AT = ("--mask-at", "A:ab=0x7,ba=0xE@0.1", "--mask-at", "B:ab=0xB@0.25")
+
+
+def mask_at_expect(m):
+    """{die: {(dir, lane, core)}} the two events must take down, from the RTL's channel generics
+    (rtl_map), never from jc_tp3's tables: A is role 0 (ab = its TX, ba = its RX), B role 1."""
+    ch = m["chan"]
+    return {"A": {("tx", 3, ch["TX_CH0"][3] // 2), ("rx", 0, ch["RX_CH0"][0] // 2)},
+            "B": {("rx", 2, ch["RX_CH1"][2] // 2)}}
+
+
+def mask_at_problems(r, rc, out, js):
+    """Everything wrong with a --mask-at run (MASK_AT) over the sim; [] when right."""
+    bad = []
+    if rc != 0 or not last(out, "JCTP3_SOAK_PASS"):
+        bad.append("not a pass: %s" % (last(out, "JCTP3_SOAK_FAIL") or out[-300:]))
+    want = mask_at_expect(r.m)
+    for n, p in r.pages.items():
+        downs = {(d, i, c) for pl, done, k, d, i, c in p.lane_events if k == "down"}
+        if downs != want[n]:
+            bad.append("die %s lanes taken down %s, want %s" % (n, sorted(downs), sorted(want[n])))
+        if any(done or pl == 0 for pl, done, k, d, i, c in p.lane_events if k == "down"):
+            bad.append("die %s: a lane went down outside the running soak: %s" % (n, p.lane_events))
+        if {(d, i, c) for pl, done, k, d, i, c in p.lane_events if k == "up"} != want[n]:
+            bad.append("die %s: lanes not released at the run's end: %s" % (n, p.lane_events))
+        if p.core_rst != 0:
+            bad.append("die %s left CORE_RST %#x" % (n, p.core_rst))
+        st = [j for j, (op, nm, v) in enumerate(p.log) if op == "wr" and nm == "CTRL" and v & 1]
+        late = [(nm, v) for op, nm, v in p.log[st[-1]:] if op == "wr" and nm in ("TX_EN", "RX_EN")] if st else []
+        if late:
+            bad.append("die %s: TX_EN/RX_EN written while running (latched, a no-op): %s" % (n, late))
+    try:
+        j = json.load(open(js))
+    except (OSError, ValueError) as e:
+        return bad + ["no json: %s" % e]
+    ev = j.get("mask_events", [])
+    if [(e["die"], e["at_s"]) for e in ev] != [("A", 0.1), ("B", 0.25)]:
+        bad.append("json events %s" % [(e["die"], e["at_s"]) for e in ev])
+        return bad
+    a, b = ev
+    if not (a["t_write_s"] >= 0.1 and b["t_write_s"] >= 0.25 and b["t_write_s"] > a["t_write_s"]):
+        bad.append("event times %s %s" % (a["t_write_s"], b["t_write_s"]))
+    if (a["old"], a["new"], b["old"], b["new"]) != (dict(ab=0xF, ba=0xF), dict(ab=0x7, ba=0xE),
+                                                    dict(ab=0xF, ba=0xF), dict(ab=0xB, ba=0xF)):
+        bad.append("json masks %s" % [(e["old"], e["new"]) for e in ev])
+    for e in ev:
+        cr = sum(1 << c for d, i, c in want[e["die"]])
+        if (e["core_rst_old"], e["core_rst_new"]) != (0, cr):
+            bad.append("die %s core_rst %#x->%#x, want 0->%#x" % (e["die"], e["core_rst_old"], e["core_rst_new"], cr))
+        bf, af = e["before"][e["die"]], e["after"][e["die"]]
+        if (bf["link"]["core_rst"], af["link"]["core_rst"]) != (0, cr) or set(e["before"]) != {"A", "B"} \
+                or "page" not in af or set(e["after"]) != {"A", "B"}:
+            bad.append("die %s snapshots before/after do not bracket the write" % e["die"])
+    lines = [l for l in out.splitlines() if l.startswith("JCTP3_SOAK_MASK ")]
+    if len(lines) != 2 or "die=A" not in lines[0] or "ab=0xf->0x7 ba=0xf->0xe" not in lines[0]:
+        bad.append("JCTP3_SOAK_MASK lines %s" % lines)
+    return bad
+
+
+def _mask_run(r, tmp_path, tool=None):
+    for p in r.pages.values():
+        p.soak_polls = 400                          # ~0.8 s of polling: the events land mid-run
+    js = str(tmp_path / "mask.json")
+    rc, out = r.run(*soak_args("--poll-s", "0.002", "--json", js, *MASK_AT), tool=tool)
+    return mask_at_problems(r, rc, out, js), out
+
+
+def test_soak_mask_at_takes_the_named_lanes_down_mid_run_and_records_it(rig, tmp_path):
+    r = rig(pages=("soak", "soak"))
+    bad, out = _mask_run(r, tmp_path)
+    assert bad == [], "\n".join(bad) + "\n" + out
+
+
+# Teeth: the same check on mutants of the TOOL (its MUT:MA lines): the rewrite dropped, applied to
+# the other die, or done the way the brief first proposed (TX_EN/RX_EN mid-run, which the RTL
+# latches at START and the sim models so).
+MASK_MUTANTS = {
+    "dropped": ('tp.wr_check("CORE_RST", cr_new, 0xFF); cur[n] = cr_new            # MUT:MA1',
+                'cur[n] = cr_new'),
+    "wrong_die": ('tp = tpby[n]                                                      # MUT:MA2',
+                  'tp = tpby[[t.name for t in tps if t.name != n][0]]'),
+    "tx_en_mid_run": ('tp.wr_check("CORE_RST", cr_new, 0xFF); cur[n] = cr_new            # MUT:MA1',
+                      'tp.wr_check("TX_EN", mst[n]["ab"] if roles[n] == 0 else mst[n]["ba"], 0xFF); '
+                      'tp.wr_check("RX_EN", mst[n]["ba"] if roles[n] == 0 else mst[n]["ab"], 0xFF); cur[n] = cr_new'),
+}
+
+
+@pytest.mark.parametrize("mut", sorted(MASK_MUTANTS))
+def test_tooth_mask_at_mutants_fail(rig, tmp_path, mut):
+    old, new = MASK_MUTANTS[mut]
+    src = open(TOOL).read()
+    assert src.count(old) == 1, "mutation anchor %s gone" % mut
+    mp = tmp_path / ("jc_tp3_%s.py" % mut)
+    mp.write_text(src.replace(old, new))
+    r = rig(pages=("soak", "soak"))
+    bad, out = _mask_run(r, tmp_path, tool=str(mp))
+    assert bad, "mutant %s survived:\n%s" % (mut, out)
+
+
+@pytest.mark.parametrize("spec", ["A:ab=0x7", "A=0x7@1", "C:ab=0x7@1", "A:ab=0x7,ab=0x3@1", "A:xx=1@1",
+                                  "A:ab=0x7@", "A:ab=0x7@-1", "A:@1", "A:ab=0x1F@1", "A:ab=0xF@1",
+                                  "A:ab=0x0@1", "A:ab=0x7,ba=0x7@1x"])
+def test_soak_mask_at_bad_syntax_is_refused_before_anything_is_written(rig, spec):
+    r = rig(pages=("soak", "soak"))
+    rc, out = r.run(*soak_args("--mask-at", spec))
+    l = last(out, "JCTP3_SOAK_FAIL") or ""
+    assert rc == 1 and "--mask-at" in l, out
+    assert r.writes() == []
+
+
+def test_soak_mask_at_refuses_a_direction_left_with_no_lane_across_both_dies(rig):
+    r = rig(pages=("soak", "soak"))
+    rc, out = r.run(*soak_args("--mask-at", "A:ab=0x3@1", "--mask-at", "B:ab=0xC@2"))
+    assert rc == 1 and "leaves direction ab with no lane" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+    assert r.writes() == []
+    # a later event restoring lanes makes the same removal legal (cumulative, in time order)
+    rc, out = r.run(*soak_args("--mask-at", "A:ab=0x3@1", "--mask-at", "A:ab=0xF@1.5",
+                               "--mask-at", "B:ab=0xC@2", "--run-timeout-s", "0.01"))
+    assert "leaves direction" not in out
+
+
+def test_soak_mask_at_fails_a_run_that_ends_before_the_event(rig):
+    r = rig(pages=("soak", "soak"))
+    rc, out = r.run(*soak_args("--mask-at", "A:ab=0x7@30"))
+    assert rc == 1 and "not reached" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+    assert r.pages["A"].lane_events == [] and r.pages["A"].core_rst == 0
 
 
 def test_soak_writes_txpol_only_for_the_named_die(rig):

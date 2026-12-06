@@ -10,7 +10,10 @@ docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 9). NO HARDWARE.
     the RTL's reset values and widths, START latching the epoch and the configuration and loading
     the scenario's counter page (a fixture), SOAK finishing after a few STATUS reads with the
     counts a clean soak leaves, LINK from per-core up flags masked by CORE_RST and LINK_RST /
-    PMA_INIT, a `dead` lane set that only an Aurora reset (LINK_RST or a core reset) brings back,
+    PMA_INIT, TX_EN / RX_EN latched at START as tp_card_link latches them (rtl/tp_card_link.vhd:635:
+    a mid-run write reads back but moves no lane), the lanes a CORE_RST write takes down or brings
+    back while running (`lane_events`, from the LATCHED masks and the RTL's channel generics:
+    rtl/tp_card_link.vhd:417, :428), a `dead` lane set that only an Aurora reset (LINK_RST or a core reset) brings back,
     and scheduled latches (diverge, fatal, wrap_err with werr bits) after N ids.
   * Proxy: a Unix socket server in front of server/jc_sim_broker. Requests for [base, base+4K)
     go to the TpPage of their die; everything else is forwarded, with two optional edits: seam
@@ -177,6 +180,8 @@ class TpPage:
         s.cp = {}
         s.polls = 0
         s.starts = 0
+        s.txen_l = s.rxen_l = 0                   # tp_card_link's latched masks (reset '0')
+        s.lane_events = []                        # [(polls, soak_done, "down"|"up", "tx"|"rx", lane, core)]
 
     # ---- derived
     def link(s):
@@ -232,6 +237,7 @@ class TpPage:
     def do_start(s):
         s.starts += 1
         s.role_l, s.soak_l, s.ep_l = s.role, s.soak, s.epoch
+        s.txen_l, s.rxen_l = s.tx_en, s.rx_en
         s.cp = {int(k): v for k, v in s.page_fixture.items()}
         for k in ("fatal", "peer_abort", "proto_err", "ord_err", "soak_done", "tpl_diverge", "err_tp"):
             s.lat[k] = 0
@@ -247,6 +253,16 @@ class TpPage:
             s.cp[words["c_sok"]] = n
             s.cp[words["c_stx"]] = n
             s.cp[words["c_sbad"]] = s.cp.get(words["c_sbad"], 0)
+
+    def lane_change(s, old, new):
+        """The latched-enabled lanes whose core's reset changed (tl_tx_up / rc_up = up and en and
+        not crst_r: rtl/tp_card_link.vhd:417, :428)."""
+        r = "1" if s.role_l else "0"
+        for d, ch, en in (("tx", s.m["chan"]["TX_CH" + r], s.txen_l), ("rx", s.m["chan"]["RX_CH" + r], s.rxen_l)):
+            for i in range(s.n_tx if d == "tx" else s.n_rx):
+                c = ch[i] // 2
+                if en >> i & 1 and (old ^ new) >> c & 1:
+                    s.lane_events.append((s.polls, s.lat.get("soak_done", 0), "down" if new >> c & 1 else "up", d, i, c))
 
     def on_status_read(s):
         if s.starts and s.soak_l and not s.lat.get("soak_done"):
@@ -302,6 +318,8 @@ class TpPage:
             s.rx_en = v & ((1 << s.n_rx) - 1)
         elif n == "CORE_RST":
             nv = v & ((1 << s.ncore) - 1)
+            if s.starts and s.lat.get("running"):
+                s.lane_change(s.core_rst, nv)
             s.dead &= ~(s.core_rst & ~nv)          # a released core comes back
             s.core_rst = nv
         elif n in ("T_HB", "T_RTO", "T_FATAL"):

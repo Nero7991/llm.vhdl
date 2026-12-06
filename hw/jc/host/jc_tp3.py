@@ -8,7 +8,8 @@ docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 9, silicon steps S0-S7).
     jc_tp3.py soak   --sock S --die A --die2 B [--ab-mask 0xF] [--ba-mask 0xF] [--positions N]
                      [--duration-s T] [--n-exch 128] [--t-hb-us 2] [--t-rto-us 20]
                      [--t-fatal-us 100000] [--core-rst DIE=MASK ...]
-                     [--pulse-core DIE=MASK@AT_S+FOR_S ...] [--run-timeout-s 600] [--json PATH]
+                     [--pulse-core DIE=MASK@AT_S+FOR_S ...] [--mask-at DIE:ab=MASK,ba=MASK@AT_S ...]
+                     [--run-timeout-s 600] [--json PATH]
                      [--no-temps] [--no-link-preflight]
     jc_tp3.py relink --sock S --die A [--die2 B [--ab-mask 0xF] [--ba-mask 0xF]]
                      (--all | --cores MASK [--hold | --release])
@@ -45,7 +46,12 @@ soak    S1-S3: the engine idle, tp_card_link's SOAK mode on both dies (PRBS-31 m
         telemetry; never part of the verdict).  ^JCTP3_SOAK_PASS / ^JCTP3_SOAK_FAIL <why>.
         --core-rst DIE=MASK holds those cores in reset for the whole soak (S3: die A's RX cores);
         --pulse-core DIE=MASK@AT+FOR sets them AT seconds into each run and releases them FOR
-        seconds later (S2).  --txpol DIE=MASK writes that die's TXPOL (bit k inverts core k's TX
+        seconds later (S2).  --mask-at DIE:ab=MASK,ba=MASK@AT takes lanes out AT seconds into each
+        run, from DIE's side (new masks, subsets of --ab-mask / --ba-mask): TX_EN / RX_EN are latched
+        at START, so it holds the cores of the removed lanes in reset to the run's end (the contract
+        and its RTL lines are at parse_mask_at); each rewrite is a ^JCTP3_SOAK_MASK line and a
+        `mask_events` entry in the json (time, die, old and new masks and CORE_RST, both dies'
+        snapshots before and after).  --txpol DIE=MASK writes that die's TXPOL (bit k inverts core k's TX
         polarity, GT channel 2k) in each run's configuration; without it TXPOL is left as it is (reset
         0, the MEASURED lane map's polarity on all eight lanes, or a relink --txpol value).
 relink  per-core resets.  --cores MASK on each named die: CORE_RST |= MASK, --hold-s, then
@@ -504,8 +510,88 @@ def parse_txpol(items, names):
     return out
 
 
-def soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols=None):
-    """One soak run (fresh epoch); returns (snaps, why_or_None)."""
+# --mask-at: taking lanes out of a RUNNING soak (S2 failover).  THE RTL CONTRACT:
+#   * TX_EN / RX_EN cannot do it.  They are "written before START" (rtl/jc_tp_top.vhd:8) and
+#     tp_card_link LATCHES them at start (rtl/tp_card_link.vhd:44, :125 "all but cfg_core_rst are
+#     latched at `start`", :635 `txen_l <= cfg_tx_en; rxen_l <= cfg_rx_en;`); the lanes use only
+#     the latched copies (:406-407 en_tx/en_rx, :417, :428).  A mid-run write reads back but changes
+#     nothing until the next START: a tool that "rewrote the masks" mid-soak would test nothing.
+#   * CORE_RST is the live path: cfg_core_rst is registered every cycle (:624 crst_r) and forces
+#     the core's lanes down to tp_link (:46-47, :417, :428), and drives the core's reset
+#     (core_rst_o, :940).  So --mask-at holds the cores that carry the removed lanes in reset from
+#     AT to the end of the run (then releases them, as --pulse-core does); the next run reapplies.
+#   * What tp_link does with a lane that goes down mid-traffic (rtl/tp_link.vhd:25-31): the resend
+#     timers of its chunks freeze, a chunk on the down lane moves to an up lane at once (failover,
+#     counter page word 5 on the SENDING die; it moves only if a chunk was outstanding on that lane),
+#     the missing chunks go when it comes back.  "Down" is the local TX channel_up low OR the peer's
+#     last reported RX channel_up (:26-28), so the far side need NOT be masked consistently: a
+#     reset of die A's TX core is also a channel_up fall on die B's RX lane (expected, not
+#     measured), and a reset of an RX core reaches the sender through the ACK field.
+#   * FATAL is expected only if a direction has NO lane up while anything is outstanding for
+#     T_FATAL (:33-35): parse_mask_at refuses a schedule that leaves a direction with no lane.
+#   * Not flushed: a reset core's TX FIFO keeps its backlog (rtl/tp_card_link.vhd:461 clr '0') and
+#     sends it after the release; the peer drops a stale or wrong-epoch fragment by its CRC/epoch
+#     checks (rtl/tp_link.vhd:1010, a stale count, not proto_err).
+MASK_AT_RE = re.compile(r"([^:@=,]+):([^@]+)@(\d+(?:\.\d*)?|\.\d+)")
+
+
+def parse_mask_at(items, names, roles, ab_mask, ba_mask):
+    """--mask-at DIE:ab=MASK[,ba=MASK]@AT_S -> [event] in time order.  ab / ba are the NEW lane
+    masks of that direction as seen from DIE (same lane numbering as --ab-mask / --ba-mask); each
+    must be a subset of the configured mask.  Events on one die are cumulative; a later event may
+    restore lanes (their cores are released).  Refused: bad syntax, unknown die, a mask outside the
+    configured one, an event that changes nothing, and any point at which a direction (both dies'
+    removals together) would have no lane left."""
+    cfg = dict(ab=ab_mask, ba=ba_mask)
+    evs = []
+    for idx, it in enumerate(items or ()):
+        m = MASK_AT_RE.fullmatch(it)
+        bad = "bad --mask-at DIE:ab=MASK,ba=MASK@AT_S %r (dies %s)" % (it, ",".join(names))
+        if not m or m.group(1) not in names:
+            raise ValueError(bad)
+        new = {}
+        for f in m.group(2).split(","):
+            fm = re.fullmatch(r"(ab|ba)=(0x[0-9a-fA-F]+|\d+)", f)
+            if not fm or fm.group(1) in new:
+                raise ValueError(bad)
+            new[fm.group(1)] = int(fm.group(2), 0)
+        for d, v in new.items():
+            if v & ~cfg[d] or v > 0xFF:
+                raise ValueError("--mask-at %r: %s=%#x is not a subset of --%s-mask %#x" % (it, d, v, d, cfg[d]))
+        evs.append(dict(spec=it, die=m.group(1), role=roles[m.group(1)], at=float(m.group(3)), new=new, idx=idx))
+    evs.sort(key=lambda e: (e["at"], e["idx"]))
+    st = {n: dict(cfg) for n in names}
+    for e in evs:
+        if all(st[e["die"]][d] == v for d, v in e["new"].items()):
+            raise ValueError("--mask-at %r changes nothing (die %s masks already ab=%#x ba=%#x)"
+                             % (e["spec"], e["die"], st[e["die"]]["ab"], st[e["die"]]["ba"]))
+        st[e["die"]].update(e["new"])
+        for d in ("ab", "ba"):
+            left = cfg[d]
+            for n in names:
+                left &= st[n][d]
+            if not left:
+                raise ValueError("--mask-at %r leaves direction %s with no lane (FATAL after T_FATAL, "
+                                 "rtl/tp_link.vhd:33)" % (e["spec"], d))
+    return evs
+
+
+def mask_cores(role, cfg_ab, cfg_ba, ab, ba):
+    """The cores of a die of `role` that carry the configured lanes NOT in (ab, ba).  ab is role
+    0's TX and role 1's RX; ba the reverse (cmd_soak's masks).  Core = channel // 2."""
+    ab_ch = TX_CH[0] if role == 0 else RX_CH[1]
+    ba_ch = RX_CH[0] if role == 0 else TX_CH[1]
+    c = 0
+    for ch, gone in ((ab_ch, cfg_ab & ~ab), (ba_ch, cfg_ba & ~ba)):
+        for i in range(len(ch)):
+            if gone >> i & 1:
+                c |= 1 << (ch[i] // 2)
+    return c
+
+
+def soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols=None, mask_evs=(), mlog=None):
+    """One soak run (fresh epoch); returns (snaps, why_or_None).  mask_evs (parse_mask_at) are
+    applied through CORE_RST at their times; each is recorded in mlog."""
     epoch = pick_epoch(tps)
     for tp in tps:
         g = gens[tp.name]
@@ -517,18 +603,48 @@ def soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols=None):
         start(tp, epoch, soak=True)
     print("jc_tp3: soak run %d epoch %d started (positions %d)" % (k, epoch, a.positions))
     t0 = time.time()
+    tpby = {tp.name: tp for tp in tps}
     pstate = {n: 0 for n in pulses}               # 0 not yet, 1 held, 2 released
+    mst = {tp.name: dict(ab=a.ab_mask, ba=a.ba_mask) for tp in tps}   # --mask-at state per die
+    mdone = [False] * len(mask_evs)
+    cur = {tp.name: held.get(tp.name, (0,))[0] for tp in tps}         # CORE_RST as configured
+
+    def want(n):
+        """CORE_RST of die n: --core-rst | the held pulses | the --mask-at cores."""
+        v = held.get(n, (0,))[0]
+        if n in pulses and pstate[n] == 1:
+            v |= pulses[n][0]
+        return v | mask_cores(roles[n], a.ab_mask, a.ba_mask, mst[n]["ab"], mst[n]["ba"])
+
     while True:
         el = time.time() - t0
         for n, (mask, at, dur) in pulses.items():
-            tp = [t for t in tps if t.name == n][0]
-            base = held.get(n, (0,))[0]
             if pstate[n] == 0 and el >= at:
-                tp.wr_check("CORE_RST", base | mask, 0xFF); pstate[n] = 1
+                pstate[n] = 1
                 print("jc_tp3: die %s cores %#x held in reset at %.2f s" % (n, mask, el))
             elif pstate[n] == 1 and el >= at + dur:
-                tp.wr_check("CORE_RST", base, 0xFF); pstate[n] = 2
+                pstate[n] = 2
                 print("jc_tp3: die %s cores %#x released at %.2f s" % (n, mask, el))
+            if want(n) != cur[n]:
+                tpby[n].wr_check("CORE_RST", want(n), 0xFF); cur[n] = want(n)
+        for j, ev in enumerate(mask_evs):
+            if mdone[j] or el < ev["at"]:
+                continue
+            mdone[j] = True
+            n = ev["die"]
+            tp = tpby[n]                                                      # MUT:MA2
+            before = {t.name: snapshot(t, roles[t.name]) for t in tps}
+            old = dict(mst[n]); mst[n].update(ev["new"])
+            cr_old, cr_new = cur[n], want(n)
+            tw = time.time() - t0
+            tp.wr_check("CORE_RST", cr_new, 0xFF); cur[n] = cr_new            # MUT:MA1
+            after = {t.name: snapshot(t, roles[t.name]) for t in tps}
+            print("JCTP3_SOAK_MASK run=%d die=%s at_s=%g t_s=%.3f ab=%#x->%#x ba=%#x->%#x core_rst=%#x->%#x"
+                  % (k, n, ev["at"], tw, old["ab"], mst[n]["ab"], old["ba"], mst[n]["ba"], cr_old, cr_new))
+            if mlog is not None:
+                mlog.append(dict(run=k, epoch=epoch, spec=ev["spec"], die=n, role=roles[n], at_s=ev["at"],
+                                 t_write_s=round(tw, 4), old=old, new=dict(mst[n]),
+                                 core_rst_old=cr_old, core_rst_new=cr_new, before=before, after=after))
         sts = {tp.name: decode_status(tp.rd("STATUS")) for tp in tps}
         latched = [n + ":" + b for n, s in sts.items() for b in REFUSE if s[b]]
         if latched or all(s["soak_done"] for s in sts.values()):
@@ -538,15 +654,20 @@ def soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols=None):
                        ",".join("%s=%d" % (n, s["soak_done"]) for n, s in sts.items()))]
             break
         time.sleep(a.poll_s)
-    for n, (mask, at, dur) in pulses.items():       # never leave a pulsed core in reset
-        if pstate[n] == 1:
-            [t for t in tps if t.name == n][0].wr_check("CORE_RST", held.get(n, (0,))[0], 0xFF)
+    end_s = time.time() - t0
+    for tp in tps:                                  # never leave a pulsed or masked core in reset
+        base = held.get(tp.name, (0,))[0]
+        if cur[tp.name] != base:
+            tp.wr_check("CORE_RST", base, 0xFF); cur[tp.name] = base
     snaps = [snapshot(tp, roles[tp.name]) for tp in tps]
     why = []
     if latched and not latched[0].startswith("timeout"):
         why += ["latched %s" % ",".join(latched)]
     elif latched:
         why += latched
+    for j, ev in enumerate(mask_evs):
+        if not mdone[j]:
+            why.append("--mask-at %s not reached: the run ended at %.2f s" % (ev["spec"], end_s))
     by = {s["die"]: s for s in snaps}
     want = (a.positions or 65536) * (a.n_exch + 1)
     for tp in tps:
@@ -620,6 +741,7 @@ def cmd_soak(a, br):
         held = parse_core_opts(a.core_rst, names, False)
         pulses = parse_core_opts(a.pulse_core, names, True)
         txpols = parse_txpol(a.txpol, names)
+        mask_evs = parse_mask_at(a.mask_at, names, roles, a.ab_mask, a.ba_mask)
     except ValueError as e:
         print("JCTP3_SOAK_FAIL %s" % e)
         return 1
@@ -635,12 +757,12 @@ def cmd_soak(a, br):
             return 1
         gens[tp.name], shape = g, g
     mark, twhy = (None, "--no-temps") if a.no_temps else temps_begin(br)
-    runs, epochs, fail = [], [], None
+    runs, epochs, fail, mlog = [], [], None, []
     t0 = time.time()
     k = 0
     while True:
         k += 1
-        snaps, epoch, why = soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols)
+        snaps, epoch, why = soak_run(a, tps, gens, roles, masks, held, pulses, k, txpols, mask_evs, mlog)
         runs.append(snaps); epochs.append(epoch)
         if why:
             fail = "run %d (epoch %d): %s" % (k, epoch, why)
@@ -668,7 +790,9 @@ def cmd_soak(a, br):
         print(l)
     rec = dict(runs=len(runs), epochs=epochs, positions=a.positions, n_exch=a.n_exch,
                ab_mask=a.ab_mask, ba_mask=a.ba_mask, core_rst={k: v[0] for k, v in held.items()},
-               pulse_core={k: list(v) for k, v in pulses.items()}, wall_s=round(time.time() - t0, 3),
+               pulse_core={k: list(v) for k, v in pulses.items()},
+               mask_at=[dict(spec=e["spec"], die=e["die"], at_s=e["at"], new=e["new"]) for e in mask_evs],
+               mask_events=mlog, wall_s=round(time.time() - t0, 3),
                totals=tot, temps=trec, per_run=runs, verdict=fail or "pass")
     if a.json:
         with open(a.json, "w") as f:
@@ -772,6 +896,17 @@ def main(argv=None):
             p.add_argument("--t-fatal-us", type=float, default=T_RESET_US["T_FATAL"])
             p.add_argument("--core-rst", action="append", help="DIE=MASK held for the whole soak (S3)")
             p.add_argument("--pulse-core", action="append", help="DIE=MASK@AT_S+FOR_S in each run (S2)")
+            p.add_argument("--mask-at", action="append", metavar="DIE:ab=MASK,ba=MASK@AT_S",
+                           help="S2: AT_S seconds into each run, take DIE's view of the lanes to these masks "
+                                "(new ab / ba masks, subsets of --ab-mask / --ba-mask; either may be omitted; "
+                                "repeatable, cumulative per die). TX_EN/RX_EN are latched at START "
+                                "(rtl/tp_card_link.vhd:635), so this holds the removed lanes' CORES in reset "
+                                "(CORE_RST, live: :417/:428) until the run ends: tp_link fails their chunks "
+                                "over to the up lanes (failover counter on the sending die; rtl/tp_link.vhd:25-31). "
+                                "The far die need not be masked. Refused if a direction would have no lane "
+                                "(FATAL). Each rewrite is printed (^JCTP3_SOAK_MASK) and recorded in the json "
+                                "with both dies' snapshots just before and after it; a run that ends before an "
+                                "event fails.")
             p.add_argument("--run-timeout-s", type=float, default=600.0)
             p.add_argument("--poll-s", type=float, default=0.05)
             p.add_argument("--no-temps", action="store_true")
