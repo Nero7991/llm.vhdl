@@ -19,6 +19,10 @@ docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 9). NO HARDWARE.
     go to the TpPage of their die; everything else is forwarded, with two optional edits: seam
     CAPS_FLAGS (0xE04C) reads OR CAP_TP3 in (the C seam model predates it), and one die's OUT_DATA
     read at a given OUT_ADDR can be corrupted (a cross-die mismatch).
+    With tp_split=True (2026-12-06; the broker run with --tp3-split A,B:SPLIT) every TP START that
+    reaches a page is also sent upstream as {"op":"sim_tp_start","val":ROW_BASE}, the ROW_BASE the
+    host wrote to that page: the wire tpl_row_base from jc_tp_top to llama_top
+    (rtl/jc_tp_top.vhd:454), and the link that the loop models' ARGX merge needs.
 """
 import json, os, re, socket, threading
 
@@ -337,10 +341,11 @@ class TpPage:
 class Proxy:
     """A broker in front of the C sim broker at `upstream`, serving `path`."""
     def __init__(s, path, upstream, pages, base=0x30000, cap_tp3=True, corrupt=None, loop_base=0x20000,
-                 tok_status=None):
+                 tok_status=None, tp_split=False):
         s.path, s.up, s.pages, s.base = path, upstream, pages, base
         s.tok_status = dict(tok_status or {})   # {die: value}: the token loop's STATUS read replaced
         s.cap_tp3 = cap_tp3
+        s.tp_split = tp_split
         s.corrupt = corrupt                       # (die, out_index): xor 1 into that OUT_DATA read
         s.loop_base = loop_base
         s.out_addr = {}
@@ -386,6 +391,16 @@ class Proxy:
         finally:
             uf.close(); u.close()
 
+    def tp_start(s, die, pg, uf):
+        """tp_split: the page's START reaches the die's loop model with the ROW_BASE it holds."""
+        if not s.tp_split:
+            return
+        uf.write((json.dumps({"die": die, "op": "sim_tp_start", "val": pg.row_base}, separators=(",", ":")) + "\n").encode())
+        uf.flush()
+        rep = json.loads(uf.readline())
+        if not rep.get("ok"):
+            raise ValueError("sim_tp_start refused: %s" % rep)
+
     def handle(s, req, line, uf):
         op, die, off = req.get("op"), req.get("die"), req.get("off")
         s.calls.append((die, op, off, req.get("val")))
@@ -395,12 +410,16 @@ class Proxy:
                 return {"ok": True, "val": pg.rd(off - s.base)}
             if op == "wr32":
                 o = off - s.base
-                if o == offsets(pg.m)["CTRL"] and req["val"] & 1 and pg.ctrl_fail:
+                start = o == offsets(pg.m)["CTRL"] and req["val"] >> pg.m["ctrl_bits"]["START"] & 1
+                if start and pg.ctrl_fail:
                     mode, pg.ctrl_fail = pg.ctrl_fail, None
                     if mode == "ran":
                         pg.wr(o, req["val"])
+                        s.tp_start(die, pg, uf)
                     return {"ok": False, "err": "WindowUnknown: injected: die %s TP CTRL" % die}
                 pg.wr(o, req["val"])
+                if start:
+                    s.tp_start(die, pg, uf)
                 return {"ok": True}
             return {"ok": False, "err": "ValueError: the TP page model serves rd32/wr32 only"}
         uf.write(line if line.endswith(b"\n") else line + b"\n"); uf.flush()

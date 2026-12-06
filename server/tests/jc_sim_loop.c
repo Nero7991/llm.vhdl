@@ -7,7 +7,7 @@
 #include "../embed_mv4i.h"
 
 enum { S_IDLE, S_RUN, S_STOPPED };
-enum { W_NONE, W_ROW, W_LINK, W_CREDIT, W_TOKEN, W_OUT };
+enum { W_NONE, W_ROW, W_LINK, W_CREDIT, W_TOKEN, W_OUT, W_ARGX };
 enum { R_NONE, R_MAX_NEW, R_STOP_ID, R_MAXPOS, R_ABORT, R_ENGINE_ERR, R_ENGINE_TIMEOUT,
        R_SEAM_ERR, R_LINK_TIMEOUT, R_RETRY_EXH, R_BAD_CONFIG, R_SEQ_RESET_FAIL, R_GATHER_ERR,
        R_CONT_REFUSED };
@@ -75,6 +75,18 @@ struct jc_loop {
    * CONTINUE refuses while it is set), as rtl/tok_loop_fsm.vhd and tok_loop_regs.vhd */
   uint32_t tag_w, tag_l;
   int host_wrote;
+  /* TP phase 3's ARGX gather (2026-12-06, jc_loop_tp3; rtl/llama_top.vhd's END_TOKEN hold, tp1-ledger
+   * "phase 3 Task 3/6"): at each token end the die sends (best raw value, GLOBAL index = local
+   * ARGMAX + ROW_BASE, exponent) to its peer, waits for the peer's of the same position, and takes
+   * the larger value, a tie to the lower global index; exponents that differ stop it (err_tp on the
+   * card, ENGINE_ERR here). ROW_BASE and the inbox's reset come from the TP page's START
+   * (jc_loop_tp_start, the broker's sim_tp_start op); a die whose TP link was never started holds
+   * at its first token end, as the card's hold does. Inbox: 4 positions (the peer can be at most
+   * one token ahead: it needs this die's ARGX to pass its own). */
+  jc_loop *tp_peer;
+  int tp_started, ax_posted;
+  uint32_t tp_row_base, argx_merges, argx_peer_wins;
+  struct { uint32_t pos, gidx, exp; int32_t val; int v; } ax_in[4], ax_own;
 };
 
 static int sw(jc_loop *L, uint32_t off, uint32_t v) { return L->t->reg_write32(L->t->ctx, SB + off, v); }
@@ -113,6 +125,44 @@ void jc_loop_fail_at(jc_loop *L, uint32_t pos, uint32_t reason) { L->fail_pos = 
 int jc_loop_owns_seam(const jc_loop *L) { return L->owns; }
 void jc_loop_continue_cap(jc_loop *L, int on) { L->cont_cap = on; }
 void jc_loop_host_wrote(jc_loop *L) { L->host_wrote = 1; }
+void jc_loop_tp3(jc_loop *a, jc_loop *b) { a->tp_peer = b; b->tp_peer = a; }
+int jc_loop_tp_start(jc_loop *L, uint32_t row_base)
+{
+  if (!L->tp_peer) return -1;
+  L->tp_row_base = row_base; L->tp_started = 1;
+  memset(L->ax_in, 0, sizeof L->ax_in);
+  L->argx_merges = L->argx_peer_wins = 0;
+  return 0;
+}
+void jc_loop_argx_counts(const jc_loop *L, uint32_t *merges, uint32_t *peer_wins)
+{ *merges = L->argx_merges; *peer_wins = L->argx_peer_wins; }
+
+/* the merge (gen_layer_program.tp3_argmax_merge): larger value, a tie to the lower global index */
+static int argx_take_peer(int32_t own_val, uint32_t own_idx, int32_t peer_val, uint32_t peer_idx)
+{
+  return peer_val > own_val || (peer_val == own_val && peer_idx < own_idx);
+}
+
+/* 1 when the merged token is in L->g, 0 while held (no TP START yet, or the peer's ARGX for this
+ * position not in). Sends this die's ARGX once, when the link is started. */
+static int argx_try(jc_loop *L)
+{
+  int i = (int)(L->pos & 3u);
+  if (!L->tp_started) return 0;
+  if (!L->ax_posted) {             /* GLOBAL index = local + tpl_row_base (llama_top's ARGX) */
+    L->ax_own.gidx += L->tp_row_base;
+    L->tp_peer->ax_in[i] = L->ax_own; L->tp_peer->ax_in[i].v = 1; L->ax_posted = 1;
+  }
+  if (!L->ax_in[i].v || L->ax_in[i].pos != L->pos) return 0;
+  L->ax_in[i].v = 0;
+  if (L->ax_in[i].exp != L->ax_own.exp) { stop_(L, R_ENGINE_ERR); return 0; }
+  L->argx_merges++;
+  if (argx_take_peer(L->ax_own.val, L->ax_own.gidx, L->ax_in[i].val, L->ax_in[i].gidx)) {
+    L->g = L->ax_in[i].gidx; L->argx_peer_wins++;
+  } else
+    L->g = L->ax_own.gidx;
+  return 1;
+}
 
 static void deliver(jc_loop *a, const frame *f)
 {
@@ -193,6 +243,7 @@ void jc_loop_tick(jc_loop *L)
     uint32_t k;
     if (L->wait == W_OUT) { if (L->n_gen - L->out_ack >= OUT_DEPTH) return; L->wait = W_NONE; goto push; }
     if (L->wait == W_TOKEN) { if (!L->next_v) return; L->g = L->next_tok; L->next_v = 0; L->wait = W_NONE; goto push; }
+    if (L->wait == W_ARGX) { if (!argx_try(L)) return; L->wait = W_NONE; goto argx_done; }
     if (L->wait == W_CREDIT) { if (L->credit < L->pos - L->p0) return; L->wait = W_NONE; }
     if (L->fail_on && L->pos == L->fail_pos) {
       L->fail_on = 0;
@@ -226,6 +277,14 @@ void jc_loop_tick(jc_loop *L)
     if (L->pos + 1 - L->p0 < L->plen) { L->pos++; continue; }
     if (L->role == 1) { L->wait = W_TOKEN; return; }
     sr(L, FK33_SEAM_ARGMAX, &L->g);
+    if (L->tp_peer) {              /* TP phase 3: the END_TOKEN hold and the ARGX merge */
+      uint32_t ex = 0;
+      sr(L, FK33_SEAM_LOGIT_EXP, &ex);
+      L->ax_own.pos = L->pos; L->ax_own.gidx = L->g; L->ax_own.exp = ex;   /* local until sent */
+      L->ax_own.val = fk33_sim_argx_val(L->t); L->ax_posted = 0;
+      if (!argx_try(L)) { if (L->state == S_RUN) L->wait = W_ARGX; return; }
+    }
+argx_done:
     L->last_arg = L->g;            /* tok_loop_fsm F_ARG: last_arg is set before F_PUSH bumps n_gen */
 push:
     if (L->n_gen - L->out_ack >= OUT_DEPTH) { L->wait = W_OUT; return; }

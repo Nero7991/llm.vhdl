@@ -37,4 +37,10 @@ void jc_loop_continue_cap(jc_loop *L, int on);
  * own it): sets STATUS bit 19 HOST_WROTE, which a CONTINUE refuses on until a START. RUN_TAG
  * (0x0B8) is modelled with it. Both only under jc_loop_continue_cap. */
 void jc_loop_host_wrote(jc_loop *L);
+/* TP phase 3's ARGX gather (2026-12-06): a and b exchange (value, local ARGMAX + ROW_BASE, exponent)
+ * at every token end and both take the merge (larger value, tie to the lower global index).
+ * jc_loop_tp_start models the TP page's START: ROW_BASE latched, inbox cleared (-1: not paired). */
+void jc_loop_tp3(jc_loop *a, jc_loop *b);
+int  jc_loop_tp_start(jc_loop *L, uint32_t row_base);
+void jc_loop_argx_counts(const jc_loop *L, uint32_t *merges, uint32_t *peer_wins);
 #endif

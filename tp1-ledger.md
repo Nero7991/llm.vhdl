@@ -1794,3 +1794,47 @@ unexpected endpoint's source named.
   Vivado run JCCARD_BD_DONE, same 9 critical warnings as the tp3a BD fix run.
 - Expected on the relaunch (DERIVED, 373 - 28): `JCLINK_TP_CDC_PATHS 345`,
   `JCCARD_LINK_CDC_UNEXPECTED 0`, no `JCLINK_CDC_UNEXPECTED` line.
+
+## 2026-12-06 (argx-gather agent): jc_loop --tp3 end to end with the token-end gather, value oracle
+
+- WHAT "THE GATHER" IS on the host path: nothing in jc_loop combines halves. Each phase 3 die
+  combines on card: the row-parallel partials at the VEC_RES3 exchange points (tp_link slots 0, 1,
+  copied into rxm by rtl/tp_card_link.vhd) and the argmax at the token end (slot 2, the ARGX pair:
+  rtl/llama_top.vhd's END_TOKEN hold, merge = larger value, tie to the lower GLOBAL index, global =
+  local + tpl_row_base). The host's only inputs to it are the TP page registers written by
+  tools/jc/jc_loop.py decode_tp3 (`for tp, rb in zip(tps, a.tp_row_base)` -> hw/jc/host/jc_tp3.py
+  configure's ROW_BASE write; rtl/jc_tp_top.vhd:454 tpl_row_base <= r_row_base) and the START order.
+  Before this, the sim rig ran both dies ROLE_SINGLE with every LM row each: ROW_BASE moved no id,
+  and no exchange was modelled at all.
+- Rig extension (tests only): fk33_sim_opts lm_lo/lm_hi (argmax over the die's rows only, ARGMAX
+  reads the LOCAL index, fk33_sim_argx_val gives the raw value); jc_sim_loop jc_loop_tp3 /
+  jc_loop_tp_start (the ARGX exchange at every token end, held until the peer's of the same
+  position, merge as gen_layer_program.tp3_argmax_merge, exponents that differ stop it);
+  jc_sim_broker --tp3-split A,B:SPLIT and op sim_tp_start; tp3_sim.Proxy tp_split=True forwards
+  each TP page START with the ROW_BASE jc_loop wrote to that page. NOT modelled: the VEC_RES3
+  partial exchange (the sim's engine is the identity; its value oracle is
+  sim/tb_llama_top_pair3.vhd's RX_REF), lanes, timing, ROW_BASE as a live register (sent at START).
+- ORACLE: run_prompt on ONE unsplit sim card (every row, first max), which shares none of the
+  split, the exchange or the merge. MEASURED (pytest, tools/jc/test_jc_loop_tp3.py
+  test_tp3_argx_gather_equals_the_unsplit_card, 16 ids, split 120,960): ids equal; A and B each
+  merged 16 times and took the peer's half 8 times each (the reference has 8 ids on each side).
+  test_tp3_argx_wrong_row_base_finishes_clean_with_wrong_ids: --tp-row-base 0,120896 gives
+  JCLOOP_DONE tp3=ok with the first die-1 id 64 low (238,022 for 238,086) and divergence after.
+- MUTATION TABLE (/mnt/storage/fk33_builds/scratch/tp1/argxgather/mutate.py, log mutate.log; files
+  sha1-checked equal after): oracle / new test / pre-existing tp3 rows.
+  H1 row bases swapped (jc_loop zip reversed) FAIL / KILLED / KILLED (structural row_base assert);
+  H2 R0 to both dies FAIL / KILLED / KILLED; H3 ROW_BASE never written (jc_tp3.configure) FAIL /
+  KILLED / KILLED; S1 merge drops the peer's half FAIL / KILLED / SURVIVED (jc_loop's own cross-die
+  compare also fires); S2 merge drops its own half FAIL / KILLED / SURVIVED; S3 smaller value wins
+  FAIL (dies agree, JCLOOP_DONE) / KILLED / SURVIVED; S4 local index sent (no row base added in the
+  ARGX) FAIL (JCLOOP_DONE) / KILLED / SURVIVED; S5 tie rule reversed PASS / SURVIVED / SURVIVED
+  (the sim's logits have no ties: pick is +2^20 over a 16-bit field; the tie is
+  tools/test_tp_program.py::test_tp3_argmax_merge_tie's). Pytest: tools/jc + hw/jc/host +
+  server/tests/test_run_prompt_jc.py 1038 passed; seam_selftest 244/244.
+- FINDING (host gap, not fixed: it is a ruling's scope): jc_loop --tp3 cannot detect a
+  --tp-row-base that differs from the programs' LM split. Both dies apply the same wrong base, agree
+  id for id, and the run ends JCLOOP_DONE tp3=ok with wrong ids (pinned by the test above). Only an
+  id reference (jc_ctxtest --tp3 --ref-ids) sees it. The images' manifests carry the split (the
+  `tp3` block, lm split); a preflight that reads it, or one that refuses R0 != 0, would close it.
+- Open: two-die --row-src gather (the on-card EMBEDDING gather) under --tp3 is still only tested
+  for its refusal (jc_sim_broker --loop-gather takes one die); jc_ctxtest --tp3 runs host rows.

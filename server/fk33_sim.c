@@ -96,6 +96,7 @@ typedef struct {
     uint32_t      reg[FK33_SEAM_SPAN / 4];
     int           next_pos;         /* the card's own KV position */
     uint32_t      hist;             /* FNV-1a over every step since SEQ_RESET */
+    int32_t       am_val;           /* the last published argmax's raw logit (fk33_sim_argx_val) */
     int           kv_valid;
     uint32_t      status;
     uint32_t      err_info;
@@ -371,8 +372,14 @@ static void run_go(sim_ctx *s, uint32_t ctrl)
             int      v, nv = s->o.n_vocab;
             size_t   nbytes = (size_t)nv * 4;
 
-            for (v = 1; v < nv; v++)
+            int      lo = 0, hi = nv;
+
+            if (s->o.lm_hi > s->o.lm_lo && s->o.lm_hi <= nv) { lo = s->o.lm_lo; hi = s->o.lm_hi; }
+            am = lo;
+            for (v = lo + 1; v < hi; v++)
                 if (s->logit_buf[v] > s->logit_buf[am]) am = v;   /* first max on ties */
+            s->am_val = s->logit_buf[am];
+            am -= lo;           /* TP phase 3: the local index (see fk33_sim_opts lm_lo) */
 
             if (s->o.fault_short_logits) nbytes /= 2;
 
@@ -613,6 +620,11 @@ static const char *sim_describe(void *c) { return ((sim_ctx *)c)->desc; }
 void fk33_sim_zero_state(fk33_transport *t)
 {
     ((sim_ctx *)t->ctx)->hist = 2166136261u;
+}
+
+int32_t fk33_sim_argx_val(fk33_transport *t)
+{
+    return ((sim_ctx *)t->ctx)->am_val;
 }
 
 fk33_transport *fk33_transport_open_sim(const void *opts_v)

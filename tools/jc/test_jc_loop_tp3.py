@@ -4,7 +4,15 @@
 Both dies are opened with the same single-die program (run_prompt --open-only) and run ROLE_SINGLE,
 as phase 3's dies do, so each must produce run_prompt's own single-die ids (the oracle: run_prompt
 without the loop). The refusals each have a case: a cross-die id mismatch, every latched TP error,
-no CAP_TP3, a lane down, a latched overflow, and the argument checks. NO HARDWARE."""
+no CAP_TP3, a lane down, a latched overflow, and the argument checks.
+
+THE ARGX GATHER (2026-12-06): with the broker's --tp3-split A,B:SPLIT each die's card holds only its
+LM head rows (A [0, SPLIT), B [SPLIT, n_vocab)), its own argmax is a half answer with a LOCAL index,
+and the loop models exchange (value, local + ROW_BASE, exponent) at every token end and take the
+merge (rtl/llama_top.vhd's END_TOKEN hold). The ROW_BASE each model adds is the one jc_loop wrote to
+that die's TP page (tp3_sim.Proxy tp_split=True forwards it at the page's START). Oracle: run_prompt
+on ONE unsplit card (every row, first max), which shares none of the split, the exchange or the
+merge. NO HARDWARE."""
 import json, os, re, subprocess, sys, tempfile
 
 import pytest
@@ -35,15 +43,18 @@ class Out:
     pass
 
 
-def tp3_run(extra=(), pages_kw=None, proxy_kw=None, prompt=PROMPT, max_new=MAX_NEW, setup=None):
+def tp3_run(extra=(), pages_kw=None, proxy_kw=None, prompt=PROMPT, max_new=MAX_NEW, setup=None,
+            broker_extra=()):
     """One jc_loop --tp3 run; returns Out with rc, stdout, last line, ids, the json record, the
-    pages, the proxy's call list and the C broker's log."""
+    pages, the proxy's call list and the C broker's log (log_end: the log once the broker exited,
+    with its client-close lines)."""
     with tempfile.TemporaryDirectory(dir=TL.SCRATCH, prefix="tp3loop_") as work:
         GV.write_programs(work)
         up = os.path.join(work, "up.sock")
         b, _ = None, None
         b = subprocess.Popen([GV.BROKER, up, os.path.join(work, "b.log"), "--kv-maxpos", "16384",
-                              "--dies", "A,B", "--loop"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                              "--dies", "A,B", "--loop"] + list(broker_extra),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         assert b.stdout.readline().startswith("JCSIMBROKER_READY")
         m = S.rtl_map()
         pages = {n: S.TpPage(m, n, 125, page=S.load_fixture("page_infer_d%d.json" % i)) for i, n in enumerate("AB")}
@@ -76,10 +87,14 @@ def tp3_run(extra=(), pages_kw=None, proxy_kw=None, prompt=PROMPT, max_new=MAX_N
             o.json = json.load(open(js)) if os.path.exists(js) else None
             o.pages, o.calls = pages, list(px.calls)
             o.log = open(os.path.join(work, "b.log")).read()
+            px.close()
+            b.terminate(); b.wait(timeout=10)
+            o.log_end = open(os.path.join(work, "b.log")).read()
             return o
         finally:
             px.close()
-            b.terminate(); b.wait(timeout=10)
+            if b.poll() is None:
+                b.terminate(); b.wait(timeout=10)
 
 
 def tp_writes(o, die):
@@ -232,3 +247,54 @@ def test_tp_options_belong_to_tp3(tmp_path):
                         str(p), "--max-new", "1", "--synthetic", "--ids-out", "/x/i", "--tp-row-base", "0,1"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 2 and "belong to --tp3" in r.stderr
+
+
+# ---------------------------------------------------------------- the ARGX gather (2026-12-06)
+SPLIT = 120960                     # the programs' LM split (tp1-ledger: die 0 windows 0..6, die 1 7..14)
+GMAX = 16
+
+
+@pytest.fixture(scope="module")
+def ref_g(ref):
+    """run_prompt's ids on ONE unsplit card (every row, first max): the oracle's left side."""
+    r = TL.ref_ids(PROMPT, GMAX, False)
+    lo, hi = sum(1 for x in r if x < SPLIT), sum(1 for x in r if x >= SPLIT)
+    assert lo and hi, "the reference never crosses the split: a merge that drops a half could pass (%r)" % r
+    return r
+
+
+def gather_run(row_base=(0, SPLIT), split=SPLIT, **kw):
+    return tp3_run(["--tp-row-base", "%d,%d" % row_base], proxy_kw=dict(tp_split=True),
+                   broker_extra=["--tp3-split", "A,B:%d" % split], max_new=GMAX, **kw)
+
+
+def argx_counts(log):
+    """{die: (merges, peer_wins)} from the broker's last client-close lines."""
+    return {d: (int(m), int(w)) for d, m, w in re.findall(r"^(\w+) argx merges=(\d+) peer_wins=(\d+)$", log, re.M)}
+
+
+def test_tp3_argx_gather_equals_the_unsplit_card(ref_g):
+    """Both dies hold half the LM head; the ids after the exchange equal one unsplit card's."""
+    o = gather_run()
+    assert o.rc == 0 and o.last.startswith("JCLOOP_DONE ids=%d " % GMAX) and "tp3=ok" in o.last, o.stdout
+    assert o.ids == ref_g, (o.ids, ref_g)
+    # the ROW_BASE each die's model added is the one jc_loop wrote to that die's page, sent at START
+    assert re.findall(r"^([AB]) sim_tp_start row_base=(\d+)$", o.log, re.M) == [("B", str(SPLIT)), ("A", "0")], o.log
+    # every token went through the merge on both dies, and each die took the PEER's half exactly when
+    # the answer is in the peer's rows: the exchange decided every one of those tokens
+    c = argx_counts(o.log_end)
+    assert c["A"] == (GMAX, sum(1 for x in ref_g if x >= SPLIT)), c
+    assert c["B"] == (GMAX, sum(1 for x in ref_g if x < SPLIT)), c
+
+
+def test_tp3_argx_wrong_row_base_finishes_clean_with_wrong_ids(ref_g):
+    """A --tp-row-base that is not the programs' split: both dies label die 1's half the same wrong
+    way, agree with each other, and jc_loop reports JCLOOP_DONE tp3=ok. Only an id reference (as
+    jc_ctxtest --tp3 --ref-ids has) sees it. Pinned so that a host-side check, if one is added,
+    changes this test on purpose."""
+    o = gather_run(row_base=(0, SPLIT - 64))
+    assert o.rc == 0 and o.last.startswith("JCLOOP_DONE") and "tp3=ok" in o.last, o.stdout
+    # every id up to the first one in die 1's rows is right; that one is labelled 64 low (the wrong
+    # base), and from there the token fed back differs
+    k = next(i for i, x in enumerate(ref_g) if x >= SPLIT)
+    assert o.ids[:k] == ref_g[:k] and o.ids[k] == ref_g[k] - 64, (o.ids, ref_g, k)

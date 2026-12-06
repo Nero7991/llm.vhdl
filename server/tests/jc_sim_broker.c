@@ -122,6 +122,18 @@
  * that position's token, served only while the host-written EMB_BASE equals BASE (a wrong
  * base stops the model with GATHER_ERR). Lets tools/jc/jc_loop.py --row-src gather be tested.
  *
+ * TP PHASE 3's ARGX GATHER (--tp3-split A,B:SPLIT, 2026-12-06; needs --loop). Die A's card holds
+ * LM head rows [0, SPLIT) and die B's [SPLIT, n_vocab) (fk33_sim_opts lm_lo/lm_hi; ARGMAX reads the
+ * LOCAL index), and the two loop models exchange ARGX at every token end and take the merge
+ * (tests/jc_sim_loop.c jc_loop_tp3; rtl/llama_top.vhd's END_TOKEN hold). The global index is local +
+ * the die's ROW_BASE, which only {"die":D,"op":"sim_tp_start","val":ROW_BASE} supplies: the op is
+ * the TP page's START as hw/jc/host/tp3_sim.Proxy (tp_split=True) forwards it, with the ROW_BASE the
+ * host wrote. A die never sim_tp_started holds at its first token end. Log line per op:
+ * `D sim_tp_start row_base=R`; the merges and peer wins per die are logged at client close as
+ * `D argx merges=M peer_wins=W`. The split makes a die's own argmax a half answer, so a host that
+ * writes the wrong ROW_BASE, or a merge that drops one half, gives ids that differ from the
+ * single-die card's (every row, first max): that is the oracle.
+ *
  * Prints `JCSIMBROKER_READY <sock>` on stdout once listening.  Serves one
  * client at a time, keeps the dies' state across clients (a card does), and
  * exits on SIGTERM/SIGINT.  NO HARDWARE: no /dev, no coe.py, no BMC.
@@ -305,6 +317,16 @@ static void handle(int fd, const char *line)
         reply(fd, "{\"ok\":false,\"err\":\"KeyError: unknown die\"}\n");
         fprintf(g_log, "? refused %s\n", line);
         return;
+    }
+    if (has_op(line, "sim_tp_start")) {
+        get_num(line, "val", &val);
+        if (!g_loop[d] || jc_loop_tp_start(g_loop[d], (uint32_t)val)) {
+            reply(fd, "{\"ok\":false,\"err\":\"ValueError: sim_tp_start needs --tp3-split\"}\n");
+            fprintf(g_log, "? refused %s\n", line); fflush(g_log); return;
+        }
+        fprintf(g_log, "%s sim_tp_start row_base=%llu\n", g_name[d], val);
+        { int k; for (k = 0; k < g_ndies; k++) if (g_loop[k]) jc_loop_tick(g_loop[k]); }
+        reply(fd, "{\"ok\":true}\n"); fflush(g_log); return;
     }
     if (has_op(line, "sim_zero")) {
         fk33_sim_zero_state(g_t[d]);
@@ -506,6 +528,8 @@ int main(int argc, char **argv)
     char lf_die[16] = "";
     unsigned long lf_pos = 0, lf_reason = 0;
     int shape27 = 0, n_sm = 0;
+    char ts_a[16] = "", ts_b[16] = "";
+    long ts_split = -1;
     const char *sm_spec[MAX_DIES];
     if (argc < 3) {
         fprintf(stderr, "usage: jc_sim_broker <sock> <log> [--kv-maxpos N] [--dies A,B] "
@@ -556,6 +580,12 @@ int main(int argc, char **argv)
             if (!g_trace) { perror(argv[i + 1]); return 2; }
         }
         else if (!strcmp(argv[i], "--loop-pair")) loop_pair = argv[i + 1];
+        else if (!strcmp(argv[i], "--tp3-split")) {
+            if (sscanf(argv[i + 1], "%15[^,],%15[^:]:%li", ts_a, ts_b, &ts_split) != 3 || ts_split <= 0
+                || !strcmp(ts_a, ts_b)) {
+                fprintf(stderr, "jc_sim_broker: --tp3-split A,B:SPLIT\n"); return 2;
+            }
+        }
         else if (!strcmp(argv[i], "--loop-gather")) {
             if (sscanf(argv[i + 1], "%15[^:]:%511[^:]:%lli", lg_die, lg_path, &lg_base) != 3) {
                 fprintf(stderr, "jc_sim_broker: --loop-gather DIE:MV4I:BASE\n"); return 2;
@@ -606,6 +636,11 @@ int main(int argc, char **argv)
             o.version = 2;
             o.kv_maxpos = (uint32_t)kv_maxpos;
             if (shape27) { o.n_embd = 5120; o.n_layer = 64; o.max_ctx = 16384; }
+            if (ts_split > 0 && ts_split >= o.n_vocab) {
+                fprintf(stderr, "jc_sim_broker: --tp3-split SPLIT must be below n_vocab %d\n", o.n_vocab); return 2;
+            }
+            if (ts_split > 0 && !strcmp(tok, ts_a)) { o.lm_lo = 0; o.lm_hi = (int)ts_split; }
+            if (ts_split > 0 && !strcmp(tok, ts_b)) { o.lm_lo = (int)ts_split; o.lm_hi = o.n_vocab; }
             snprintf(g_name[g_ndies], sizeof g_name[0], "%s", tok);
             g_t[g_ndies] = fk33_transport_open_sim(&o);
             if (!g_t[g_ndies]) { fprintf(stderr, "jc_sim_broker: sim open failed\n"); return 1; }
@@ -629,6 +664,9 @@ int main(int argc, char **argv)
     if ((loop_down_every || loop_swallow_every || loop_lose_silent || loop_link_dead) && !loop_pair) {
         fprintf(stderr, "jc_sim_broker: --loop-down-every/--loop-swallow-every/--loop-lose-silent/--loop-link-dead need --loop-pair\n");
         return 2;
+    }
+    if (ts_split > 0 && !loop_on) {
+        fprintf(stderr, "jc_sim_broker: --tp3-split needs --loop\n"); return 2;
     }
     if (loop_cont && !loop_on) {
         fprintf(stderr, "jc_sim_broker: --loop-continue needs --loop\n"); return 2;
@@ -677,6 +715,15 @@ int main(int argc, char **argv)
                 jc_loop_link_dead(g_loop[ia], stuck, slow);
                 jc_loop_link_dead(g_loop[ib], stuck, slow);
             }
+        }
+        if (ts_split > 0) {
+            int k, ia = -1, ib = -1;
+            for (k = 0; k < g_ndies; k++) {
+                if (!strcmp(g_name[k], ts_a)) ia = k;
+                if (!strcmp(g_name[k], ts_b)) ib = k;
+            }
+            if (ia < 0 || ib < 0) { fprintf(stderr, "jc_sim_broker: --tp3-split names an unknown die\n"); return 2; }
+            jc_loop_tp3(g_loop[ia], g_loop[ib]);
         }
         if (lg_die[0]) {
             int k, hit = 0;
@@ -745,6 +792,12 @@ int main(int argc, char **argv)
         }
         free(buf);
         close(cfd);
+        for (i = 0; i < g_ndies; i++)
+            if (g_loop[i] && ts_split > 0) {
+                uint32_t m = 0, w = 0;
+                jc_loop_argx_counts(g_loop[i], &m, &w);
+                fprintf(g_log, "%s argx merges=%u peer_wins=%u\n", g_name[i], m, w);
+            }
         fprintf(g_log, "- client closed\n");
         fflush(g_log);
     }

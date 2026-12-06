@@ -733,6 +733,15 @@ typedef struct {
     const void *preload;
     uint64_t    preload_addr;
     size_t      preload_len;
+
+    /* TP PHASE 3 (2026-12-06, tests only: tests/jc_sim_broker.c --tp3-split).  The die holds
+     * only LM head rows [lm_lo, lm_hi) (plan 2026-12-05-jc-tp-phase3 D: die 0 rows 0..R1-1, die 1
+     * R1..n_vocab-1).  The argmax runs over those rows only, and ARGMAX reads the LOCAL index
+     * (am - lm_lo): rtl/llama_top's sampler counts from smp_base = tpl_row_base, so the global
+     * index is local + ROW_BASE, which the loop model adds (the host-written register, not
+     * these bounds).  fk33_sim_argx gives the winner's raw value for the ARGX merge.
+     * lm_hi <= lm_lo (the default 0, 0): every row, as before. */
+    int lm_lo, lm_hi;
 } fk33_sim_opts;
 
 /* Build a default opts for the Qwen3.5-9B shape.  MEASURED shape numbers:

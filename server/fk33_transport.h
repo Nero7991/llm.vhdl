@@ -145,6 +145,9 @@ fk33_transport *fk33_transport_open_sim(const void *opts);
  * while the seam's and the engine's positions stand where they were.  `t` must come from
  * fk33_transport_open_sim. */
 void fk33_sim_zero_state(fk33_transport *t);
+/* Tests only (tests/jc_sim_loop.c's TP phase 3 ARGX merge, 2026-12-06): the raw logit value of
+ * the last argmax the model published (over its lm_lo..lm_hi rows under fk33_sim_opts' split). */
+int32_t fk33_sim_argx_val(fk33_transport *t);
 
 /* ------------------------------------------------------------------------
  * THE JUNGLE CAT TRANSPORT.  No PCIe, no chardev: the Jungle Cat's only path
