@@ -675,6 +675,11 @@ int pl_open(const pl_open_opts *o, pl_ctx **out)
                 require ? "REFUSING --" : "NOTE:",
                 (unsigned long long)addr, fk33_imglock_why(prc),
                 o->manifest_path, o->manifest_path);
+            if (prc == -5) {
+                char rwhy[256];
+                fk33_imglock_check(rbuf, sizeof rbuf, rwhy, sizeof rwhy);
+                fprintf(stderr, "  %s\n", rwhy);
+            }
             if (require) { pl_close(c); return -1; }
         } else if ((n = fk33_imglock_compare(&ir, &mi, why, sizeof why)) > 0) {
             fprintf(stderr,

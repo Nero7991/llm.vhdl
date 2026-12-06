@@ -63,6 +63,105 @@ uint64_t fk33_imglock_addr(const fk33_manifest *m)
     return m->desc_arena_base + m->desc_arena_bytes - FK33_IMGLOCK_BYTES;
 }
 
+/* THE RANGE CHECK.  Every field the record carries that names an extent,
+ * an address, a count or a length is held to what it can mean, and the first
+ * one that cannot is named with its limit.  The checksum only proves the
+ * bytes are the ones a writer meant; it says nothing about whether the writer
+ * meant anything sensible, and a corrupt writer checksums its own garbage.
+ *
+ * The limits are the ones fk33_manifest_read() already holds a manifest to
+ * (an extent must fit inside hbm.size without wrapping), so every record
+ * packed from a manifest that parsed passes them unchanged.  Two are the
+ * record's own: objs_loaded <= objs_total != 0, and a NUL inside the 240-byte
+ * path field (the packers on both sides write at most 239 bytes). */
+static int bad(char *why, size_t nwhy, const char *field, uint64_t v,
+               const char *limit, uint64_t lim)
+{
+    if (why && nwhy)
+        snprintf(why, nwhy, "record field %s = 0x%llX is out of range: %s "
+                 "0x%llX", field, (unsigned long long)v, limit,
+                 (unsigned long long)lim);
+    return 1;
+}
+
+/* An extent [base, base + bytes) inside [0, size), without the sum wrapping. */
+static int extent_bad(char *why, size_t nwhy, const char *bname, uint64_t base,
+                      const char *nname, uint64_t bytes, uint64_t size)
+{
+    if (base > size)
+        return bad(why, nwhy, bname, base, "must be <= hbm.size", size);
+    if (bytes > size - base)
+        return bad(why, nwhy, nname, bytes,
+                   "must be <= hbm.size - base, which is", size - base);
+    return 0;
+}
+
+int fk33_imglock_check(const unsigned char *buf, size_t len,
+                       char *why, size_t nwhy)
+{
+    uint64_t size, we, gsb, gsn, kvb, kvt, gcb, gcn, dab, dan, hmc, bl;
+    uint32_t ol, ot;
+
+    if (why && nwhy) why[0] = 0;
+    if (!buf || len != FK33_IMGLOCK_BYTES)
+        return bad(why, nwhy, "length", (uint64_t)len, "must equal",
+                   FK33_IMGLOCK_BYTES);
+    size = rd64(buf + OFF_REGION + 0 * 8);
+    we   = rd64(buf + OFF_REGION + 1 * 8);
+    gsb  = rd64(buf + OFF_REGION + 2 * 8);
+    gsn  = rd64(buf + OFF_REGION + 3 * 8);
+    kvb  = rd64(buf + OFF_REGION + 4 * 8);
+    kvt  = rd64(buf + OFF_REGION + 5 * 8);
+    gcb  = rd64(buf + OFF_REGION + 6 * 8);
+    gcn  = rd64(buf + OFF_REGION + 7 * 8);
+    dab  = rd64(buf + OFF_REGION + 8 * 8);
+    dan  = rd64(buf + OFF_REGION + 9 * 8);
+    hmc  = rd64(buf + OFF_REGION + 10 * 8);
+    ol   = rd32(buf + OFF_OBJS_LOADED);
+    ot   = rd32(buf + OFF_OBJS_TOTAL);
+    bl   = rd64(buf + OFF_BYTES_LOADED);
+
+    if (size == 0)
+        return bad(why, nwhy, "hbm.size", size, "must be >", 0);
+    if (we > size)
+        return bad(why, nwhy, "hbm.weights_end", we, "must be <= hbm.size",
+                   size);
+    if (extent_bad(why, nwhy, "hbm.gdn_state_base", gsb,
+                   "hbm.gdn_state_bytes", gsn, size)) return 1;
+    if (kvb > size)
+        return bad(why, nwhy, "hbm.kv_base", kvb, "must be <= hbm.size", size);
+    if (kvt > size)
+        return bad(why, nwhy, "hbm.kv_bytes_per_token", kvt,
+                   "must be <= hbm.size", size);
+    if (extent_bad(why, nwhy, "hbm.gdn_const_base", gcb,
+                   "hbm.gdn_const_bytes", gcn, size)) return 1;
+    if (dan < FK33_IMGLOCK_BYTES)
+        return bad(why, nwhy, "hbm.desc_arena_bytes", dan,
+                   "must be >= the record size", FK33_IMGLOCK_BYTES);
+    if (extent_bad(why, nwhy, "hbm.desc_arena_base", dab,
+                   "hbm.desc_arena_bytes", dan, size)) return 1;
+    if (hmc == 0)
+        return bad(why, nwhy, "hbm.host_max_chunk", hmc, "must be >", 0);
+    if (hmc > size)
+        return bad(why, nwhy, "hbm.host_max_chunk", hmc,
+                   "must be <= hbm.size", size);
+    if (ot == 0)
+        return bad(why, nwhy, "objs_total", ot, "must be >", 0);
+    if (ol > ot)
+        return bad(why, nwhy, "objs_loaded", ol, "must be <= objs_total", ot);
+    if (bl > size)
+        return bad(why, nwhy, "bytes_loaded", bl, "must be <= hbm.size", size);
+    if (!memchr(buf + OFF_PATH, 0, FK33_IMGLOCK_PATH_MAX)) {
+        if (why && nwhy)
+            snprintf(why, nwhy, "record field manifest_path is out of range: "
+                     "no NUL terminator within its %u bytes (a path must be "
+                     "<= %u bytes)", FK33_IMGLOCK_PATH_MAX,
+                     FK33_IMGLOCK_PATH_MAX - 1);
+        return 1;
+    }
+    return 0;
+}
+
 int fk33_imglock_parse(const unsigned char *buf, size_t len,
                        fk33_imglock_rec *r)
 {
@@ -80,6 +179,7 @@ int fk33_imglock_parse(const unsigned char *buf, size_t len,
     want = rd64(buf + OFF_FNV);
     got  = fk33_imglock_fnv1a64(buf, OFF_FNV);
     if (want != got) return -4;
+    if (fk33_imglock_check(buf, len, NULL, 0)) return -5;
 
     memset(r, 0, sizeof *r);
     r->version = rd32(buf + OFF_VERSION);
@@ -177,6 +277,8 @@ const char *fk33_imglock_why(int rc)
     case -3: return "a record version this host does not speak";
     case -4: return "a TORN or PARTIAL write: the checksum, the length or the "
                     "tail magic disagrees";
+    case -5: return "a whole record carrying a field that is OUT OF RANGE "
+                    "(fk33_imglock_check names it)";
     default: return "unknown";
     }
 }
@@ -296,7 +398,7 @@ int main(int argc, char **argv)
     char why[2048];
     FILE *fp;
     size_t got;
-    int rc, n;
+    int rc, n, extra;
 
     if (argc >= 2 && strcmp(argv[1], "pack") == 0)
         return do_pack(argc, argv);
@@ -311,13 +413,27 @@ int main(int argc, char **argv)
     fp = fopen(argv[1], "rb");
     if (!fp) { perror(argv[1]); return 2; }
     got = fread(buf, 1, sizeof buf, fp);
+    extra = (got == sizeof buf) ? fgetc(fp) : EOF;
     fclose(fp);
     if (got != sizeof buf) {
         printf("REFUSE short record: %u of %u bytes\n",
                (unsigned)got, (unsigned)sizeof buf);
         return 1;
     }
+    if (extra != EOF) {
+        /* A record file is exactly one record.  Trailing bytes mean the file
+         * is not what this tool thinks it is, so nothing in it is trusted. */
+        fprintf(stderr, "%s: record file is longer than the %u-byte record\n",
+                argv[1], (unsigned)sizeof buf);
+        printf("REFUSE long record: more than %u bytes\n",
+               (unsigned)sizeof buf);
+        return 1;
+    }
     rc = fk33_imglock_parse(buf, sizeof buf, &r);
+    if (rc == -5) {
+        fk33_imglock_check(buf, sizeof buf, why, sizeof why);
+        fprintf(stderr, "%s: %s\n", argv[1], why);
+    }
     if (rc) { printf("REFUSE %s\n", fk33_imglock_why(rc)); return 1; }
     if (fk33_manifest_read(argv[2], &m)) {
         printf("REFUSE the manifest did not parse\n");

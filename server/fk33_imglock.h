@@ -93,10 +93,20 @@ uint64_t fk33_imglock_addr(const fk33_manifest *m);
  *   -2 the magic is not a record at all
  *   -3 a version this host does not speak
  *   -4 the checksum or the tail magic disagrees: a TORN or PARTIAL write
+ *   -5 a whole record, but a field in it is out of range (an extent past
+ *      hbm.size or wrapping, objs_loaded > objs_total, objs_total 0, a path
+ *      with no NUL); fk33_imglock_check() names the field and its limit
  * Every non-zero return is ABSENT, and absent is a refusal wherever it
  * matters.  There is no partial success. */
 int fk33_imglock_parse(const unsigned char *buf, size_t len,
                        fk33_imglock_rec *r);
+
+/* The range check fk33_imglock_parse() applies after the integrity checks.
+ * Returns 0, or 1 with the first offending field, its value and its limit
+ * written into `why` (may be NULL).  Callers that get -5 from parse call this
+ * on the same bytes for the message. */
+int fk33_imglock_check(const unsigned char *buf, size_t len,
+                       char *why, size_t nwhy);
 
 /* Human-readable form of a fk33_imglock_parse() return code. */
 const char *fk33_imglock_why(int rc);
