@@ -42,6 +42,9 @@ mut_spec() {
     M12) echo '{"M12": "      rd_beat <= rd_q(31 downto 0) & rd_q(63 downto 32);"}' ;;
     M13) echo '{"M13": "        if false then"}' ;;
     M14) echo '{"M6": "                elsif rhdr(l)(0)(23 downto 16) /= ep and rhdr(l)(0)(31 downto 24) /= TP_T_ARGX then"}' ;;
+    # Task 8 RXBK (2026-12-05)
+    M15) echo '{"M15": "                  null;"}' ;;
+    M16) echo '{"M16": "        arb_go := hb_tmr(0)(5 downto 0) = \"000000\";"}' ;;
   esac
 }
 
@@ -127,5 +130,10 @@ row M14    M14  tb_tp_link      ""                 KILLED    "epoch check skippe
 row A6     M12  tb_tp_link      "-gCHECK_MASK=126" SURVIVED  "ATTR M12 with the payload oracle off"
 row A7     M13  tb_tp_link      "-gCHECK_MASK=63"  SURVIVED  "ATTR M13 with C14's ordinal check off"
 row A8     M14  tb_tp_link      "-gCHECK_MASK=95"  SURVIVED  "ATTR M14 with the ARGX checks off"
+# Task 8 RXBK (2026-12-05): the chunk timer's last-beat restart (a coverage gap until C15) and the
+# bookkeeping unit's no-loss bound (the overflow assertion)
+row M15    M15  tb_tp_link      ""                 KILLED    "no RTO restart at the end of a send (C15 sees an early RTO)"
+row A9     M15  tb_tp_link      "-gCHECK_MASK=127" SURVIVED  "ATTR M15 with C15's no-RTO check off"
+row M16    M16  tb_tp_link      ""                 KILLED    "RXBK unit served only when hb_tmr(0) mod 64 = 0 (the overflow assertion)"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]

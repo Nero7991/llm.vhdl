@@ -16,7 +16,8 @@
 -- "no RTO expiry" and C1's heartbeat counter), bit 3 the ordering check of the allocated-duplicate re-ACK case, bit 4
 -- the down case's "no RTO expiry at all" (missing chunks resent at re-up, not after T_RTO),
 -- bit 5 the ARGX checks (the pair's value against the PRBS of its key and the stale-ARGX case),
--- bit 6 the skipped-step case's "ordinal error latched" check.
+-- bit 6 the skipped-step case's "ordinal error latched" check, bit 7 C15's "no RTO expiry" (a resent
+-- chunk's RTO runs from the end of its resend).
 -- TP phase 3 (Task 3, 2026-12-05): the DUTs run with N_EXCH = 2*NBLK (the ordinal check is on in
 -- every case and every case refuses a latched ord_err), every word read back is also checked in
 -- its half of rd_beat, and in ARGX mode (sq_ax) the slot-2 step of each position goes as an ARGX
@@ -40,7 +41,7 @@ entity tp_link_bench is
     TRTO   : natural := 500;
     SOAK   : natural := 0;           -- extra messages in the soak case
     LONGDN : natural := 0;           -- 1: add the two 50 ms downs (12.5M cycles, ~10 min)
-    CHECK_MASK : natural := 127);
+    CHECK_MASK : natural := 255);
 end entity;
 
 architecture sim of tp_link_bench is
@@ -649,6 +650,36 @@ begin
         chk(ord_err(0) = '1' and ord_err(1) = '1', "C14 the skipped step latched ord_err on both senders");
       end if;
       sq_skip <= (others => natural'high);
+
+      ------------------------------------------------------------ C15 the RTO restarts at the end of a resend
+      -- (Task 8, 2026-12-05: the coverage gap "the chunk timer clear at a chunk's last beat is noticed
+      -- by no bench").  A's message 0 (NCH chunks) lands on B while every B->A ACK chunk is lost for
+      -- 1200 cycles (B has no DATA of its own yet to carry one), so A's chunk timers run to ~1000-1150
+      -- of T_RTO 2000; then A's TX lane goes fully down for 500 cycles (timers frozen, no lane to fail
+      -- over to) and at re-up A resends every chunk at once; the ACKs stay lost for 1300 more cycles.
+      -- A resent chunk's timer restarts at the end of the resend, so it stands at ~1350 at most when
+      -- the first ACK gets through: no expiry.  A timer that kept its pre-down value would pass 2000
+      -- about 850 cycles after the resend (sim/mutate_tp_link.sh M15).
+      timers(THB, THB, 2000, 2000, 2000000, 2000000);
+      start_run(18);
+      go_both(1, 0, 6000, 0, 0);
+      for k in 1 to 20000 loop
+        wait until rising_edge(clk);
+        exit when msg_ready(0) = '1';
+      end loop;
+      ack_win(NL) <= '1'; tick(1200);
+      fulldn(0) <= '1'; tick(500); fulldn(0) <= '0';
+      tick(1300); ack_win(NL) <= '0';
+      wait_done(60000, tmo); if tmo then stop_seqs; end if;
+      tick(400);
+      finish_case("C15 RTO from the end of a resend", 1, tmo, true);
+      report NAME & " C15: die A rto=" & integer'image(to_integer(k_rto(0))) & " resent=" & integer'image(sum(k_txr(0)))
+        severity note;
+      chk(sum(k_txr(0)) > 0 and i_dn > 0, "C15 SENTINEL: A's lane went down and A resent at re-up");
+      if (CHECK_MASK / 128) mod 2 = 1 then
+        chk(k_rto(0) = 0, "C15 no RTO expiry: a resent chunk's timer restarted at the end of its resend");
+      end if;
+      timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
 
       ------------------------------------------------------------ C10 50 ms downs
       if LONGDN = 1 then

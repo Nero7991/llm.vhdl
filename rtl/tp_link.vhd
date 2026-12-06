@@ -65,6 +65,28 @@
 --              sender checks it against its own exchange count (0, 1, ... N_EXCH, then 0 again)
 --              and latches ord_err on a mismatch (a skipped or repeated step); a received ARGX
 --              whose ordinal is not N_EXCH also latches it.
+--   RXBK       (Task 8, 2026-12-05, main-session ruling) the RX buffer bookkeeping is ONE registered
+--              unit that handles ONE event per cycle.  Sources: each RX lane's DATA commit latch
+--              (dq_*, written at a good DATA trailer) and the release latch (rel_*, written at
+--              rx_release with rx_key).  Stage A picks one source round-robin into ev_*; stage B
+--              applies it to the buffers (allocate / duplicate / commit, or release).  Slot pools:
+--              bsl(e, l) is the set of lane l's slots holding buffer e's chunks, written only by
+--              stage B (set at commit, cleared whole at release); lane l's free list at a DATA
+--              header end is the complement of OR_e bsl(e, l), minus the slot of its own commit
+--              still waiting in dq / ev.  Everything the lanes, rx_done, the read port and the
+--              watchdog read of this state is its start-of-cycle value.
+--              NO EVENT IS LOST: a waiting source is served within N_RX + 1 cycles (round robin,
+--              one service per cycle, no back-pressure on ev), and two DATA trailers of one lane
+--              are at least HB + PB + 1 cycles apart, so with N_RX + 1 <= HB + PB (refused at
+--              elaboration otherwise, CHK) a lane's latch is always empty when its next trailer
+--              arrives, and at most one commit per lane is pending at any header end.  A trailer
+--              that finds its latch full fails an assertion in every bench and latches proto_err.
+--              A release while one is pending is refused as a protocol error (a caller releases
+--              only on rx_done, which is held low while a release is pending).  NSLOT is
+--              NRXBUF * NCHUNK + 2: one landing slot plus one held by that pending commit.
+--              Latency: a commit (rb_bm, ack_req, k_rxm) lands 2 .. N_RX + 2 cycles after its
+--              trailer (was 1), a release 2 .. N_RX + 2 cycles after rx_release (was 0, the same
+--              cycle); rx_done is low from the rx_release cycle on, as before.
 -- Single clock domain: the per-lane Aurora user_clk crossings belong to the card wrapper
 -- (open item, tplink-report.md). Mutation anchors are the "-- MUT:" line tags
 -- (sim/mutate_tp_link.sh); each tagged line is the whole of one feature.
@@ -170,7 +192,7 @@ architecture rtl of tp_link is
   constant MSGB    : positive := NCHUNK * PB;
   constant TXD     : positive := NBUF * MSGB;
   constant NRXBUF  : positive := NBUF;                                            -- MUT:M3
-  constant NSLOT   : positive := NRXBUF * NCHUNK + 1;
+  constant NSLOT   : positive := NRXBUF * NCHUNK + 2;    -- RXBK: + the slot of a pending commit
   constant RXD     : positive := NSLOT * PB;
   constant NCK     : positive := NBUF * NCHUNK;
   constant FD      : positive := 4;                       -- per-lane output FIFO depth
@@ -180,7 +202,8 @@ architecture rtl of tp_link is
                      + boolean'pos(not tp_lanes_ok(N_RX, RX_CH, DIE, false))
                      + boolean'pos(NBUF > 2)
                      + boolean'pos(KEY_W > 32)
-                     + boolean'pos(TP_HDR_WORDS / W < 2);   -- txa uses ln_b / ln_c one cycle late
+                     + boolean'pos(TP_HDR_WORDS / W < 2)    -- txa uses ln_b / ln_c one cycle late
+                     + boolean'pos(N_RX + 1 > TP_HDR_WORDS / W + CHUNK_BEATS);  -- RXBK service bound
   constant KMASK   : unsigned(31 downto 0) := shift_right(x"FFFFFFFF", 32 - KEY_W);
 
   subtype beat_t is std_logic_vector(WB-1 downto 0);
@@ -200,6 +223,11 @@ architecture rtl of tp_link is
   type ff_t    is array (0 to FD-1) of beat_t;
   type ffs_t   is array (natural range <>) of ff_t;
   type nat_arr is array (natural range <>) of natural;
+  -- (Task 8) the small per-lane / per-buffer counters and indices: a bounded range instead of a
+  -- 32-bit natural (lane, slot, chunk, beat-in-frame, FIFO counts); every value they hold is below
+  -- SMX, and GHDL checks the bound in every bench.
+  constant SMX : positive := 4 * (CHUNK_BEATS + TP_HDR_WORDS) + 64;
+  type sm_arr is array (natural range <>) of natural range 0 to SMX;
   type u32_arr is array (natural range <>) of u32;
   type w32_arr is array (natural range <>) of w32;
   type bool_arr is array (natural range <>) of boolean;
@@ -270,17 +298,17 @@ begin
     -- TX message buffers
     variable tb_busy : bool_arr(0 to NBUF-1) := (others => false);
     variable tb_key  : u32_arr(0 to NBUF-1) := (others => (others => '0'));
-    variable tb_n    : nat_arr(0 to NBUF-1) := (others => 0);
+    variable tb_n    : sm_arr(0 to NBUF-1) := (others => 0);
     variable tb_exp, tb_rcrc : w32_arr(0 to NBUF-1) := (others => (others => '0'));
     variable fbuf    : natural range 0 to NBUF-1 := 0;
     -- TX chunk state, index b*NCHUNK + c
     variable ck_ack, ck_pend, ck_infl, ck_sent : bool_arr(0 to NCK-1) := (others => false);
-    variable ck_lane  : nat_arr(0 to NCK-1) := (others => 0);
-    variable ck_avoid : nat_arr(0 to NCK-1) := (others => N_TX);
+    variable ck_lane  : sm_arr(0 to NCK-1) := (others => 0);
+    variable ck_avoid : sm_arr(0 to NCK-1) := (others => N_TX);
     variable ck_tmr   : u32_arr(0 to NCK-1) := (others => (others => '0'));
     variable ck_exp   : bool_arr(0 to NCK-1) := (others => false);
     variable sp, si   : bool_arr(0 to NCK-1);
-    variable sav      : nat_arr(0 to NCK-1);
+    variable sav      : sm_arr(0 to NCK-1);
     variable dstart   : boolean;
     variable n_rto, n_fo : natural range 0 to NCK + 1;
     variable n_rto_d, n_fo_d : natural range 0 to NCK + 1 := 0;
@@ -288,14 +316,14 @@ begin
     variable n_pro_d, n_tcu_d, n_hb_d : natural range 0 to 8 * (N_RX + N_TX) + 8 := 0;
     -- TX lanes
     variable ln_busy, ln_cur : bool_arr(0 to N_TX-1) := (others => false);
-    variable ln_kind, ln_b, ln_c, ln_i, ln_nb : nat_arr(0 to N_TX-1) := (others => 0);
+    variable ln_kind, ln_b, ln_c, ln_i, ln_nb : sm_arr(0 to N_TX-1) := (others => 0);
     variable ln_hdr  : hdrs_t(0 to N_TX-1) := (others => (others => (others => '0')));
     variable s1v     : bool_arr(0 to N_TX-1) := (others => false);
-    variable s1k     : nat_arr(0 to N_TX-1) := (others => 0);
+    variable s1k     : sm_arr(0 to N_TX-1) := (others => 0);
     variable s1d : beats_t(0 to N_TX-1) := (others => (others => '0'));
     variable ff      : ffs_t(0 to N_TX-1) := (others => (others => (others => '0')));
-    variable fl      : nat_arr(0 to N_TX*FD-1) := (others => 0);
-    variable f_cnt, f_rd, f_wr : nat_arr(0 to N_TX-1) := (others => 0);
+    variable fl      : sm_arr(0 to N_TX*FD-1) := (others => 0);
+    variable f_cnt, f_rd, f_wr : sm_arr(0 to N_TX-1) := (others => 0);
     variable ln_crc  : w32_arr(0 to N_TX-1) := (others => LK_CRC_INIT);
     variable hb_tmr  : u32_arr(0 to N_TX-1) := (others => (others => '0'));
     variable hb_due, ab_due : bool_arr(0 to N_TX-1) := (others => false);
@@ -307,23 +335,43 @@ begin
     variable n_up : natural;
     variable ack_req : boolean := false;
     -- RX lanes
-    variable rs, rbi, rland : nat_arr(0 to N_RX-1) := (others => 0);
+    variable rs, rbi, rland : sm_arr(0 to N_RX-1) := (others => 0);
     variable rwen    : bool_arr(0 to N_RX-1) := (others => false);
     variable rcrc_v  : w32_arr(0 to N_RX-1) := (others => LK_CRC_INIT);
     variable rhdr    : hdrs_t(0 to N_RX-1) := (others => (others => (others => '0')));
     variable cm_v    : bool_arr(0 to N_RX-1) := (others => false);   -- RX commit pending (Task 8)
     variable cm_h    : hdrs_t(0 to N_RX-1) := (others => (others => (others => '0')));
-    variable cm_land : nat_arr(0 to N_RX-1) := (others => 0);
     variable rxup_d  : std_logic_vector(N_RX-1 downto 0) := (others => '1');
     variable dn_cnt  : u32_arr(0 to N_RX-1) := (others => (others => '0'));
-    variable used    : slvs_t(0 to N_RX-1) := (others => (others => '0'));
+    -- RXBK (header note): slot ownership, the lanes' free lists, the commit and release latches,
+    -- the event register and the round-robin pointer
+    variable bsl     : slvs_t(0 to NRXBUF*N_RX-1) := (others => (others => '0'));   -- (e, l) at e*N_RX+l
+    variable lfree   : slvs_t(0 to N_RX-1) := (others => (others => '0'));
+    variable dq_v    : bool_arr(0 to N_RX-1) := (others => false);
+    variable dq_key  : u32_arr(0 to N_RX-1) := (others => (others => '0'));
+    variable dq_cc, dq_nn : nat_arr(0 to N_RX-1) := (others => 0);
+    variable dq_exp, dq_rcrc : w32_arr(0 to N_RX-1) := (others => (others => '0'));
+    variable dq_land : sm_arr(0 to N_RX-1) := (others => 0);
+    variable rel_v   : boolean := false;
+    variable rel_key : u32 := (others => '0');
+    variable ev_v, ev_rel : boolean := false;
+    variable ev_l    : natural range 0 to N_RX-1 := 0;
+    variable ev_key  : u32 := (others => '0');
+    variable ev_cc, ev_nn : natural range 0 to 255 := 0;
+    variable ev_exp, ev_rcrc : w32 := (others => '0');
+    variable ev_land : natural range 0 to NSLOT := 0;
+    variable rr      : natural range 0 to N_RX := 0;
+    variable arb_go, rx_out : boolean;
+    variable sv      : bool_arr(0 to N_RX);
+    variable n_mtx   : natural range 0 to NBUF;
     -- RX message buffers
     variable rb_alloc : bool_arr(0 to NRXBUF-1) := (others => false);
     variable rb_key  : u32_arr(0 to NRXBUF-1) := (others => (others => '0'));
-    variable rb_n    : nat_arr(0 to NRXBUF-1) := (others => 0);
+    variable rb_n    : sm_arr(0 to NRXBUF-1) := (others => 0);
     variable rb_bm   : w32_arr(0 to NRXBUF-1) := (others => (others => '0'));
+    variable rb_full : bool_arr(0 to NRXBUF-1) := (others => false);   -- RXBK: rb_bm = all rb_n chunks
     variable rb_exp, rb_rcrc : w32_arr(0 to NRXBUF-1) := (others => (others => '0'));
-    variable tbl_lane, tbl_slot : nat_arr(0 to NRXBUF*NCHUNK-1) := (others => 0);
+    variable tbl_lane, tbl_slot : sm_arr(0 to NRXBUF*NCHUNK-1) := (others => 0);
     variable done_key : u32 := (others => '0');
     variable done_v  : boolean := false;
     -- watchdog, exchange timer
@@ -416,17 +464,16 @@ begin
               bm := bm or h(5)(8*e + 5 downto 8*e);
             end if;
           end loop;
-          all_ok := true;
           for c in 0 to NCHUNK-1 loop
             k := b * NCHUNK + c;
             if c < tb_n(b) and not ck_ack(k) and (allk or bm(c) = '1') then
               ck_ack(k) := true; ck_pend(k) := false; progress := true;
             end if;
-            if not ck_ack(k) then all_ok := false; end if;
           end loop;
-          if all_ok then tb_busy(b) := false; k_mtx := k_mtx + 1; end if;
         end if;
       end loop;
+      -- (RXBK) a buffer's completion (tb_busy, k_mtx) is evaluated once per cycle after every
+      -- lane's ACK field, not per lane (the lanes' increments were a serial adder chain)
     end procedure;
 
     procedure rx_restart(l : natural) is
@@ -451,7 +498,8 @@ begin
         for l in 0 to N_RX-1 loop rx_restart(l); end loop;
         cm_v := (others => false);
         rx_done <= '0'; rx_exp <= (others => '0'); rx_rcrc <= (others => '0');
-        used := (others => (others => '0'));
+        bsl := (others => (others => '0')); rb_full := (others => false);
+        dq_v := (others => false); rel_v := false; ev_v := false; ev_rel := false; rr := 0;
         rb_alloc := (others => false); done_v := false; done_key := (others => '0');
         ax_busy := false; ax_pend := false; ax_infl := false; ax_tmr := (others => '0');
         ax_avoid := N_TX; ln_ax := (others => false); s1a := (others => false);
@@ -476,6 +524,23 @@ begin
         -- (Task 8) the die-wide event counters bumped from several sections and lanes in one cycle
         -- (k_pro, k_tcu, k_hb) are counted in small per-cycle counts and added once, at the end.
         n_pro := 0; n_tcu := 0; n_hb := 0;
+
+        ------------------------------------------------------------------ read port, RX outstanding
+        -- (RXBK) from the start-of-cycle buffer state, so no commit or release of this cycle feeds the
+        -- read address or the watchdog.  A chunk's table entry is read one cycle after its commit at
+        -- the earliest; the reader reads only after rx_done, which is later still.
+        found := false; bb := 0;
+        for e in 0 to NRXBUF-1 loop
+          if rb_alloc(e) and rb_key(e) = (rx_key and KMASK) then found := true; bb := e; end if;
+        end loop;
+        ix := to_integer(rd_addr) / W; rda_w := to_integer(rd_addr) mod W;
+        cc := (ix / PB) mod NCHUNK;
+        rda_lane := tbl_lane(bb * NCHUNK + cc);
+        rda_addr := tbl_slot(bb * NCHUNK + cc) * PB + ix mod PB;
+        rx_out := false;
+        for e in 0 to NRXBUF-1 loop
+          if rb_alloc(e) and not rb_full(e) then rx_out := true; end if;
+        end loop;
         -- SECTION ORDER (Task 8, 2026-12-05): lane state, chunk timers and the TX lanes run BEFORE the RX lanes,
         -- so everything the TX side reads from the RX side (ack_req, received ACKs in ck_ack /
         -- ck_pend, peer_rxup, commits) is the previous cycle's value: the RX parse -> commit -> ACK
@@ -582,9 +647,8 @@ begin
                 elsif ln_cur(l) then
                   ix := ln_b(l) * NCHUNK + ln_c(l);
                   ck_infl(ix) := false; ck_lane(ix) := l;
-                  for k in 0 to NCK-1 loop                  -- constant-index ck_tmr write (Task 8)
-                    if k = ix then ck_tmr(k) := (others => '0'); end if;
-                  end loop;
+                  -- the chunk's RTO restarts at the end of this send (constant-index ck_tmr write, Task 8)
+                  for k in 0 to NCK-1 loop if k = ix then ck_tmr(k) := (others => '0'); end if; end loop;   -- MUT:M15
                   if ck_sent(ix) then k_txr(l) := k_txr(l) + 1; else k_txd(l) := k_txd(l) + 1; end if;
                   ck_sent(ix) := true;
                   ln_cur(l) := false;
@@ -670,28 +734,16 @@ begin
           end if;
         end loop;
 
-        ------------------------------------------------------------------ release
-        -- (Task 8) before the RX lanes: a release acts on the commits of earlier cycles, so the RX
-        -- commit logic does not feed rb_alloc / done_key / done_v in the same cycle.
+        ------------------------------------------------------------------ release request
+        -- (RXBK) rx_release latches the request with its key (rx_key); the bookkeeping unit below
+        -- applies it.  A request while one is pending is refused (header note).  The exchange timer
+        -- histogram is taken here, at the request, as before.
         if rx_release = '1' and act then
-          found := false;
-          for e in 0 to NRXBUF-1 loop
-            bm_cmp := (others => '0');
-            for c in 0 to NCHUNK-1 loop
-              if c < rb_n(e) then bm_cmp(c) := '1'; end if;
-            end loop;
-            if rb_alloc(e) and rb_key(e) = (rx_key and KMASK) and rb_bm(e) = bm_cmp then
-              found := true;
-              for c in 0 to NCHUNK-1 loop
-                if c < rb_n(e) then
-                  used(tbl_lane(e * NCHUNK + c))(tbl_slot(e * NCHUNK + c)) := '0';
-                end if;
-              end loop;
-              rb_alloc(e) := false; done_key := rb_key(e); done_v := true;
-              k_mrx := k_mrx + 1;
-            end if;
-          end loop;
-          if not found then n_pro := n_pro + 1; perr := true; end if;
+          if rel_v then
+            n_pro := n_pro + 1; perr := true;
+          else
+            rel_v := true; rel_key := rx_key and KMASK;
+          end if;
           if ex_on then
             ix := bin_of(ex_t, EX_EDGES); k_exh(ix) := k_exh(ix) + 1;
             if ex_t > k_exm then k_exm := ex_t; end if;
@@ -699,15 +751,12 @@ begin
           end if;
         end if;
 
-        -- (Task 8) rx_done / rx_exp / rx_rcrc from the buffer state after this cycle's release and
-        -- before this cycle's commits: a release shows at once, a commit one cycle later.
+        -- rx_done / rx_exp / rx_rcrc from the start-of-cycle buffer state, held low from the
+        -- rx_release cycle until the release has been applied (rel_v, then ev in stage B).
         rx_done <= '0'; rx_exp <= (others => '0'); rx_rcrc <= (others => '0');
         for e in 0 to NRXBUF-1 loop
-          bm_cmp := (others => '0');
-          for c in 0 to NCHUNK-1 loop
-            if c < rb_n(e) then bm_cmp(c) := '1'; end if;
-          end loop;
-          if rb_alloc(e) and rb_key(e) = (rx_key and KMASK) and rb_bm(e) = bm_cmp then
+          if rb_alloc(e) and rb_full(e) and rb_key(e) = (rx_key and KMASK) and rx_release = '0'
+             and not rel_v and not (ev_v and ev_rel) then
             rx_done <= '1'; rx_exp <= rb_exp(e); rx_rcrc <= rb_rcrc(e);
           end if;
         end loop;
@@ -742,58 +791,141 @@ begin
               end if;
               ack_req := true;
             end if;
-            if typ = TP_T_DATA then
-              kk := unsigned(cm_h(l)(1)) and KMASK;
-              cc := to_integer(unsigned(cm_h(l)(0)(15 downto 8)));
-              nn := to_integer(unsigned(cm_h(l)(0)(7 downto 0)));
-              if not (nn >= 1 and nn <= NCHUNK and cc < nn) then
-                n_pro := n_pro + 1; perr := true;
-              elsif done_v and kk <= done_key then                         -- MUT:M1a
-                k_rxd(l) := k_rxd(l) + 1;
-                ack_req := true;                                            -- MUT:M2a
-              else
-                found := false; bb := 0;
-                for e in 0 to NRXBUF-1 loop
-                  if rb_alloc(e) and rb_key(e) = kk then found := true; bb := e; end if;
+            -- (RXBK) a DATA chunk's buffer commit is not here: the trailer latched it in dq (below)
+            -- and the bookkeeping unit applies it; only its ACK field is applied here.
+          end if;
+        end loop;
+        -- a TX buffer whose chunks are all acknowledged is free (once per cycle, after every lane)
+        n_mtx := 0;
+        for b in 0 to NBUF-1 loop
+          if tb_busy(b) then
+            all_ok := true;
+            for c in 0 to NCHUNK-1 loop
+              if not ck_ack(b * NCHUNK + c) then all_ok := false; end if;
+            end loop;
+            if all_ok then tb_busy(b) := false; n_mtx := n_mtx + 1; end if;
+          end if;
+        end loop;
+        k_mtx := k_mtx + n_mtx;
+
+        ------------------------------------------------------------------ RX bookkeeping unit (RXBK)
+        -- the lanes' free lists, from the start-of-cycle slot sets and pending commits
+        for l in 0 to N_RX-1 loop
+          lfree(l) := (others => '1');
+          for e in 0 to NRXBUF-1 loop
+            lfree(l) := lfree(l) and not bsl(e * N_RX + l);
+          end loop;
+          for s in 0 to NSLOT-1 loop
+            if (dq_v(l) and dq_land(l) = s) or (ev_v and not ev_rel and ev_l = l and ev_land = s) then
+              lfree(l)(s) := '0';
+            end if;
+          end loop;
+        end loop;
+
+        -- stage B: apply last cycle's event
+        if ev_v then
+          ev_v := false;
+          if ev_rel then
+            found := false;
+            for e in 0 to NRXBUF-1 loop
+              if rb_alloc(e) and rb_full(e) and rb_key(e) = ev_key then
+                found := true;
+                for l in 0 to N_RX-1 loop bsl(e * N_RX + l) := (others => '0'); end loop;
+                rb_alloc(e) := false; rb_full(e) := false;
+                done_key := rb_key(e); done_v := true;
+                k_mrx := k_mrx + 1;
+              end if;
+            end loop;
+            if not found then n_pro := n_pro + 1; perr := true; end if;
+          else
+            kk := ev_key; cc := ev_cc; nn := ev_nn;
+            if not (nn >= 1 and nn <= NCHUNK and cc < nn) then
+              n_pro := n_pro + 1; perr := true;
+            elsif done_v and kk <= done_key then                               -- MUT:M1a
+              for l in 0 to N_RX-1 loop
+                if l = ev_l then k_rxd(l) := k_rxd(l) + 1; end if;
+              end loop;
+              ack_req := true;                                                  -- MUT:M2a
+            else
+              found := false; bb := 0;
+              for e in 0 to NRXBUF-1 loop
+                if rb_alloc(e) and rb_key(e) = kk then found := true; bb := e; end if;
+              end loop;
+              if not found then
+                for e in NRXBUF-1 downto 0 loop
+                  if not rb_alloc(e) then found := true; bb := e; end if;
                 end loop;
-                if not found then
-                  for e in NRXBUF-1 downto 0 loop
-                    if not rb_alloc(e) then found := true; bb := e; end if;
-                  end loop;
-                  if found then
-                    rb_alloc(bb) := true; rb_key(bb) := kk; rb_n(bb) := nn;
-                    rb_bm(bb) := (others => '0');
-                    rb_exp(bb) := cm_h(l)(6); rb_rcrc(bb) := cm_h(l)(7);
-                  else
-                    n_pro := n_pro + 1; perr := true;               -- beyond k+1
-                    for e in 0 to NRXBUF-1 loop                     -- R1 D3 invariant
-                      bm_cmp := (others => '0');
-                      for c in 0 to NCHUNK-1 loop
-                        if c < rb_n(e) then bm_cmp(c) := '1'; end if;
-                      end loop;
-                      if rb_bm(e) = bm_cmp then n_tcu := n_tcu + 1; end if;
-                    end loop;
-                  end if;
-                end if;
                 if found then
-                  if rb_n(bb) /= nn then
-                    n_pro := n_pro + 1; perr := true;
-                  elsif rb_bm(bb)(cc) = '1' then                            -- MUT:M1b
-                    k_rxd(l) := k_rxd(l) + 1;
-                    ack_req := true;                                        -- MUT:M2b
-                  elsif cm_land(l) = NSLOT then
-                    n_pro := n_pro + 1; perr := true;               -- no landing slot
-                  else
-                    tbl_lane(bb * NCHUNK + cc) := l; tbl_slot(bb * NCHUNK + cc) := cm_land(l);
-                    used(l)(cm_land(l)) := '1';
-                    rb_bm(bb)(cc) := '1';
-                    k_rxm(l) := k_rxm(l) + 1; progress := true; ack_req := true;
-                  end if;
+                  rb_alloc(bb) := true; rb_key(bb) := kk; rb_n(bb) := nn;
+                  rb_bm(bb) := (others => '0'); rb_full(bb) := false;
+                  rb_exp(bb) := ev_exp; rb_rcrc(bb) := ev_rcrc;
+                else
+                  n_pro := n_pro + 1; perr := true;                     -- beyond k+1
+                  for e in 0 to NRXBUF-1 loop                           -- R1 D3 invariant
+                    if rb_full(e) then n_tcu := n_tcu + 1; end if;
+                  end loop;
+                end if;
+              end if;
+              if found then
+                if rb_n(bb) /= nn then
+                  n_pro := n_pro + 1; perr := true;
+                elsif rb_bm(bb)(cc) = '1' then                                  -- MUT:M1b
+                  for l in 0 to N_RX-1 loop
+                    if l = ev_l then k_rxd(l) := k_rxd(l) + 1; end if;
+                  end loop;
+                  ack_req := true;                                              -- MUT:M2b
+                elsif ev_land = NSLOT then
+                  n_pro := n_pro + 1; perr := true;                     -- no landing slot
+                else
+                  tbl_lane(bb * NCHUNK + cc) := ev_l; tbl_slot(bb * NCHUNK + cc) := ev_land;
+                  for e in 0 to NRXBUF-1 loop
+                    for l in 0 to N_RX-1 loop
+                      if e = bb and l = ev_l then bsl(e * N_RX + l)(ev_land) := '1'; end if;
+                    end loop;
+                  end loop;
+                  rb_bm(bb)(cc) := '1';
+                  all_ok := true;
+                  for c in 0 to NCHUNK-1 loop
+                    if c < rb_n(bb) and rb_bm(bb)(c) = '0' then all_ok := false; end if;
+                  end loop;
+                  rb_full(bb) := all_ok;
+                  for l in 0 to N_RX-1 loop
+                    if l = ev_l then k_rxm(l) := k_rxm(l) + 1; end if;
+                  end loop;
+                  progress := true; ack_req := true;
                 end if;
               end if;
             end if;
           end if;
+        end if;
+
+        -- stage A: one waiting source into ev, round robin (lanes 0 .. N_RX-1, then the release)
+        arb_go := true;                                                         -- MUT:M16
+        for s in 0 to N_RX-1 loop sv(s) := dq_v(s); end loop;
+        sv(N_RX) := rel_v;
+        found := false; sl := 0;
+        for s in 0 to N_RX loop
+          if not found and s >= rr and sv(s) then found := true; sl := s; end if;
         end loop;
+        for s in 0 to N_RX loop
+          if not found and s < rr and sv(s) then found := true; sl := s; end if;
+        end loop;
+        if found and arb_go then
+          ev_v := true;
+          if sl = N_RX then
+            ev_rel := true; ev_key := rel_key; rel_v := false; rr := 0;
+          else
+            ev_rel := false;
+            for s in 0 to N_RX-1 loop
+              if s = sl then
+                ev_l := s; ev_key := dq_key(s); ev_cc := dq_cc(s); ev_nn := dq_nn(s);
+                ev_exp := dq_exp(s); ev_rcrc := dq_rcrc(s); ev_land := dq_land(s);
+                dq_v(s) := false;
+              end if;
+            end loop;
+            rr := sl + 1;
+          end if;
+        end if;
 
         for l in 0 to N_RX-1 loop
           bt := rx_tdata(WB*(l+1)-1 downto WB*l);
@@ -822,8 +954,8 @@ begin
                     nn := to_integer(unsigned(rhdr(l)(0)(7 downto 0)));
                     rwen(l) := cc < nn and nn <= NCHUNK;
                     rland(l) := NSLOT;
-                    for s in NSLOT-1 downto 0 loop
-                      if used(l)(s) = '0' then rland(l) := s; end if;
+                    for s in NSLOT-1 downto 0 loop                -- RXBK: the lane's free list
+                      if lfree(l)(s) = '1' then rland(l) := s; end if;
                     end loop;
                     if rland(l) = NSLOT then rwen(l) := false; end if;
                   else
@@ -853,8 +985,23 @@ begin
                 elsif rhdr(l)(0)(23 downto 16) /= ep then                         -- MUT:M6
                   k_rxs(l) := k_rxs(l) + 1; rx_restart(l);
                 else
-                  -- (Task 8) the checks pass: latch the header; the commit runs next cycle
-                  cm_v(l) := true; cm_h(l) := rhdr(l); cm_land(l) := rland(l);
+                  -- (Task 8) the checks pass: latch the header; its ACK field is applied next cycle
+                  cm_v(l) := true; cm_h(l) := rhdr(l);
+                  -- (RXBK) a DATA chunk also goes to the bookkeeping unit's latch for this lane.  The
+                  -- service bound (header note) keeps it empty here; a full latch is never silent.
+                  if rhdr(l)(0)(31 downto 24) = TP_T_DATA then
+                    assert not dq_v(l)
+                      report "tp_link: RXBK commit latch overflow on RX lane " & integer'image(l)
+                      severity failure;
+                    if dq_v(l) then
+                      n_pro := n_pro + 1; perr := true;
+                    else
+                      dq_v(l) := true; dq_key(l) := unsigned(rhdr(l)(1)) and KMASK;
+                      dq_cc(l) := to_integer(unsigned(rhdr(l)(0)(15 downto 8)));
+                      dq_nn(l) := to_integer(unsigned(rhdr(l)(0)(7 downto 0)));
+                      dq_exp(l) := rhdr(l)(6); dq_rcrc(l) := rhdr(l)(7); dq_land(l) := rland(l);
+                    end if;
+                  end if;
                   rx_restart(l);
                 end if;
               when others =>                                -- discard to tlast
@@ -913,13 +1060,7 @@ begin
           if tb_busy(b) then all_ok := true; end if;
         end loop;
         if ax_busy then all_ok := true; end if;
-        for e in 0 to NRXBUF-1 loop
-          bm_cmp := (others => '0');
-          for c in 0 to NCHUNK-1 loop
-            if c < rb_n(e) then bm_cmp(c) := '1'; end if;
-          end loop;
-          if rb_alloc(e) and rb_bm(e) /= bm_cmp then all_ok := true; end if;
-        end loop;
+        if rx_out then all_ok := true; end if;            -- (RXBK) start-of-cycle RX state
         -- (Task 8) the watchdog acts on LAST cycle's "outstanding" and "progress" (aok_d, prog_d), so
         -- the RX commit logic does not feed wd / fat / fatal_* in the same cycle; fatal latches one
         -- cycle later than before.
@@ -951,15 +1092,6 @@ begin
           wd := (others => '0');
         end if;
 
-        ------------------------------------------------------------------ read port
-        found := false; bb := 0;
-        for e in 0 to NRXBUF-1 loop
-          if rb_alloc(e) and rb_key(e) = (rx_key and KMASK) then found := true; bb := e; end if;
-        end loop;
-        ix := to_integer(rd_addr) / W; rda_w := to_integer(rd_addr) mod W;
-        cc := (ix / PB) mod NCHUNK;
-        rda_lane := tbl_lane(bb * NCHUNK + cc);
-        rda_addr := tbl_slot(bb * NCHUNK + cc) * PB + ix mod PB;
         -- (Task 8) each per-cycle count is added one cycle later (the counters lag by one cycle)
         k_pro := k_pro + n_pro_d; k_tcu := k_tcu + n_tcu_d; k_hb := k_hb + n_hb_d;
         n_pro_d := n_pro; n_tcu_d := n_tcu; n_hb_d := n_hb;
@@ -976,8 +1108,8 @@ begin
         if f_cnt(l) > 0 then o_tvalid(l) <= '1'; else o_tvalid(l) <= '0'; end if;
         if fl(l * FD + f_rd(l)) = 1 then o_tlast(l) <= '1'; else o_tlast(l) <= '0'; end if;
       end loop;
-      -- registered read addresses for the RAM processes (end-of-cycle values, as the old in-process
-      -- reads used them at the start of the next cycle)
+      -- registered read addresses for the RAM processes (computed at the top of the cycle from rd_addr
+      -- and the start-of-cycle table, RXBK; the same two cycles from rd_addr to rd_data)
       rda_l_s <= rda_lane; rda_a_s <= rda_addr; rdw_s <= rda_w;
       for l in 0 to N_TX-1 loop
         ta := 0;
