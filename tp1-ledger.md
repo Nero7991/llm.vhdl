@@ -1597,3 +1597,37 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   structure differs from the lane-ordered one) is not known to be exercised by any bench; the
   equivalence is an argument, not an oracle comparison.
 - Record: docs/debugging/2026-12-05_tp-link-vivado-elaboration-stall.md, addendum "RXBK agent".
+
+### 2026-12-05 ('U' audit agent, second brief): A1's premise forced, D6 same-cycle ARGX case
+
+- Ruling (A1): A1 (M4 heartbeat off, CHECK_MASK 27) was KILLED on 57c2881f by C9's cut SENTINEL,
+  not by a heartbeat check (debugging record 2026-12-05_tp-link-vivado-elaboration-stall.md): C9's
+  cut came from a periodic down meeting a frame in flight, which moved with timing.  C9's cut is now
+  FORCED (sim/tp_link_bench.vhd): from C9 cycle 500 the first DATA header beat A sends on TX lane 0
+  raises B's RX-only down on that lane for 300 cycles, so the rest of that frame is cut; a new
+  SENTINEL checks the forced cut fired.  The periodic schedule is unchanged.  A1's row and intent
+  unchanged (only bit 2's heartbeat checks see M4).  Why: the premise must not rest on the draw
+  sequence.  Cost if wrong: C9 has one more down than before (a 300-cycle RX-only one).
+- Ruling (D6, tb_tp_link_2l / _7l, SUITE 1): the bench builds ARGX frames (header, CRC trailer) and
+  drives them straight into die B's RX lanes (A's channel outputs to B muxed out for the case,
+  A's heartbeat off), beat-aligned so 2 (3 on 7l) trailers land in one cycle.  Sets: S1 lane 0 key
+  above lane 1's; S2 equal keys; S3 lane 1 above lane 0; S4 lane 0 at the latched key; S5 both at
+  or below the latched key; 7l also S6 (11, 10, 12) and S7 three equal.  Oracle (bit 8, new;
+  2l / 7l wrapper default 127 -> 383): the old lane-ordered rule computed in the bench (taken iff
+  above the latched key and above every lower lane's ARGX key that cycle; the highest taken lane
+  latched) against c_argx_rx, c_rx_dup per lane, argx_rx_key / val / idx / exp.  SENTINEL (always
+  on): every injected frame decided, all in ONE cycle, no CRC failure.  Mutants on the lower-lane
+  comparison (line anchor, rtl/tp_link.vhd NOT edited: mutate_tp_link.sh now accepts "LINE:<exact
+  stripped text>"): M17 removed, M17e strict.
+- Exploratory (dev snapshots of d3156ee5 + these files, scratch/tp1/uaudit/dev2..4, before the
+  declaration): C2 (2l) PASS, D6 S1..S5 each "decided in 1 cycle", taken / refused / latched equal
+  the oracle; 7l gate PASS 1; M17 KILLED (D6 S1 taken 2 = 1), M17e KILLED (D6 S2 taken 2 = 1),
+  M17 on 7l KILLED, M17 on one lane SURVIVED; A10 / A11 (bit 8 off) SURVIVED; A1 SURVIVED (C9 cut=16,
+  hb=0).  Sentinel teeth (bench copies only): lane 1's CRC flipped -> KILLED "(1 decided, ... crc 1)";
+  lane 1 one cycle late -> KILLED "(2 decided, 2 cycles with a change)".
+- DECLARED before the final runs (2026-12-05 23:05 EST), git-archive snapshot of the commit landing
+  these files (on b917b21f; the tp_link RTL is 57c2881f's / 7b7e5e61's): mutate_tp_link.sh as
+  declared above (33 rows) plus M17, M17e, M17_7 KILLED; A10, A11 SURVIVED; M17_1l SURVIVED: 39
+  rows, 0 mismatches, meta=0 except MU; A1 SURVIVED.  mutate_tp_card_link.sh as declared above (33
+  rows, 0 mismatches).  Gate: --only tb_tp_link OVERALL PASS 4, --only tb_tp_card_link PASS 1,
+  --only tb_jc_tp_top PASS 1, --only tb_llama_top_pair3 PASS 1.

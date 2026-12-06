@@ -17,16 +17,31 @@
 -- the down case's "no RTO expiry at all" (missing chunks resent at re-up, not after T_RTO),
 -- bit 5 the ARGX checks (the pair's value against the PRBS of its key and the stale-ARGX case),
 -- bit 6 the skipped-step case's "ordinal error latched" check, bit 7 C15's "no RTO expiry" (a resent
--- chunk's RTO runs from the end of its resend).
+-- chunk's RTO runs from the end of its resend), bit 8 D6's ARGX same-cycle oracle.
 -- TP phase 3 (Task 3, 2026-12-05): the DUTs run with N_EXCH = 2*NBLK (the ordinal check is on in
 -- every case and every case refuses a latched ord_err), every word read back is also checked in
 -- its half of rd_beat, and in ARGX mode (sq_ax) the slot-2 step of each position goes as an ARGX
 -- pair (value, index, exponent from the PRBS of (epoch, key, die)) instead of a 1-chunk message.
+-- 2026-12-05 ('U' audit track, tp1-ledger.md):
+--   C9's down is FORCED to cut a frame: from C9 cycle 500, the first DATA header beat die A sends on
+--   TX lane 0 raises B's RX-only down on that lane (rxdn(0)) for 300 cycles, so the rest of that
+--   frame is cut whatever the random draws (SENTINEL: the forced cut fired).  Before, C9's cut came
+--   only from the periodic schedule meeting a frame in flight, which moved with timing (A1 under the
+--   no-heartbeat mutant M4 saw cut=0 on 57c2881f).
+--   D6 (SUITE 1, NL >= 2): ARGX frames built by the bench (header, CRC trailer) are driven straight
+--   into die B's RX lanes (die A's channel outputs to B are muxed out for the case), beat-aligned so
+--   two or three lanes' trailers land in the SAME cycle: different keys both ways, equal keys, keys
+--   at the latched one.  Oracle: the old lane-ordered rule, computed here: lane l is taken iff its
+--   key is above the latched key (if any) and above every lower lane's ARGX key that cycle; the
+--   latched pair is the highest taken lane's.  Compared with c_argx_rx (taken count), c_rx_dup
+--   (refused per lane) and argx_rx_* (the latched key, value, index, exponent): CHECK_MASK bit 8.
+--   SENTINEL (always on): every injected frame was decided, all in ONE cycle, no CRC failure.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use work.tp_link_pkg.all;
 use work.tp_link_tb_pkg.all;
+use work.jc_link_pkg.all;
 
 entity tp_link_bench is
   generic(
@@ -41,7 +56,7 @@ entity tp_link_bench is
     TRTO   : natural := 500;
     SOAK   : natural := 0;           -- extra messages in the soak case
     LONGDN : natural := 0;           -- 1: add the two 50 ms downs (12.5M cycles, ~10 min)
-    CHECK_MASK : natural := 255);
+    CHECK_MASK : natural := 511);
 end entity;
 
 architecture sim of tp_link_bench is
@@ -104,6 +119,12 @@ architecture sim of tp_link_bench is
   signal fatal_txbm, fatal_rxbm : w8_2;
   signal fatal_lanes : w24_2;
   signal tx_tdata, rx_tdata : lbus2 := (others => (others => '0'));
+  -- the channel models' outputs; die B's RX inputs take the bench's injector instead while inj_on
+  signal ch_tdata : lbus2 := (others => (others => '0'));
+  signal ch_tlast, ch_tvalid : lvec2 := (others => (others => '0'));
+  signal inj_on : std_logic := '0';
+  signal inj_tdata : lbus := (others => '0');
+  signal inj_tlast, inj_tvalid : lvec := (others => '0');
   signal tx_tlast, tx_tvalid, tx_tready, tx_up, rx_tlast, rx_tvalid, rx_up : lvec2 := (others => (others => '0'));
   signal k_txf, k_txd, k_txr, k_txa, k_txfl, k_rxf, k_rxc, k_rxm, k_rxd, k_rxs : cnl2;
   signal k_dnh : chist2;
@@ -127,6 +148,11 @@ architecture sim of tp_link_bench is
 begin
   clk <= not clk after 4 ns;                         -- 125 MHz clk_core
   process(clk) begin if rising_edge(clk) then cyc <= cyc + 1; end if; end process;
+
+  rx_tdata(0) <= ch_tdata(0); rx_tlast(0) <= ch_tlast(0); rx_tvalid(0) <= ch_tvalid(0);
+  rx_tdata(1) <= inj_tdata when inj_on = '1' else ch_tdata(1);
+  rx_tlast(1) <= inj_tlast when inj_on = '1' else ch_tlast(1);
+  rx_tvalid(1) <= inj_tvalid when inj_on = '1' else ch_tvalid(1);
 
   gen_die : for d in 0 to 1 generate
     dut : entity work.tp_link
@@ -167,8 +193,8 @@ begin
           clk => clk,
           s_tdata => tx_tdata(d)(32*W*(l+1)-1 downto 32*W*l), s_tlast => tx_tlast(d)(l),
           s_tvalid => tx_tvalid(d)(l), s_tready => tx_tready(d)(l),
-          m_tdata => rx_tdata(1-d)(32*W*(l+1)-1 downto 32*W*l), m_tlast => rx_tlast(1-d)(l),
-          m_tvalid => rx_tvalid(1-d)(l),
+          m_tdata => ch_tdata(1-d)(32*W*(l+1)-1 downto 32*W*l), m_tlast => ch_tlast(1-d)(l),
+          m_tvalid => ch_tvalid(1-d)(l),
           tx_up => tx_up(d)(l), rx_up => rx_up(1-d)(l),
           p_burst => p_burst(d*NL+l), p_drop => p_drop(d*NL+l), p_ackdrop => p_ackdrop(d*NL+l),
           burst_max => burst_max(d*NL+l), ack_win => ack_win(d*NL+l), data_win => data_win(d*NL+l),
@@ -415,6 +441,109 @@ begin
     end procedure;
     variable tmo : boolean;
     variable hit : boolean;
+    -- C9's forced cut
+    variable fc_st, fc_t : natural := 0;
+    variable fc_inf : boolean := false;
+    -- D6: ARGX frames injected into die B's RX lanes, all trailers in one cycle
+    type d6_k is array (0 to 2) of natural;
+    variable m_lv : boolean := false;                 -- the oracle's latched pair
+    variable m_lk : unsigned(31 downto 0) := (others => '0');
+    variable m_val, m_idx : std_logic_vector(31 downto 0) := (others => '0');
+    variable m_exp : std_logic_vector(15 downto 0) := (others => '0');
+    procedure d6_set(sname : string; nv : natural; kp : d6_k; sn : natural) is
+      type hdr8 is array (0 to 7) of std_logic_vector(31 downto 0);
+      type hdrs is array (0 to 2) of hdr8;
+      variable h : hdrs;
+      variable crc : std_logic_vector(31 downto 0);
+      variable bt : std_logic_vector(32*W-1 downto 0);
+      variable kk : unsigned(31 downto 0);
+      variable tkn : boolean;
+      variable taken : natural;
+      variable e_dup : tp_u32_arr(0 to 2) := (others => (others => '0'));
+      variable a0, r0, c0, a1, r1, c1, nchg, dsum : natural;
+      variable rd0, rd1 : tp_u32_arr(0 to NL-1);
+      variable w5 : std_logic_vector(31 downto 0);
+      variable taken_l : std_logic_vector(0 to 2);
+    begin
+      -- the frames: header words per tp_link_pkg (ARGX: w0 type, epoch, exponent; w1 key; w5 magic
+      -- and every RX lane up; w6 value; w7 index)
+      w5 := (others => '0'); w5(31 downto 24) := TP_MAGIC8;
+      for i in 0 to NL-1 loop w5(tp_upbit(i)) := '1'; end loop;
+      for l in 0 to nv-1 loop
+        kk := tpb_key(kp(l) * (2 * NBLK + 1) + 2 * NBLK, NBLK);     -- an ARGX key of position kp(l)
+        h(l)(0) := TP_T_ARGX & std_logic_vector(to_unsigned(sq_ep, 8))
+                   & std_logic_vector(to_unsigned(16#E000# + 16 * sn + l, 16));
+        h(l)(1) := std_logic_vector(kk);
+        h(l)(2) := (others => '0'); h(l)(3) := (others => '0'); h(l)(4) := (others => '0');
+        h(l)(5) := w5;
+        h(l)(6) := std_logic_vector(to_unsigned(16#5A000000# + 16 * sn + l, 32));
+        h(l)(7) := std_logic_vector(to_unsigned(16#1D000000# + 16 * sn + l, 32));
+      end loop;
+      -- the old lane-ordered rule, as the oracle
+      taken := 0; taken_l := (others => '0');
+      for l in 0 to nv-1 loop
+        kk := unsigned(h(l)(1));
+        tkn := not (m_lv and kk <= m_lk);
+        for j in 0 to nv-1 loop
+          if j < l and kk <= unsigned(h(j)(1)) then tkn := false; end if;
+        end loop;
+        if tkn then taken := taken + 1; taken_l(l) := '1'; else e_dup(l) := to_unsigned(1, 32); end if;
+      end loop;
+      for l in 0 to nv-1 loop
+        if taken_l(l) = '1' then
+          m_lv := true; m_lk := unsigned(h(l)(1)); m_val := h(l)(6); m_idx := h(l)(7);
+          m_exp := h(l)(0)(15 downto 0);
+        end if;
+      end loop;
+      -- drive: every lane's beats in the same cycles (HB header beats, then the trailer)
+      a0 := to_integer(k_axr(1)); c0 := sum(k_rxc(1)); rd0 := k_rxd(1);
+      for b in 0 to TP_HDR_WORDS / W loop
+        for l in 0 to nv-1 loop
+          if b < TP_HDR_WORDS / W then
+            for j in 0 to W-1 loop bt(32*j+31 downto 32*j) := h(l)(b * W + j); end loop;
+          else
+            crc := LK_CRC_INIT;
+            for bb in 0 to TP_HDR_WORDS / W - 1 loop
+              for j in 0 to W-1 loop bt(32*j+31 downto 32*j) := h(l)(bb * W + j); end loop;
+              crc := lk_crc_beat(crc, bt, W);
+            end loop;
+            bt := (others => '0'); bt(31 downto 0) := lk_crc_final(crc);
+          end if;
+          inj_tdata(32*W*(l+1)-1 downto 32*W*l) <= bt;
+          inj_tvalid(l) <= '1';
+          if b = TP_HDR_WORDS / W then inj_tlast(l) <= '1'; else inj_tlast(l) <= '0'; end if;
+        end loop;
+        tick(1);
+      end loop;
+      inj_tvalid <= (others => '0'); inj_tlast <= (others => '0');
+      -- observe: every change of c_argx_rx / c_rx_dup must fall in ONE cycle
+      nchg := 0; a1 := a0; rd1 := rd0;
+      for k in 1 to 40 loop
+        tick(1);
+        if to_integer(k_axr(1)) /= a1 or k_rxd(1) /= rd1 then nchg := nchg + 1; end if;
+        a1 := to_integer(k_axr(1)); rd1 := k_rxd(1);
+      end loop;
+      c1 := sum(k_rxc(1));
+      dsum := (a1 - a0) + sum(rd1) - sum(rd0);
+      report NAME & " D6 " & sname & ": taken " & integer'image(a1 - a0) & " (oracle "
+        & integer'image(taken) & "), refused " & integer'image(sum(rd1) - sum(rd0)) & ", decided in "
+        & integer'image(nchg) & " cycle(s), latched key " & integer'image(to_integer(argx_rx_key(1)))
+        & " (oracle " & integer'image(to_integer(m_lk)) & ")" severity note;
+      chk(nchg = 1 and dsum = nv and c1 = c0, "D6 " & sname & " SENTINEL: all " & integer'image(nv)
+        & " ARGX frames decided in one cycle, no CRC failure (" & integer'image(dsum) & " decided, "
+        & integer'image(nchg) & " cycles with a change, crc " & integer'image(c1 - c0) & ")");
+      if (CHECK_MASK / 256) mod 2 = 1 then
+        chk(a1 - a0 = taken, "D6 " & sname & " frames taken " & integer'image(a1 - a0) & " = the lane-ordered rule's "
+          & integer'image(taken));
+        for l in 0 to nv-1 loop
+          chk(to_integer(rd1(l)) - to_integer(rd0(l)) = to_integer(e_dup(l)), "D6 " & sname & " lane "
+            & integer'image(l) & " refused as the lane-ordered rule says");
+        end loop;
+        chk(argx_rx_valid(1) = '1' and argx_rx_key(1) = m_lk and argx_rx_val(1) = m_val
+            and argx_rx_idx(1) = m_idx and argx_rx_exp(1) = m_exp,
+            "D6 " & sname & " latched pair is the lane-ordered rule's (key, value, index, exponent)");
+      end if;
+    end procedure;
   begin
     faults_off;
     timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
@@ -577,10 +706,19 @@ begin
       start_run(11);
       p_burst <= (others => 0.05); p_drop <= (others => 0.05); p_ackdrop <= (others => 0.15);
       go_both(25 + SOAK, 0, 0, 0, 0);
-      t0 := cyc; hit := false;
+      t0 := cyc; hit := false; fc_st := 0; fc_t := 0; fc_inf := false;
       for k in 1 to 20000000 loop
         wait until rising_edge(clk);
         s1 := (cyc - t0) mod 20011;
+        -- the forced cut (header note): die A's TX lane 0, the first DATA header beat from cycle 500
+        if fc_st = 1 and cyc - fc_t = 300 then rxdn(0) <= '0'; fc_st := 2; end if;
+        if tx_tvalid(0)(0) = '1' and tx_tready(0)(0) = '1' then
+          if not fc_inf and fc_st = 0 and cyc - t0 >= 500 and cyc - t0 < 2000
+             and tx_tdata(0)(31 downto 24) = TP_T_DATA and tx_tlast(0)(0) = '0' then
+            rxdn(0) <= '1'; fc_st := 1; fc_t := cyc;
+          end if;
+          fc_inf := tx_tlast(0)(0) = '0';
+        end if;
         if s1 = 3000 then rxdn(0) <= '1'; end if;   if s1 = 3000 + 700 then rxdn(0) <= '0'; end if;
         if s1 = 11000 then fulldn(NL) <= '1'; end if; if s1 = 11000 + 300 then fulldn(NL) <= '0'; end if;
         if sq_done(0) = '1' and sq_done(1) = '1' and s1 > 12000 then hit := true; exit; end if;
@@ -590,6 +728,7 @@ begin
       finish_case("C9 soak", 25 + SOAK, tmo, true);
       chk(i_burst > 0 and i_drop > 0 and i_ack > 0 and i_cut > 0,
           "C9 SENTINEL: bursts, drops, ACK drops and downs all fired");
+      chk(fc_st = 2, "C9 SENTINEL: the forced cut fired (B's RX-only down raised inside a DATA frame of A's lane 0)");
 
       ------------------------------------------------------------ C11 duplicate storm
       -- 97% of ACK chunks lost both ways: senders resend chunks the receiver already holds or has
@@ -768,6 +907,27 @@ begin
       thrash_check("D5", 1);
       chk(k_fo(0) > 0, "D5 chunks on the downed lane failed over to lane 1");
       faults_off;
+
+      ------------------------------------------------------------ D6 ARGX frames on several RX lanes in one cycle
+      -- (header note) die A silent (no heartbeat, no sequencer); B's RX lanes fed by the injector.
+      timers(100000000, THB, TRTO, TRTO, 2000000, 2000000);
+      start_run(26);
+      tick(4 * LAT1 + 50);
+      inj_on <= '1'; tick(2);
+      m_lv := false;
+      d6_set("S1 lane 0 key above lane 1's", 2, (3, 1, 0), 1);    -- lane 1 refused (below lane 0)
+      d6_set("S2 equal keys", 2, (5, 5, 0), 2);                   -- lane 1 refused (equal to lane 0)
+      d6_set("S3 lane 1 key above lane 0's", 2, (6, 8, 0), 3);    -- both taken, lane 1 latched
+      d6_set("S4 lane 0 at the latched key", 2, (8, 9, 0), 4);    -- lane 0 refused (latched), lane 1 taken
+      d6_set("S5 both at or below the latched key", 2, (9, 7, 0), 5);
+      if NL >= 3 then
+        d6_set("S6 three lanes 11, 10, 12", 3, (11, 10, 12), 6);  -- lanes 0 and 2 taken, 2 latched
+        d6_set("S7 three equal keys", 3, (13, 13, 13), 7);        -- lane 0 taken only
+      end if;
+      inj_on <= '0'; tick(2);
+      chk(proto_err(1) = '0' and ord_err(1) = '0' and fatal(1) = '0',
+          "D6 die B: no protocol, ordinal or fatal error");
+      timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
     end if;
 
     if SUITE = 2 then

@@ -17,7 +17,7 @@ RUNROOT=$ROOT/mutate_$(date +%Y%m%d_%H%M%S)_$$
 mkdir -p "$RUNROOT"
 ulimit -s unlimited 2>/dev/null || true
 SRC_PRE="rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd"
-SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tp_link_bench.vhd sim/tb_tp_link.vhd sim/tb_tp_link_2l.vhd sim/tb_tp_link_full.vhd"
+SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tp_link_bench.vhd sim/tb_tp_link.vhd sim/tb_tp_link_2l.vhd sim/tb_tp_link_7l.vhd sim/tb_tp_link_full.vhd"
 FAIL_RE='\(assertion (error|failure)\)|\(report (error|failure)\)|FAIL'
 NMIS=0; NROW=0
 
@@ -47,6 +47,9 @@ mut_spec() {
     # 2026-12-05 'U' audit: the metavalue guard's tooth (sim/tp_link_chan_model.vhd).  M11's anchor
     # with the ARGX ack key in the ACK header replaced by 'U': a CRC input left undefined.
     MU)  echo '{"M11": "                if ar_v then ln_hdr(l)(5)(6) := '"'"'1'"'"'; ln_hdr(l)(6) := (others => '"'"'U'"'"'); end if;"}' ;;
+    # 2026-12-05 D6 (tb_tp_link_2l / _7l): the parallel ARGX accept rule's lower-lane comparison
+    M17)  echo '{"LINE:if j < l and axv(j) and axk(l) <= axk(j) then axa(l) := false; end if;": "            if false then axa(l) := false; end if;"}' ;;
+    M17e) echo '{"LINE:if j < l and axv(j) and axk(l) <= axk(j) then axa(l) := false; end if;": "            if j < l and axv(j) and axk(l) < axk(j) then axa(l) := false; end if;"}' ;;
     M16) echo '{"M16": "        arb_go := hb_tmr(0)(5 downto 0) = \"000000\";"}' ;;
   esac
 }
@@ -59,7 +62,12 @@ import json, os, sys, re
 spec = json.loads(os.environ["MUTSPEC"])
 src = open(sys.argv[1]).read().split("\n")
 for tag, new in spec.items():
-    hits = [i for i, l in enumerate(src) if re.search(r"-- MUT:%s$" % re.escape(tag), l)]
+    # "LINE:<text>" anchors on the one line whose text (stripped) is exactly <text>: a mutant on an
+    # untagged line, without editing rtl/tp_link.vhd (2026-12-05, D6's M17 / M17e)
+    if tag.startswith("LINE:"):
+        hits = [i for i, l in enumerate(src) if l.strip() == tag[5:]]
+    else:
+        hits = [i for i, l in enumerate(src) if re.search(r"-- MUT:%s$" % re.escape(tag), l)]
     if len(hits) != 1:
         print("BADMUT anchor %s matched %d lines" % (tag, len(hits))); sys.exit(1)
     src[hits[0]] = new + "   -- MUTATED:" + tag
@@ -135,6 +143,11 @@ row M8     M8   tb_tp_link      ""                 KILLED    "trailer CRC not ch
 row M9     M9   tb_tp_link      ""                 KILLED    "RX read port returns the other word of the beat (oracle teeth)"
 row M10    M10  tb_tp_link      ""                 KILLED    "no resend at re-up (waits for T_RTO)"
 # attribution controls: the killing check disabled
+# A1's premise (2026-12-05): on 57c2881f it was KILLED by C9's cut SENTINEL, not by any heartbeat
+# check: with no heartbeat the run moved and C9's periodic downs met no frame (cut=0).  C9's cut is
+# now FORCED (sim/tp_link_bench.vhd C9: B's RX-only down raised inside one of A's DATA frames), so
+# the sentinel no longer depends on the draw sequence.  Intent unchanged: the heartbeat's job is
+# closing the lost-ACK hole, and only the heartbeat checks (bit 2: C4 no-RTO, C1 counter) see M4.
 row A1     M4   tb_tp_link      "-gCHECK_MASK=27"  SURVIVED  "ATTR M4 with the heartbeat checks off (C4 no-RTO, C1 counter)"
 row A2     M5   tb_tp_link      "-gCHECK_MASK=13"  SURVIVED  "ATTR M5 with the thrash bound and C6's no-RTO check off"
 row A3     M2b  tb_tp_link      "-gCHECK_MASK=23"  SURVIVED  "ATTR M2b with C5b's ordering check off"
@@ -153,6 +166,15 @@ row A8     M14  tb_tp_link      "-gCHECK_MASK=95"  SURVIVED  "ATTR M14 with the 
 row M15    M15  tb_tp_link      ""                 KILLED    "no RTO restart at the end of a send (C15 sees an early RTO)"
 row A9     M15  tb_tp_link      "-gCHECK_MASK=127" SURVIVED  "ATTR M15 with C15's no-RTO check off"
 row M16    M16  tb_tp_link      ""                 KILLED    "RXBK unit served only when hb_tmr(0) mod 64 = 0 (the overflow assertion)"
+# 2026-12-05 D6: ARGX frames on several RX lanes in ONE cycle (the parallel accept rule).  M17 drops
+# the lower-lane comparison (S1: lane 1's lower key also taken and latched); M17e makes it strict
+# (S2: equal keys both taken).  The bench's D6 oracle is CHECK_MASK bit 8 (2l / 7l default 383).
+row M17    M17  tb_tp_link_2l   ""                 KILLED    "ARGX accept: lower-lane comparison removed"
+row M17e   M17e tb_tp_link_2l   ""                 KILLED    "ARGX accept: lower-lane comparison strict (equal keys both taken)"
+row M17_7  M17  tb_tp_link_7l   ""                 KILLED    "  same as M17, seven lanes (S6: three lanes in one cycle)"
+row A10    M17  tb_tp_link_2l   "-gCHECK_MASK=127" SURVIVED  "ATTR M17 with D6's oracle (bit 8) off"
+row A11    M17e tb_tp_link_2l   "-gCHECK_MASK=127" SURVIVED  "ATTR M17e with D6's oracle (bit 8) off"
+row M17_1l M17  tb_tp_link      ""                 SURVIVED  "  CONTROL M17 on one lane (no lower lane exists)"
 # 2026-12-05 'U' audit: the metavalue guard fires on MU as its FIRST error; every other row must
 # show meta=0 (row() enforces it).
 NEED="CRC input metavalue" \
