@@ -56,6 +56,9 @@ entity tb_llama_top_pair3 is
     RXREF_ON    : boolean := true;
     D0_TBL      : string  := "";
     PEER_HOLD_NS : natural := 0;
+    --   RES_META_CHK false: tb_llama_top's residual CRC input metavalue check off (part 3 row
+    --     U1a, the attribution control of its tooth U1).
+    RES_META_CHK : boolean := true;
     FAULTS      : boolean := true;
     DN_AT       : time    := 20 us;
     DN_LEN      : time    := 4 us);
@@ -150,7 +153,8 @@ begin
         SMP_EN      => true,
         TP_MIN_RES3 => 16,
         TP_CAPTURE  => cfile(d),
-        RX_REF      => rfile)
+        RX_REF      => rfile,
+        RES_META_CHK => RES_META_CHK)
       port map(
         aur_tx_clk => aur_tx_clk(d), aur_tx_tdata => aur_tx_tdata(d),
         aur_tx_tlast => aur_tx_tlast(d), aur_tx_tvalid => aur_tx_tvalid(d),

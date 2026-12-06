@@ -787,6 +787,8 @@ entity tb_llama_top is
     -- and the residual-CRC divergence latch into the verdict, and expects only this die's
     -- logits (TP_ROW_BASE .. + vocab/2).  The wrapper is started once, after run 0's reset:
     -- the pair runs NRUNS = 1.
+    -- RES_META_CHK (TP_LINK only): the residual CRC input metavalue check (see tpchk); false
+    -- only as its attribution control (sim/mutate_tp1.sh part 3 row U1a).
     -- ==================================================================
     WKEY_FILE       : string  := "";
     RX_DUMP         : string  := "";
@@ -796,7 +798,8 @@ entity tb_llama_top is
     TP_ROW_BASE     : natural := 0;
     TP_LINK_EPOCH   : natural := 90;
     TP_T_RTO        : natural := 1500;
-    TP_T_FATAL      : natural := 2000000
+    TP_T_FATAL      : natural := 2000000;
+    RES_META_CHK    : boolean := true
   );
   port(
     -- TP_LINK: the wrapper's eight Aurora cores (core k on GT channel 2k).  Unused otherwise.
@@ -1298,6 +1301,8 @@ architecture tb of tb_llama_top is
   signal tp_hreg  : natural range 0 to NREGION-1 := 0;
   signal tp_haddr : natural range 0 to REGMAX-1 := 0;
   signal n_tp_res3, n_tp_res2, n_tp_bad, n_tp_rec : natural := 0;
+  -- TP_LINK: elements / exponents fed to llama_top's residual CRC (D5) that held a metavalue
+  signal n_tp_meta : natural := 0;
   signal tp_rx_pend : std_logic := '0';
   signal tp_rx_lastexp : integer := 0;
   signal n_tp_part_gap : natural := 0;
@@ -4162,7 +4167,7 @@ begin
           + n_bad_dtbl
           -- TP phase 3: the reference R_X / id, the wrapper's sticky errors and the DUT's
           -- residual-CRC divergence latch
-          + n_bad_ref
+          + n_bad_ref + n_tp_meta
           + boolean'pos(TP_LINK and (tpl_fatal = '1' or wl_pab = '1' or wl_perr = '1'
                                      or wl_oerr = '1' or wl_werr = '1' or tpl_diverge = '1'));
     if TP_LINK then
@@ -4170,7 +4175,8 @@ begin
            & std_logic'image(tpl_fatal) & " peer_abort " & std_logic'image(wl_pab)
            & " proto_err " & std_logic'image(wl_perr) & " ord_err " & std_logic'image(wl_oerr)
            & " wrap_err " & std_logic'image(wl_werr) & " diverge " & std_logic'image(tpl_diverge)
-           & ", RX_REF differences " & integer'image(n_bad_ref) severity note;
+           & ", RX_REF differences " & integer'image(n_bad_ref)
+           & ", residual CRC input metavalues " & integer'image(n_tp_meta) severity note;
     end if;
     wait for 0 ns;
     if TP_RES3 then
@@ -4616,6 +4622,8 @@ begin
     variable three : boolean;
     variable mism : natural;
     variable ncase : natural := 0;
+    variable nmeta, nmx, fmi : natural := 0;          -- residual CRC input metavalues
+    variable fmw : std_logic_vector(MANT_W-1 downto 0);
     procedure snapr(reg : natural; nn : natural; variable r : out res_t) is
     begin
       tp_own  <= '1';
@@ -4717,6 +4725,46 @@ begin
           wait for CAP_SETTLE;
           snapr(R_X, n, xo);
           snapr(R_ER, n, y0);
+          -- TP_LINK: THE RESIDUAL CRC INPUT METAVALUE CHECK (the 'U' audit, 2026-12-05,
+          -- docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md).  llama_top's D5 CRC folds this
+          -- add's output writes (vw_data on enabled lanes) and its exponent through crc16_step,
+          -- whose `(r(0) xor d(i)) = '1'` is FALSE for a 'U'/'X' data bit: in GHDL a metavalue
+          -- erases CRC state, and both dies of a mutant erase it alike, so the divergence latch
+          -- agrees on data nobody defined.  Silicon has no metavalues; this keeps a row from
+          -- passing or failing for a reason that exists only in the simulator.  GHDL 1.0 has no
+          -- external names (MEASURED: "translate_name: cannot handle
+          -- IIR_KIND_EXTERNAL_SIGNAL_NAME", a GHDL bug report), so the bench cannot sample
+          -- vw_data at the write strobe; it reads what the add wrote instead: every element of
+          -- R_X (the add's destination, raw bits through the host read port) and the add's
+          -- exponent (obs_cmp_exp), at the add's completion.  Limit: a metavalue word that the
+          -- same add overwrote with a defined one before its done is not seen.
+          if TP_LINK and three and RES_META_CHK then
+            nmx := 0;
+            tp_own  <= '1';
+            tp_hreg <= R_X;
+            for i in 0 to n-1 loop
+              tp_haddr <= i;
+              wait for 0 ns; wait for 0 ns; wait for 0 ns;
+              if is_x(std_logic_vector(hr_data)) then
+                if nmx = 0 then fmi := i; fmw := std_logic_vector(hr_data); end if;
+                nmx := nmx + 1;
+              end if;
+            end loop;
+            tp_own <= '0';
+            wait for 0 ns;
+            if nmx /= 0 or is_x(std_logic_vector(obs_cmp_exp)) then
+              nmeta := nmeta + nmx + boolean'pos(is_x(std_logic_vector(obs_cmp_exp)));
+              n_tp_meta <= nmeta;
+              if nmx = 0 then fmi := 0; fmw := (others => '0'); end if;
+              report "tb_llama_top: residual CRC input metavalue: the VEC_RES3 at step "
+                   & integer'image(stp) & " (slot " & integer'image(sl) & ") wrote "
+                   & integer'image(nmx) & " of " & integer'image(n)
+                   & " R_X elements with a bit not '0'/'1' (first: element "
+                   & integer'image(fmi) & " = " & to_string(fmw) & "), exponent "
+                   & to_string(std_logic_vector(obs_cmp_exp))
+                severity error;
+            end if;
+          end if;
           if ea /= exprev then
             n_tp_bad <= n_tp_bad + 1;
             report "tb_llama_top: TP check: the residual add at step " & integer'image(stp)

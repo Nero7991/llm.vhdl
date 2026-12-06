@@ -1690,3 +1690,36 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   file in the tp_link / tp_card_link closure): `--only tb_jc_tp_top` re-run on its snapshot PASS 1
   (checks=88).
 - Debugging record: docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md (addendum).
+
+## 2026-12-06 (uaudit1 agent): mutate_tp1.sh 'U' audit, residual CRC input metavalue check
+
+- Ruling: llama_top's residual CRC (D5) gets a BENCH-side metavalue check in sim/tb_llama_top.vhd
+  (tpchk, TP_LINK and three-operand adds only, generic RES_META_CHK default true): at each
+  VEC_RES3 completion it reads every R_X element raw through the host read port plus obs_cmp_exp
+  and reports "tb_llama_top: residual CRC input metavalue" (severity error, counted into the
+  verdict as n_tp_meta).  Why not at the write strobe: GHDL 1.0 has no external names (MEASURED,
+  scratch/tp1/uaudit1/xn: "translate_name: cannot handle IIR_KIND_EXTERNAL_SIGNAL_NAME", a GHDL
+  bug report), and the brief forbids an RTL observation port.  Cost: a 'U' word overwritten by
+  the same add before its done is not seen.
+- Ruling: mutate_tp1.sh part 3 prints meta=N per row (both kinds of "CRC input metavalue" report,
+  over every simulation log the row made) and takes an optional sixth field NEED (tooth: meta
+  allowed, first error must contain it; `!text`: must not).  meta > 0 on a row without NEED is a
+  MISMATCH.  New rows U1_res_word_U (tooth: lane 0 of every residual write 'U' while crc_on) and
+  U1a_res_word_U_check_off (the same with RES_META_CHK=false, the attribution control).
+- Step 3 (read, all three parts): no substitution sets a metavalue directly.  Part 1: conditions,
+  constants, operand swaps, R2 `(others => '0')`.  Part 2: P2 `(others => '0')`, the rest
+  conditions / indices / `false`.  Part 3: conditions, `'1'`/`'0'`/`true`/`false`, P6's `null;`
+  removes a '1' write to rxfree_r (initialised "00").  Nothing changed.
+- DECLARED (before the runs; snapshot of the commit carrying this section, GHDL --jobs 1):
+  Part 1: S0_clean PASS / PASS; R1-R10, R12 KILLED; R11 KILLED_STRUCT (bound check, as
+  2026-12-03); `killed 11 killed_struct 1 survived 0 harness_errors 0`.
+  Part 2 (--part2): P0_clean PASS PASS; KILLED_VALUE P1, P2, P3, P9, P10; KILLED_GATE P4, P7, P8;
+  SURVIVED P5, P5b, P6 (P5b ESTIMATE: never run on the plain row; the same ordering argument as
+  P5); `killed_value 5 killed_gate 3 survived 3 harness_errors 0`.
+  Part 2 race (--part2-race): P0_clean PASS PASS; P5 KILLED_GATE; P5b KILLED_GATE; P6 KILLED_VALUE.
+  Part 3: the 15 existing rows as declared in the script, meta=0 on each; U1 KILLED_GATE with the
+  residual check as first error; U1a KILLED_GATE, first error NOT the residual check;
+  `rows 17 mismatches 0`.
+  Gates: `--only tb_llama_top_tp` OVERALL PASS 1 FAIL 0; `run_tp1_rows.sh --pair` TP1_PAIR_PASS
+  with "residual CRC input metavalues 0" on both dies.
+  Mismatch for parts 1 and 2 = any row whose verdict differs from this list.

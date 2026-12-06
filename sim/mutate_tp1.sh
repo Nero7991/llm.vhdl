@@ -36,6 +36,13 @@ ONLY="${2:-}"
 # `or TP_LINK` clause alone); a T4r mutant is REFUSED_V0 (not live) or its gate / value verdict
 # plus +<first error> (CRC = the residual CRC divergence latch, REF_V1 = a refusal on a VALID slot,
 # RXSET = rx_set on a VALID slot, OTHER) plus +REF_V1 / +NOREF (whether any refusal fired at all).
+# 2026-12-05 'U' audit (docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md): every row prints
+# meta=N, the number of "CRC input metavalue" error reports in every simulation log the row made
+# (the lane guard in sim/tp_link_chan_model.vhd and tb_llama_top's residual CRC input check).  A
+# metavalue on a CRC input makes the CRC agree on data nobody defined (GHDL only), so meta > 0 on
+# any row that is not a declared tooth is a MISMATCH whatever its verdict.  Optional sixth field
+# NEED: the row is a tooth (meta > 0 allowed) and its FIRST error line (report / assertion error or
+# failure) must contain NEED, or, written `!text`, must NOT contain text (an attribution control).
 if [ "${1:-}" = "--part3" ]; then
   ONLY3="${2:-}"
   avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
@@ -56,6 +63,8 @@ T4_rx_job_accepted|                   or rx_valid(slot_i(job_ordinal(0))) = '1' 
 T4r_clean|||D0_TBL=llama_top_dtbl_tp_b4a2h64.hex PEER_HOLD_NS=12000|REFUSED_V0 (control: die 1's TX lanes stalled 0..12 us, so phase 1's RX job reaches the A issue with rx_valid 0 and only `or TP_LINK` refuses it)
 T4r_rx_job_accepted|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   or rx_valid(slot_i(job_ordinal(0))) = '1' then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex PEER_HOLD_NS=12000|KILLED_GATE+CRC+REF_V1 (VALUE FAIL: the RX job is accepted, its done makes slot 0 VALID with no peer partial in it, VEC_RES3 adds a stale slot; first error the residual CRC divergence latch; a later RX job meets rx_valid 1 and is refused, after the kill)
 T4ra_no_rx_refusal_at_all|                   or rx_valid(slot_i(job_ordinal(0))) = '1' or TP_LINK then|                   then|D0_TBL=llama_top_dtbl_tp_b4a2h64.hex PEER_HOLD_NS=12000|KILLED_GATE+CRC+NOREF (attribution: both RX-job clauses removed, so no refusal can fire; the kill stands on the residual CRC divergence latch and VALUE FAIL, not on the neighbouring clause)
+U1_res_word_U|  signal vw_data : std_logic_vector(LANES*MANT_W-1 downto 0);@@w_we => vw_we, w_addr => vw_addr, w_be => vw_be, w_data => vw_data,@@      tpl_p : process(clk) is|  signal vw_data : std_logic_vector(LANES*MANT_W-1 downto 0);\n  signal vw_data_m : std_logic_vector(LANES*MANT_W-1 downto 0);@@w_we => vw_we, w_addr => vw_addr, w_be => vw_be, w_data => vw_data_m,@@      vw_data <= vw_data_m(LANES*MANT_W-1 downto MANT_W) & std_logic_vector'(MANT_W-1 downto 0 => 'U') when crc_on = '1' else vw_data_m;   -- MUT:U1\n      tpl_p : process(clk) is||KILLED_GATE (TOOTH of tb_llama_top's residual CRC input check: lane 0 of every residual write is 'U' while the D5 CRC runs; both dies erase CRC state alike, so the divergence latch stays quiet; the check must be the first error)|residual CRC input metavalue
+U1a_res_word_U_check_off|  signal vw_data : std_logic_vector(LANES*MANT_W-1 downto 0);@@w_we => vw_we, w_addr => vw_addr, w_be => vw_be, w_data => vw_data,@@      tpl_p : process(clk) is|  signal vw_data : std_logic_vector(LANES*MANT_W-1 downto 0);\n  signal vw_data_m : std_logic_vector(LANES*MANT_W-1 downto 0);@@w_we => vw_we, w_addr => vw_addr, w_be => vw_be, w_data => vw_data_m,@@      vw_data <= vw_data_m(LANES*MANT_W-1 downto MANT_W) & std_logic_vector'(MANT_W-1 downto 0 => 'U') when crc_on = '1' else vw_data_m;   -- MUT:U1\n      tpl_p : process(clk) is|RES_META_CHK=false|KILLED_GATE (attribution control of U1, check off: ESTIMATE the 'U' reaches RX_REF or the lane guard later; the first error must not be the residual check)|!residual CRC input metavalue
 MUT
   p3_apply() {
     python3 -c '
@@ -74,7 +83,7 @@ open(f, "w").write(t)
   P3RUN=$(date +%Y%m%d_%H%M%S)
   nrow=0; nmis=0
   echo "MUTATE_TP1 part3 run $S/p3/$P3RUN"
-  while IFS='|' read -r name anchor repl var expect; do
+  while IFS='|' read -r name anchor repl var expect need; do
     [ -n "$name" ] || continue
     [ -z "$ONLY3" ] || [ "$ONLY3" = "$name" ] || continue
     avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
@@ -118,9 +127,25 @@ open(f, "w").write(t)
          case "$name" in P0_clean|T2c_tie_clean) [ "$w" = SURVIVED ] && w=PASSES ;; esac ;;
     esac
     dw=${expect%% *}
-    if [ "$dw" = "$w" ]; then m=AS_DECLARED; else m=MISMATCH; nmis=$((nmis+1)); fi
+    if [ "$dw" = "$w" ]; then m=AS_DECLARED; else m=MISMATCH; fi
+    # meta: "CRC input metavalue" error reports in every log this row made (gate run and variant)
+    nmeta=0
+    for f in "$d"/out/variant_run.log $(find "$d/out" -path '*sim_tb_llama_top_pair3/log' 2>/dev/null); do
+      [ -f "$f" ] || continue
+      nmeta=$((nmeta + $(grep -acE '\((report|assertion) error\): [a-z_0-9]+: (residual )?CRC input metavalue' "$f")))
+    done
+    if [ -z "$need" ] && [ "$nmeta" != 0 ]; then m=MISMATCH; fi
+    if [ -n "$need" ]; then
+      fe1=$(grep -avE 'assertion warning' "$lg" 2>/dev/null | grep -am1 -E '\((report|assertion) (error|failure)\)')
+      case "$need" in
+        !*) case "$fe1" in *"${need#!}"*) m=MISMATCH ;; esac ;;
+        *)  case "$fe1" in *"$need"*) ;; *) m=MISMATCH ;; esac ;;
+      esac
+      echo "MUT $name first error: ${fe1##*(report }" | cut -c1-300
+    fi
+    [ "$m" = MISMATCH ] && nmis=$((nmis+1))
     nrow=$((nrow+1))
-    echo "MUT $name GATE $g VALUE $v $w $m | declared: $expect"
+    echo "MUT $name GATE $g VALUE $v $w $m meta=$nmeta | declared: $expect${need:+ | NEED: $need}"
   done <<< "$P3_MUTANTS"
   echo "MUTATE_TP1 part3 rows $nrow mismatches $nmis"
   echo "MUTATE_TP1 part3 done"
