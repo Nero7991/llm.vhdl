@@ -1018,7 +1018,9 @@ if {$_lr eq "gtg"} {
     }
     set ::JC_AUR_CELLS $_ac
     set ::JC_AUR_NCOMMON 4
-    set _ac [lindex $_ac 0]
+    # an OBJECT, not its name: get_property below refuses a name string (jccard_tp3e,
+    # "Invalid option value 'u_bd/jcc_i/aurtp0' specified for 'object'")
+    set _ac [get_cells [lindex $_ac 0]]
   } else {
   set _ac [get_cells -quiet -hierarchical -filter {NAME =~ "*/jcc_i/aur" && IS_PRIMITIVE == 0}]
   if {[llength $_ac] != 1} { jcc_fail "gtg eco: [llength $_ac] cells match */jcc_i/aur" }
