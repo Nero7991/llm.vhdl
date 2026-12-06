@@ -162,3 +162,54 @@ Open, not answered:
 - The guard sees lane beats only.  A metavalue that enters tp_link's TX CRC accumulator and is then
   dropped with its frame (TX lane down mid-frame) is not checked; it never reaches a receiver.
 - mutate_tp1.sh and other benches' mutation scripts were not audited (out of scope).
+
+## Addendum 2026-12-06 (uaudit1): mutate_tp1.sh, and llama_top's residual CRC (D5)
+
+Answer: no mutant in sim/mutate_tp1.sh parts 1-3 sets a metavalue directly (read), and none of
+the 15 existing part 3 rows puts one on a CRC input (MEASURED, meta=0 each).  llama_top's residual
+CRC (crc16_step, same `(r(0) xor d(i)) = '1'` form) has the same GHDL hazard and the lane guard
+cannot see it: a new tooth U1 (lane 0 of every residual write 'U' while crc_on) leaves the
+divergence latch silent on both dies (0 "residual CRC mismatch") and the lanes clean (0 guard
+reports).  It is now caught by a bench-side check in sim/tb_llama_top.vhd (tpchk, TP_LINK,
+three-operand adds, RES_META_CHK): every R_X element read raw plus obs_cmp_exp at the add's
+completion, "tb_llama_top: residual CRC input metavalue", folded into the verdict.
+
+Procedure:
+1. Tried VHDL-2008 external names to sample vw_data at the write strobe: GHDL 1.0 mcode
+   "translate_name: cannot handle IIR_KIND_EXTERNAL_SIGNAL_NAME" (GHDL bug report; scratch
+   tp1/uaudit1/xn).  So the check reads what the add wrote, through the host read port.
+2. mutate_tp1.sh part 3 prints meta=N (both report kinds, every log the row made), NEED field.
+3. Tooth U1 (NEED: the check must be the first error) and its attribution control U1a
+   (RES_META_CHK=false; NEED `!`: the first error must not be the check).
+4. All three parts, the tb_llama_top_tp gate and the pair gate from a git-archive snapshot of
+   625dd37a, expectations declared in tp1-ledger.md before the runs.
+
+Evidence (scratch/tp1/uaudit1/run):
+```
+MUT U1_res_word_U first error: error): tb_llama_top: residual CRC input metavalue: the VEC_RES3 at step 9 (slot 0) wrote 8 of 64 R_X elements with a bit not '0'/'1' (first: element 0 = UUUUUUUUUUUUUUUU), exponent 0000000000000011
+MUT U1_res_word_U GATE FAIL VALUE FAIL KILLED_GATE AS_DECLARED meta=32
+MUT U1a_res_word_U_check_off first error: error): tb_llama_top: RX_REF token 0 id 108, the reference has 123
+MUTATE_TP1 part3 rows 17 mismatches 0
+MUTATE_TP1 part1: killed 11 killed_struct 1 survived 0 harness_errors 0
+MUTATE_TP1 part2: killed_value 0 killed_gate 8 survived 3 harness_errors 0     (5 MISMATCHES, below)
+MUTATE_TP1 part2: killed_value 1 killed_gate 2 survived 0 harness_errors 0     (race, as declared)
+tb_llama_top: TP_LINK die 0: ... diverge '0', RX_REF differences 0, residual CRC input metavalues 0
+tb_llama_top: TP_LINK die 1: ... diverge '0', RX_REF differences 0, residual CRC input metavalues 0
+TP1_PAIR_PASS
+```
+
+Measured and REJECTED (do not retry):
+- External names in a GHDL 1.0 bench (crash, above).
+- "Some part 3 mutant feeds 'U' into a CRC": REJECTED for all 15 existing rows (meta=0).
+
+Traps hit:
+- An unanchored count of "residual CRC input metavalue" also matches the summary note
+  ("residual CRC input metavalues 32"): 33 vs 32.  The script counts only error reports.
+- My part 2 declarations were copied from the 2026-12-04 table; tb_llama_top_tp gained RX_REF on
+  2026-12-05, so P1, P2, P3, P9, P10 are now KILLED_GATE by RX_REF (5 mismatches against the
+  declaration).  Part 2's GATE is therefore no longer a structural-only attribution control.
+
+Open, not answered:
+- The check reads R_X after the add: a 'U' write later overwritten in the same add is not seen.
+- Part 2 needs an RX_REF-off variant to restore its KILLED_VALUE attribution.
+- Part 2 / part 1 do not count meta (no CRC on those benches).

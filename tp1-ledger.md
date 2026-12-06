@@ -1843,3 +1843,34 @@ unexpected endpoint's source named.
   r2 images' lm_rows; teeth: the refusal tests fail on the previous jc_loop.py.
 - Open: two-die --row-src gather (the on-card EMBEDDING gather) under --tp3 is still only tested
   for its refusal (jc_sim_broker --loop-gather takes one die); jc_ctxtest --tp3 runs host rows.
+- MEASURED (GHDL 1.0 --jobs 1, one process at a time, git-archive snapshot of 625dd37a at
+  scratch/tp1/uaudit1/snap_625dd37a, logs scratch/tp1/uaudit1/run/*.log):
+  Part 3 (`--part3`, run dir run/mut/mutate_tp1/p3/20261205_223947): `rows 17 mismatches 0`; meta=0
+  on all 15 existing rows.  U1_res_word_U KILLED_GATE meta=32 (16 adds x 2 dies), first error
+  "tb_llama_top: residual CRC input metavalue: the VEC_RES3 at step 9 (slot 0) wrote 8 of 64 R_X
+  elements with a bit not '0'/'1' (first: element 0 = UUUUUUUUUUUUUUUU), exponent
+  0000000000000011"; the divergence latch never fired (0 "residual CRC mismatch": both dies
+  erased CRC state alike, the hazard itself) and the lane guard saw nothing (0).
+  U1a_res_word_U_check_off KILLED_GATE, first error "RX_REF token 0 id 108, the reference has 123"
+  (meta=32 from the row's default-generics gate run, which has the check on).
+  Part 1: S0 PASS/PASS; killed 11 killed_struct 1 (R11) survived 0 harness_errors 0: as declared.
+  Part 2 race (p2/race_20261206_035305): P0 PASS PASS; P5, P5b KILLED_GATE; P6 KILLED_VALUE: as
+  declared.
+  Part 2 plain (p2/20261206_002334): P0 PASS PASS; P4, P7, P8 KILLED_GATE; P5, P5b, P6 SURVIVED;
+  P1, P2, P3, P9, P10 KILLED_GATE (GATE FAIL, VALUE FAIL), declared KILLED_VALUE: 5 MISMATCHES.
+  First error of each: "tb_llama_top: RX_REF token 0 id N, the reference has 123" (N = 91, 29,
+  91, 8, 91).  Cause (read): tb_llama_top_tp gained RX_REF on 2026-12-05 (Task 6, the re-keyed
+  image), a value oracle on R_X inside the GATE; my declarations were copied from the
+  2026-12-04 table, which predates it.  Consequence: part 2's GATE is no longer a structural-only
+  attribution control, so KILLED_VALUE vs KILLED_GATE no longer says which oracle kills.  Not
+  changed here (out of this brief); OPEN: give part 2 a variant path with RX_REF="" so the C
+  check's attribution is measurable again.  Not metavalue-related: meta is not counted in part 2
+  (tb_llama_top_tp has no link and no residual CRC).
+  Gates: `regress.sh --only tb_llama_top_tp` OVERALL PASS 1 FAIL 0.  `run_tp1_rows.sh --pair`:
+  PAIR3_GATE PASS, both dies "residual CRC input metavalues 0", RES3_CHECK_PASS die 0 and die 1
+  (16 adds, 0 wrong), flipped-capture control FAILS, TP1_PAIR_PASS.
+- Trap hit: the driver's part 2 race step refused to start (MemAvailable 3 GiB <= 6, the card
+  build at peak, swap 21 GB in use) and the pair gate stopped at 1 GiB; both re-run after memory
+  returned (21 / 13 GiB), from the same snapshot.
+- Note: part 3 P5b's declared text says "and VALUE", measured VALUE PASS; only the first word is
+  compared, so the row is AS_DECLARED; the free text overstates it.
