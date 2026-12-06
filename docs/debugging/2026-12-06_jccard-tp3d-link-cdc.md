@@ -161,6 +161,10 @@ scratch/tp1/cdc3d/bd/bd.log): `JCCARD_TP_LINK cores=8 sl1=aurtp0 aurtp2 aurtp4 a
 m_axis_tx:s_axis_rx`, `JCCARD_BD_TCL_DONE`, `JCCARD_WRAPPER_PORTS_OK`, `JCCARD_BD_DONE`, exit 0;
 9 critical warnings, the same set (numbers masked) as the tp3a txpolarity BD-only run.
 
+Elaboration rows (MEASURED, sim/elab_check_run.sh, cap 11G read back; scratch/tp1/cdc3d/elab*.log):
+`j_tptop PASS` (36 s, 2721 MB; rerun after the final rename: PASS, 2648 MB), `t_nolink PASS`
+(30 s, 2428 MB), `t_tc1 PASS` (30 s, 2447 MB).  Host map: hw/jc/host/test_jc_tp3.py 37 pass.
+
 Audit list (MEASURED, hw/jc/card/test_jc_link_timing.py, tclsh): jlk_tp_allowed matches 0 of the
 28 measured names; it matches its own first stages (positive control); a list widened by
 `*/jcc_i/tpl/inst/rdata_reg*` accepts 16 and one widened by `*/jcc_i/tok/inst/*` accepts 12 (the
