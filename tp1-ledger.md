@@ -1723,3 +1723,41 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   Gates: `--only tb_llama_top_tp` OVERALL PASS 1 FAIL 0; `run_tp1_rows.sh --pair` TP1_PAIR_PASS
   with "residual CRC input metavalues 0" on both dies.
   Mismatch for parts 1 and 2 = any row whose verdict differs from this list.
+
+## 2026-12-05 (record-slot agent): phase 3 die 1 had no image-record slot; images regenerated as -r2
+
+- Cause (MEASURED): hbm_map.desc_arena sized the descriptor arena at align_up(jobs x 512, 4 KB) with
+  no room for the 512-byte image record at desc_arena_base + desc_arena_bytes - 512. Die 1's 600
+  jobs fill 307,200 B exactly, so fk33_imgfp.record_addr refused and jc_side_image asserted. Every
+  earlier image had a slot by page rounding only; phase 1 did NOT size by the card bound (die B 587
+  jobs in 303,104 B). Of 27 manifests under /mnt/storage/llama-models only tp3-die1 and -die1-emb
+  fail the new check. Record: docs/debugging/2026-12-05_tp3-die1-no-image-record-slot.md.
+- Ruling: reserve the die's job count x stride + 512, page-rounded (hbm_map.desc_arena_need), not the
+  card's A_N_JOBS bound. Why: the card reads only the program's descriptors (A_N_JOBS is a bound),
+  gen_layer_program --arena-image refuses desc_arena_jobs != the program's job count, and every
+  record consumer addresses the arena's last 512 B. Cost: one page, only where jobs x 512 is a
+  multiple of 4 KB (die 1). hbm_map.check_arenas now FAILs a manifest with no record slot
+  (record_slot_fail); derive_region_block therefore refuses to emit one. Not a Fable call.
+- Test: tools/test_image_record_slot.py (record_addr and jc_side_image's assert on every TP shape and
+  jobs 1..1024; check_arenas refusal with a control; the real TP manifests through jc_side_image; the
+  old die 1 image refused). Old tools (git-archive of 625dd37a): NoRecordSlot at 600, 128 job counts
+  without a slot. New: 17 pass; tools + hw/jc/host + hw/fk33/host 1137 pass; hbm_map --self-test
+  TEETH PASS.
+- Ruling (images): regenerated, not hand-patched, into NEW dirs; the old ones are untouched and die 1's
+  must not be loaded. USE /mnt/storage/llama-models/qwen38-27b-tp3-die0-emb-r2 and -die1-emb-r2
+  (non-emb: -die0-r2, -die1-r2). Script /mnt/storage/fk33_builds/scratch/tp1/recslot/regen_r2.sh at
+  85e4aea3 (pack 4.19 GB peak under MemoryHigh=4G, cap read back). MEASURED diff: weights untouched,
+  0 of 498 objects differ in placement/bytes on either die; 496 half files same inode, the rest
+  byte-equal. Die 0: hbm block identical. Die 1: arena 0x1FF9B9000+307,200 -> 0x1FF9B8000+311,296,
+  gdn_const_base -4 KB, embedding pages 17..26 -4 KB (header rewritten), kv_ceiling -4 KB,
+  max_context_tokens 28,211 unchanged. Programs (scratch/tp1/recslot/prog) byte-identical to Task 2's.
+- Oracles on -emb-r2 (scratch/tp1/recslot/checks): tp1_arena_check PASS 599 / 600 jobs 0 wrong;
+  tp1_ownpc_check spill PASS L1 0 L2 0, capacity 97.18% / 97.40%; tp3_emb_check PASS 66 tokens;
+  tp1_const_check PASS 48 records both; hbm_map PASS; fk33_load_weights plan PASS; C manifest read
+  rc 0; record at 0x1FFA03E00 on both (die 1 3,584 B spare after the descriptors).
+- Silicon prep (/mnt/storage/fk33_builds/jccard_tp3_silicon_prep): env_tp3.sh and
+  bc_load_all_tp3.sh point at the -emb-r2 manifests and recslot programs; prep_side_tp3.sh
+  PREP_SIDE_DONE, both dies have side.json. Piece counts unchanged (weights 13,946 per die, side 3,
+  side_gdn 1, side_emb 28), so the gates are unchanged; die 1's weight plan hash changed. Old outputs
+  kept as card{0,1}.r1/, *.r1 files.
+- Open: the C side (fk33_imglock_addr, fk33_manifest_read) still has no job-count check on the slot.
