@@ -175,3 +175,142 @@ Mutation tables: see the ledger entry (X125 discussed there).
   the box stayed up (13 GB available afterwards). The analysis script must gate on presence.
 - The explore-directive run segfaulted in post-route phys_opt (rc 139): no TPCL_DONE, correctly
   reported as TPCLRUN_FAIL by the sentinel gate.
+
+## ADDENDUM 2026-12-05 (later, RXBK agent): the RX buffer bookkeeping restructured; gate MET
+
+Question (main-session ruling, recorded in tp1-ledger.md): implement the proposal above (one
+registered bookkeeping unit, one event per cycle from a small queue of the four lanes' trailer
+latches plus the release, slot pools updated only by that unit), fold in cut 10, and close routed
+clk_core WNS >= +0.3 ns at 125 MHz; stop after two restructured runs that miss.
+
+Answer: MET on the second restructured run. Tree 57c2881f: routed clk WNS **+1.190 ns** at 8.000 ns
+(TPCL_GATE PASS), 0 failing endpoints, every lane clock >= +4.040 ns setup, hold >= +0.007 ns,
+TPCL_EXC_AUDIT unbound=0. MEASURED, Vivado 2023.2 route_design, 0 routing errors,
+/mnt/storage/fk33_builds/scratch/tp1/rxbk/r2_125/. 200 MHz (information, one run, not iterated):
+-0.458 ns (r2_200).
+
+### Structure (rtl/tp_link.vhd header note "RXBK")
+
+- Each RX lane's good DATA trailer writes a per-lane commit latch (dq_*: key, chunk, count, exp,
+  rcrc, landing slot); rx_release writes a release latch (rel_*, with rx_key). The ACK field of
+  every frame is still applied one cycle after its trailer (cm_*), as before.
+- Stage A: one waiting source (lanes 0..N_RX-1, then the release) is moved into ev_* round robin.
+  Stage B: the next cycle applies ev to the buffers (allocate / duplicate / commit, or release).
+- Slot pools: bsl(e, l) = lane l's slots that hold buffer e's chunks, written only by stage B (bit
+  set at commit, whole set cleared at release, replacing the per-chunk dynamic-index clears). Lane
+  l's free list at a DATA header end = not OR_e bsl(e, l), minus the slot of its own commit still
+  in dq or ev. A bitmap rather than a FIFO free list: a release frees up to NCHUNK slots at once,
+  which a bitmap does in one write.
+- rb_full(e) is a registered flag (all rb_n chunks in), replacing the 32-bit natural compares.
+- The read-port address, rx_done and the watchdog's "RX outstanding" read start-of-cycle state, so
+  nothing of this cycle's stage B feeds them.
+- TX buffer completion (tb_busy, k_mtx) is evaluated once per cycle after every lane's ACK field
+  (it was per lane inside apply_ack: a serial increment chain).
+- Run 2: received ARGX frames are decided for all lanes at once (below).
+- Cut 10 folded in (bounded ranges, sm_arr).
+
+No event is lost (DERIVED): stage A serves one source per cycle with no back-pressure, so with
+round robin a waiting source is served within N_RX + 1 cycles; one lane's DATA trailers are at least
+HB + PB + 1 cycles apart (header HB beats, payload PB beats, trailer); CHK refuses
+N_RX + 1 > HB + PB at elaboration (card 5 <= 260; 7-lane bench 8 <= 36). Hence a lane's latch is
+empty whenever its next trailer arrives, and at most one commit per lane is pending at any header
+end. Queue depth: one entry per lane plus one release (N_RX + 1 = 5 at the card). NSLOT is
+NRXBUF * NCHUNK + 2 (was + 1) so the pending commit's slot never starves a landing (same RAMB36
+count per lane at the card: 2,816 -> 3,072 beats, 6 x 512). A full latch is never silent: an
+assertion (severity failure, every bench) and proto_err. A release while one is pending is refused
+as a protocol error; rx_done is held low from the rx_release cycle until the release is applied, so
+a caller that releases on rx_done cannot do that.
+
+Latency (DERIVED from the RTL): a commit (rb_bm, ack_req, k_rxm) lands 2 .. N_RX + 2 cycles after its
+trailer (was 1): +1 .. +5 cycles at the card (8 .. 40 ns at 125 MHz); the ACK frame start follows by
+the same amount. A release applies 2 .. N_RX + 2 cycles after rx_release (was the same cycle);
+rx_done falls at the same cycle as before. MEASURED (tb_tp_link, one lane, c82f9de3 vs 57c2881f,
+the per-case "exmax" = the longest msg_ready -> release exchange): C1 clean 539 -> 540 cycles,
+C7 / C13 539 -> 540, C4 / C5a / C5b +1 (3527 -> 3528, 8527 -> 8528), C6 125333 -> 125335, C8
+3565 -> 3566. The fault cases (C2, C3, C9, C12) move both ways (C9 2112 -> 1921, C12 3805 -> 3510,
+C3 1831 -> 1870): their random injectors draw per frame, so any timing shift changes the whole fault
+sequence; they are not latency measurements.
+
+### Procedure and evidence (MEASURED)
+
+| run | tree | change | 125 MHz clk WNS | worst path |
+|---|---|---|---:|---|
+| r12 (before) | b4e4748e | cuts 1-9 | -1.327 (298 failing) | rb_n -> release -> 4 lanes' commits -> slot search -> aok_d, 36-41 levels |
+| rxbk r1_125 | 94b33be0 | RXBK unit + cut 10 + C15 | +0.247 (0 failing; gate MISS by 0.053) | cm_h(0) -> lane-ordered ARGX receive -> k_oer, 33 levels (CARRY8 16) |
+| rxbk r2_125 | 57c2881f | + parallel ARGX receive | **+1.190** (gate PASS) | wrapper role_l -> tx_up -> TX lanes' frame start (ln_b / ln_c / ck_avoid) -> hb_tmr reset, 20 levels |
+| rxbk r2_200 | 57c2881f | same, 5.000 ns (info) | -0.458 | f_cnt -> TX lanes -> hb_tmr reset, 22 levels |
+
+r1: all 55 clk paths under 1.2 ns of slack ran through the received-ARGX chain (31 into k_oer, 24 into
+k_rxd): lane l's "kk <= ar_key" read ar_key as rewritten by lanes 0..l-1. Run 2 decides every lane at
+once: lane l is taken iff its key is above the latched key (if valid) and above every lower lane's
+ARGX key of the cycle; this is the same set the lane-ordered rule takes (a key not taken is at or
+below the running maximum), and the highest taken lane's frame is latched (the old last write).
+k_axr and k_oer add per-cycle counts once.
+
+Memory: every run reached the 11G cap (r1 swap 4.2 GB, r2_125 5.3 GB, r2_200 3.8 GB beside it); the
+appetite above 11 GB is not known. Wall 585 / 630 / 680 s.
+
+Utilization (routed, report_utilization, harness block = tp_card_link + tp_link):
+
+| | r12 (b4e4748e) | r2_125 (57c2881f) |
+|---|---:|---:|
+| block CLB LUTs | 28,872 | 24,357 |
+| LUT as logic / memory | 21,742 / 7,130 | 17,213 / 7,144 |
+| CLB registers | 17,341 | 17,035 |
+| BRAM tiles (RAMB36 + RAMB18) | 74 (72 + 4) | 74 (72 + 4) |
+| CLB | 6,415 | 5,250 |
+| tp_link LUT / FF / RAMB36 | 17,302 / 10,901 / 56 | 12,729 / 10,626 / 56 |
+
+### Benches and teeth (git-archive snapshot of 57c2881f, GHDL, --jobs 1)
+
+tb_tp_link PASS 189 checks (was 176: + C15's 13), tb_tp_link_2l 61, tb_tp_link_7l 61,
+tb_tp_link_full 50, tb_tp_card_link PASS 123, tb_jc_tp_top PASS 71.
+
+Coverage gap closed: C15 (tp_link_bench SUITE 0, CHECK_MASK bit 7). A's 5-chunk message lands while
+every B->A ACK is lost for 1200 cycles (timers ~1000-1150 of T_RTO 2000), A's TX lane goes fully down
+500 cycles (timers frozen, one lane: no failover), re-up resends all, ACKs lost 1300 more cycles.
+With the last-beat clear the timers restart at the resend: rto=0, resent=5, dup=5 (MEASURED,
+tb_tp_link). Mutation rows: see the ledger entry (M15, A9, M16).
+
+### Mutation table (sim/mutate_tp_link.sh, snapshot of 57c2881f)
+
+rows=32 mismatches=1. All pre-existing rows keep their declared outcome except A1. New rows: M15
+KILLED (first kill: "C15 no RTO expiry: a resent chunk's timer restarted at the end of its
+resend"), A9 SURVIVED (its attribution control), M16 KILLED by "(assertion failure): tp_link: RXBK
+commit latch overflow on RX lane 0" at 3,356 ns.
+
+A1 (M4 = heartbeat off, CHECK_MASK 27, expected SURVIVED) is now KILLED, by C9's fault-injector
+SENTINEL ("bursts, drops, ACK drops and downs all fired"), not by any heartbeat check: under M4,
+C9 injected cut=0 (c82f9de3 under the same mutant: cut=9, A1 SURVIVED, MEASURED in
+scratch/tp1/rxbk/mut0). Probe (scratch/tp1/rxbk/a1probe, M4 + per-message cycles printed): message
+21's msg_ready landed at s1 = 3081 of the 20,011-cycle C9 schedule, inside B's RX-only down
+(3000-3700); with no heartbeat, the ACK that would report B's RX back up was lost (p_ackdrop 0.15)
+and nothing else flowed (B waits on message 21), so A sat frozen 20,854 cycles until the next
+period's down edge produced another ACK. Fewer frames in flight, so no down cut a frame. This is the
+no-heartbeat liveness hole that heartbeats exist for (R1 D5), reached here because the injector
+draws per frame and the RXBK latency moved the draw sequence. Not an RTL defect. The row's premise
+(C9's cut sentinel fires under M4) depends on timing, the same class as X125 in
+mutate_tp_card_link.sh; it needs a premise that does not (owner: whoever next edits
+tp_link_bench's C9 or the A1 row). Left as a reported mismatch, not re-declared.
+
+### Measured and REJECTED (do not retry)
+
+- "Pipelining cuts on the single-process bookkeeping will converge": r7..r12 scattered around
+  -1.5 ns; the restructure moved WNS by +1.574 ns in one step.
+- "The RXBK unit alone closes it": r1 +0.247, short by 0.053 ns; the lane-ordered ARGX receive was
+  the next serial-across-lanes chain.
+
+### Traps hit (mine)
+
+- A GHDL run started from the working tree failed one row with "file ... has changed and must be
+  reanalysed" because I edited the bench while the background run used the library (the known
+  mcode trap); the gate rows were rerun from git-archive snapshots.
+- Two waiters on the same run were started; harmless (no Vivado), but it is the "presence is not a
+  queue" shape: chain on the runner's own sentinel.
+
+### Open, not yet answered
+
+- Two or more ARGX frames committing on different lanes in the SAME cycle (the case where the
+  parallel rule differs in structure from the lane-ordered one) is not known to occur in any bench;
+  the equivalence above is an argument, not an oracle comparison.
+- 200 MHz: -0.458 ns, TX-lane frame start into hb_tmr; not iterated (reported only).
