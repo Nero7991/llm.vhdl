@@ -1276,6 +1276,19 @@ def main(argv=None):
             ap.error("--tp-row-base R0,R1")
         if len(a.tp_row_base) != 2 or not 0 <= a.tp_row_base[0] < a.tp_row_base[1] < 1 << 32:
             ap.error("--tp-row-base R0,R1 with 0 <= R0 < R1")
+        # the row base against the images' own LM split (tp3.lm_rows in the die manifests, written
+        # by the image packer): a wrong base applied to both dies merges consistently and finishes
+        # clean with wrong ids (test_tp3_argx_wrong_row_base_finishes_clean_with_wrong_ids)
+        for i, m in enumerate((a.emb_manifest, a.emb_manifest2)):
+            if not m:
+                continue
+            try:
+                lr = (json.load(open(m)).get("tp3") or {}).get("lm_rows")
+            except (OSError, ValueError) as e:
+                ap.error("--emb-manifest%s %s: %s" % ("2" if i else "", m, e))
+            if lr is not None and int(lr[0]) != a.tp_row_base[i]:
+                ap.error("--tp-row-base R%d=%d but %s tp3.lm_rows starts at %d (the image's LM split)"
+                         % (i, a.tp_row_base[i], m, int(lr[0])))
         for m in ("tp_ab_mask", "tp_ba_mask"):
             if not 0 < getattr(a, m) < 256:
                 ap.error("--%s must enable at least one lane" % m.replace("_", "-"))

@@ -298,3 +298,40 @@ def test_tp3_argx_wrong_row_base_finishes_clean_with_wrong_ids(ref_g):
     # base), and from there the token fed back differs
     k = next(i for i, x in enumerate(ref_g) if x >= SPLIT)
     assert o.ids[:k] == ref_g[:k] and o.ids[k] == ref_g[k] - 64, (o.ids, ref_g, k)
+
+
+def _rowbase_cmd(tmp_path, row_base, lm0=(0, 120960), lm1=(120960, 248320)):
+    p = tmp_path / "p.txt"; p.write_text("1 2\n")
+    ms = []
+    for i, lr in enumerate((lm0, lm1)):
+        m = tmp_path / ("m%d.json" % i)
+        m.write_text(json.dumps({"tp3": {"die": i, "lm_rows": list(lr)},
+                                 "hbm": {"emb_gather": {"base": 0x1000}}}))
+        ms.append(str(m))
+    return [sys.executable, os.path.join(HERE, "jc_loop.py"), "--sock", "/nonexistent", "--die", "A",
+            "--die2", "B", "--prompt", str(p), "--max-new", "1", "--synthetic", "--ids-out",
+            str(tmp_path / "i"), "--tp3", "--tp-row-base", row_base, "--row-src", "gather",
+            "--emb-manifest", ms[0], "--emb-manifest2", ms[1]]
+
+
+@pytest.mark.parametrize("rb,die", [("0,120896", 1), ("64,120960", 0)])
+def test_row_base_refused_against_the_images_split(rb, die, tmp_path):
+    # the wrong base test_tp3_argx_wrong_row_base_finishes_clean_with_wrong_ids pins (die 1 64 low)
+    # is refused before anything touches a die when the image manifests are given
+    r = subprocess.run(_rowbase_cmd(tmp_path, rb), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and ("R%d=" % die) in r.stderr and "lm_rows" in r.stderr, r.stderr
+
+
+def test_row_base_matching_the_split_passes_the_check(tmp_path):
+    # positive control: the right base gets past argument checking (it then fails on the socket)
+    r = subprocess.run(_rowbase_cmd(tmp_path, "0,120960"), capture_output=True, text=True, timeout=60)
+    assert "lm_rows" not in r.stderr and r.returncode != 2, r.stderr
+
+
+def test_real_tp3_images_record_the_split_jc_loop_checks():
+    # the silicon images' manifests carry tp3.lm_rows (s4/s5 pass both as --emb-manifest/2)
+    for d, r0 in ((0, 0), (1, 120960)):
+        m = "/mnt/storage/llama-models/qwen38-27b-tp3-die%d-emb-r2/manifest.json" % d
+        if not os.path.exists(m):
+            pytest.skip("no tp3 images on this box")
+        assert json.load(open(m))["tp3"]["lm_rows"][0] == r0

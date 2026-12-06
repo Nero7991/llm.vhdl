@@ -1836,5 +1836,10 @@ unexpected endpoint's source named.
   id for id, and the run ends JCLOOP_DONE tp3=ok with wrong ids (pinned by the test above). Only an
   id reference (jc_ctxtest --tp3 --ref-ids) sees it. The images' manifests carry the split (the
   `tp3` block, lm split); a preflight that reads it, or one that refuses R0 != 0, would close it.
+- Ruling (main session, 2026-12-06): closed for the silicon path. jc_loop --tp3 now refuses a
+  --tp-row-base whose R0/R1 differs from tp3.lm_rows[0] of --emb-manifest / --emb-manifest2 (s4/s5
+  pass both). Without manifests (host rows) it is still unchecked, as the pinned test shows.
+  Tests test_row_base_refused_against_the_images_split (both dies), positive control, and the
+  r2 images' lm_rows; teeth: the refusal tests fail on the previous jc_loop.py.
 - Open: two-die --row-src gather (the on-card EMBEDDING gather) under --tp3 is still only tested
   for its refusal (jc_sim_broker --loop-gather takes one die); jc_ctxtest --tp3 runs host rows.
