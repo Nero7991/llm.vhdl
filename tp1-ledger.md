@@ -1874,3 +1874,42 @@ unexpected endpoint's source named.
   returned (21 / 13 GiB), from the same snapshot.
 - Note: part 3 P5b's declared text says "and VALUE", measured VALUE PASS; only the first word is
   compared, so the row is AS_DECLARED; the free text overstates it.
+
+## 2026-12-06 (emb-gather2 agent): the on-card EMBEDDING gather on both dies under --tp3, simulated
+- Closes the "Open" line of the argx-gather entry: `jc_loop --tp3 --row-src gather --emb-manifest
+  <die 0> --emb-manifest2 <die 1>` (what s4_first_tokens.sh and s5_ctxtest.sh run) is now tested end
+  to end on the rig, not only for its refusal.
+- Model: jc_sim_broker `--loop-gather DIE:MV4I:BASE` is repeatable, one per die: each die's loop
+  model serves pl_embed_mv4i rows of its token (prompt id, then the MERGED fed-back id) only while the
+  host-written EMB_BASE equals ITS OWN placed base, else GATHER_ERR (the existing single-die model;
+  rtl/embed_gather.vhd reads the whole table at EMB_BASE). At client close each gathering die logs
+  `D gather rows=N emb_base=0xB want=0xW` (rows reset at START).
+- Test (tools/jc/test_jc_loop_tp3.py test_tp3_emb_gather_on_both_dies_equals_the_references; 9B
+  table, sim n_embd 4096, split 120,960, bases = the r2 images' hbm.emb_gather.base 0x10f30c000 /
+  0x10faec000, prompt with the table's first and last rows, 16 ids). ORACLE: ids equal (1) run_prompt
+  on ONE unsplit card with host rows (server/embed_mv4i.c; no split, exchange, loop or gather) and
+  (2) the same --tp3 rig with --row-src host --mv4i (rows from tools/embed_gather.py, which pushed
+  rows: control non-empty). Plus: no ROW_DATA write in the gather run, each die gathered 20 rows at
+  its own base (A 0x10f30c000, B 0x10faec000), and both dies merged 16 times (peer wins 7 / 9).
+- MUTATION TABLE (scratch/tp1/embgather2/mutate.py, mutate.log; files sha1-checked equal after):
+  M1 die 1 given die 0's base (jc_loop decode_tp3 `two = False`) KILLED (GATHER_ERR, no DONE);
+  M2 gather row tok^1 (model) KILLED (ids differ from position 0); M2b generation row g+1 (model)
+  KILLED (ids differ from index 1); M3 local index fed back to the gather, g - ROW_BASE (model)
+  KILLED (run fails); M4 attribution control, M1 with the model's base refusal off: ids EQUAL the
+  reference (both dies hold the same table, as the r2 images do), killed only by the per-die
+  emb_base check. So the ids oracle alone does not see a wrong base; the base check does.
+- DEFECT (host, fixed): tools/jc/jc_loop.py decode_tp3 (`two = bool(a.emb_manifest2) or ...`, :984 before this commit)
+  silently wrote die 0's EMB_BASE to die 1 when --tp3 --row-src gather had --emb-manifest without
+  --emb-manifest2. The r2 images place the table at different bases, so on silicon die 1 would read
+  its HBM at die 0's offset. Now refused at argument time (rc 2) for the manifest case; --emb-base
+  alone still applies one explicit address to both. Tests: test_tp3_emb_manifest_without_die1s_is_refused
+  (fails on the previous jc_loop: rc 1, it went on to the socket) and
+  test_tp3_emb_gather_old_fallback_puts_die0s_base_on_die1 (the hazard on the rig: GATHER_ERR on B).
+  s4/s5 pass both manifests, so they were not affected.
+- s4/s5 wiring (read, not edited): s4's LP and s5's JC_LOOP_ARGS give --die A with MAN0 (die 0,
+  lm_rows 0) and --die2 B with MAN1 (die 1, lm_rows 120960), TP_ROW_BASE 0,120960: consistent, and
+  the exact s4 line against the r2 manifests passes jc_loop's argument checks offline. --mv4i under
+  gather is unused. The saved s5_ctxtest*.dryrun.txt in the prep dir predate r2 (they name the
+  non-r2 -emb manifests); env_tp3.sh names r2, so a fresh dry-run will differ.
+- Pytest: tools/jc + hw/jc/host + server/tests/test_run_prompt_jc.py + test_llmvhdl_server_gather.py
+  1081 passed.

@@ -8,7 +8,7 @@
  *                 [--loop-down-every K] [--loop-swallow-every K] [--loop-lose-silent N]
  *                 [--loop-link-dead SLOW|stuck]]
  *                  [--loop-fail DIE:POS:REASON] [--fail-wr DIE:OFF:NTH:MODE[:TIMES]]
- *                  [--loop-gather DIE:MV4I:BASE]]
+ *                  [--loop-gather DIE:MV4I:BASE]...]
  *                 [--shape 27b] [--step-model DIE:FILE]
  *
  * Serves the broker's JSON-lines protocol (the subset fk33_transport_jc.c
@@ -121,6 +121,10 @@
  * CAPS and accepts ROW_SRC 0: each position's row is server/embed_mv4i.c's pl_embed_mv4i of
  * that position's token, served only while the host-written EMB_BASE equals BASE (a wrong
  * base stops the model with GATHER_ERR). Lets tools/jc/jc_loop.py --row-src gather be tested.
+ * Repeatable, one per die (2026-12-06): under --tp3-split each die gathers from its OWN table base,
+ * as each TP phase 3 image places it (tools/emb_gather_place.py, hbm.emb_gather.base differs per
+ * die), so a host that writes die 0's base to die 1 stops die 1 with GATHER_ERR. At client close
+ * each gathering die logs `D gather rows=N emb_base=0xB want=0xW` (rows served this run).
  *
  * TP PHASE 3's ARGX GATHER (--tp3-split A,B:SPLIT, 2026-12-06; needs --loop). Die A's card holds
  * LM head rows [0, SPLIT) and die B's [SPLIT, n_vocab) (fk33_sim_opts lm_lo/lm_hi; ARGMAX reads the
@@ -520,8 +524,9 @@ int main(int argc, char **argv)
     int ls, i;
     int loop_on = 0, loop_cont = 0;
     const char *loop_pair = NULL;
-    char lg_die[16] = "", lg_path[512] = "";
-    long long lg_base = 0;
+    char lg_die[MAX_DIES][16], lg_path[MAX_DIES][512];
+    long long lg_base[MAX_DIES];
+    int n_lg = 0;
     unsigned long loop_drop = 0, loop_drop_every = 0;
     unsigned long loop_down_every = 0, loop_swallow_every = 0, loop_lose_silent = 0;
     const char *loop_link_dead = NULL;
@@ -587,9 +592,11 @@ int main(int argc, char **argv)
             }
         }
         else if (!strcmp(argv[i], "--loop-gather")) {
-            if (sscanf(argv[i + 1], "%15[^:]:%511[^:]:%lli", lg_die, lg_path, &lg_base) != 3) {
-                fprintf(stderr, "jc_sim_broker: --loop-gather DIE:MV4I:BASE\n"); return 2;
+            if (n_lg >= MAX_DIES
+                || sscanf(argv[i + 1], "%15[^:]:%511[^:]:%lli", lg_die[n_lg], lg_path[n_lg], &lg_base[n_lg]) != 3) {
+                fprintf(stderr, "jc_sim_broker: --loop-gather DIE:MV4I:BASE (at most one per die)\n"); return 2;
             }
+            n_lg++;
         }
         else if (!strcmp(argv[i], "--loop-drop")) loop_drop = strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--loop-drop-every")) loop_drop_every = strtoul(argv[i + 1], NULL, 10);
@@ -725,13 +732,17 @@ int main(int argc, char **argv)
             if (ia < 0 || ib < 0) { fprintf(stderr, "jc_sim_broker: --tp3-split names an unknown die\n"); return 2; }
             jc_loop_tp3(g_loop[ia], g_loop[ib]);
         }
-        if (lg_die[0]) {
-            int k, hit = 0;
+        for (i = 0; i < n_lg; i++) {
+            int k, hit = 0, j;
+            for (j = 0; j < i; j++)
+                if (!strcmp(lg_die[j], lg_die[i])) {
+                    fprintf(stderr, "jc_sim_broker: --loop-gather names die %s twice\n", lg_die[i]); return 2;
+                }
             for (k = 0; k < g_ndies; k++)
-                if (!strcmp(g_name[k], lg_die)) {
-                    if (jc_loop_gather(g_loop[k], lg_path, (uint64_t)lg_base)) {
+                if (!strcmp(g_name[k], lg_die[i])) {
+                    if (jc_loop_gather(g_loop[k], lg_path[i], (uint64_t)lg_base[i])) {
                         fprintf(stderr, "jc_sim_broker: --loop-gather: cannot open %s at n_embd %d\n",
-                                lg_path, shape27 ? 5120 : 4096);
+                                lg_path[i], shape27 ? 5120 : 4096);
                         return 2;
                     }
                     hit = 1;
@@ -798,6 +809,13 @@ int main(int argc, char **argv)
                 jc_loop_argx_counts(g_loop[i], &m, &w);
                 fprintf(g_log, "%s argx merges=%u peer_wins=%u\n", g_name[i], m, w);
             }
+        for (i = 0; i < g_ndies; i++) {
+            uint32_t rows = 0;
+            uint64_t eb = 0, ew = 0;
+            if (g_loop[i] && !jc_loop_gather_counts(g_loop[i], &rows, &eb, &ew))
+                fprintf(g_log, "%s gather rows=%u emb_base=%#llx want=%#llx\n", g_name[i], rows,
+                        (unsigned long long)eb, (unsigned long long)ew);
+        }
         fprintf(g_log, "- client closed\n");
         fflush(g_log);
     }

@@ -72,8 +72,10 @@ def tp3_run(extra=(), pages_kw=None, proxy_kw=None, prompt=PROMPT, max_new=MAX_N
                 setup(pages, px)
             ids_out = os.path.join(work, "ids.txt")
             cmd = [sys.executable, os.path.join(HERE, "jc_loop.py"), "--sock", px.path, "--die", "A", "--die2", "B",
-                   "--prompt", os.path.join(work, "p.txt"), "--max-new", str(max_new), "--synthetic",
+                   "--prompt", os.path.join(work, "p.txt"), "--max-new", str(max_new),
                    "--ids-out", ids_out, "--timeout-s", "120", "--tp3"] + list(extra)
+            if "--mv4i" not in extra:            # host rows from the real table, else synthetic
+                cmd += ["--synthetic"]
             if "--tp-row-base" not in extra and "--no-row-base" not in extra:
                 cmd += ["--tp-row-base", "0,120960"]
             cmd = [c for c in cmd if c != "--no-row-base"]
@@ -335,3 +337,119 @@ def test_real_tp3_images_record_the_split_jc_loop_checks():
         if not os.path.exists(m):
             pytest.skip("no tp3 images on this box")
         assert json.load(open(m))["tp3"]["lm_rows"][0] == r0
+
+
+# ------------------------------------------- the on-card EMBEDDING gather on both dies (2026-12-06)
+# s4_first_tokens.sh / s5_ctxtest.sh run `jc_loop --tp3 --row-src gather --emb-manifest <die 0>
+# --emb-manifest2 <die 1>`: each die's embed_gather reads its token's row from the table that
+# tools/emb_gather_place.py placed in THAT die's HBM, at that image's hbm.emb_gather.base (the r2
+# images' bases differ). The broker's --loop-gather, once per die, gives each die's loop model the
+# table and the base it was placed at; a die whose host-written EMB_BASE is not its own base stops
+# with GATHER_ERR. ORACLE: the ids must equal (1) run_prompt on ONE unsplit card with host rows
+# from server/embed_mv4i.c (no split, no exchange, no loop, no gather) and (2) the same --tp3 rig
+# with --row-src host --mv4i (rows from tools/embed_gather.py, Python, a second implementation of
+# the row lookup). Needs the real 9B table (the sim's n_embd 4096). NO HARDWARE.
+MV4I9 = "/mnt/storage/llama-models/qwen35-9b-mv4i/token_embd.weight.mv4i"
+EMB_B0, EMB_B1 = 4549820416, 4558077952     # the r2 images' hbm.emb_gather.base, die 0 and die 1
+GPROMPT = [9707, 11, 1879, 0, 248319]       # includes the table's first and last rows
+need_mv4i = pytest.mark.skipif(not os.path.exists(MV4I9), reason="no 9B mv4i table on this host")
+
+
+def emb_manifests(d, b0=EMB_B0, b1=EMB_B1):
+    ms = []
+    for i, (lr, b) in enumerate((((0, SPLIT), b0), ((SPLIT, 248320), b1))):
+        m = os.path.join(str(d), "emb_m%d.json" % i)
+        with open(m, "w") as f:
+            json.dump({"tp3": {"die": i, "lm_rows": list(lr)}, "hbm": {"emb_gather": {"base": b}}}, f)
+        ms.append(m)
+    return ms
+
+
+def emb_gather_run(ms, extra=(), gathers=((("A", EMB_B0)), ("B", EMB_B1))):
+    bx = ["--tp3-split", "A,B:%d" % SPLIT]
+    for die, b in gathers:
+        bx += ["--loop-gather", "%s:%s:%#x" % (die, MV4I9, b)]
+    return tp3_run(["--tp-row-base", "0,%d" % SPLIT, "--row-src", "gather", "--emb-manifest", ms[0],
+                    "--emb-manifest2", ms[1]] + list(extra), proxy_kw=dict(tp_split=True),
+                   broker_extra=bx, prompt=GPROMPT, max_new=GMAX)
+
+
+def gather_lines(log):
+    """{die: (rows, emb_base, want)} from the broker's last client-close lines."""
+    return {d: (int(r), int(b, 16), int(w, 16))
+            for d, r, b, w in re.findall(r"^(\w+) gather rows=(\d+) emb_base=(0x[0-9a-f]+|0) want=(0x[0-9a-f]+|0)$",
+                                         log, re.M)}
+
+
+def row_data_writes(log):
+    return sum(1 for l in log.splitlines() if " wrn " in l and "0x20054" in l.lower())
+
+
+@pytest.fixture(scope="module")
+def ref_emb(ref):
+    """run_prompt on ONE unsplit card, rows from the real table (host side, server/embed_mv4i.c)."""
+    with tempfile.TemporaryDirectory(dir=TL.SCRATCH) as work:
+        GV.write_programs(work)
+        r, _ = GV.run_case(work, GPROMPT, GMAX, -1, False, MV4I9)
+    assert len(r) == GMAX
+    lo, hi = sum(1 for x in r if x < SPLIT), sum(1 for x in r if x >= SPLIT)
+    assert lo and hi, "the reference never crosses the split (%r)" % r
+    return r
+
+
+@need_mv4i
+def test_tp3_emb_gather_on_both_dies_equals_the_references(ref_emb, tmp_path):
+    ms = emb_manifests(tmp_path)
+    g = emb_gather_run(ms)
+    assert g.rc == 0 and g.last.startswith("JCLOOP_DONE ids=%d " % GMAX) and "tp3=ok" in g.last, g.stdout
+    # the output oracle, reference 1: one unsplit card, host rows, no loop
+    assert g.ids == ref_emb, (g.ids, ref_emb)
+    # reference 2: the same tp3 rig, rows pushed by the host from tools/embed_gather.py
+    h = tp3_run(["--tp-row-base", "0,%d" % SPLIT, "--row-src", "host", "--mv4i", MV4I9],
+                proxy_kw=dict(tp_split=True), broker_extra=["--tp3-split", "A,B:%d" % SPLIT],
+                prompt=GPROMPT, max_new=GMAX)
+    assert h.rc == 0 and h.ids == ref_emb, h.stdout
+    assert row_data_writes(h.log) > 0, "the host-row control pushed no row: the comparison is empty"
+    # every row on both dies came from the gather (none pushed), each die from ITS OWN base
+    assert row_data_writes(g.log) == 0, "the gather run pushed rows"
+    rows = len(GPROMPT) + GMAX - 1
+    assert gather_lines(g.log_end) == {"A": (rows, EMB_B0, EMB_B0), "B": (rows, EMB_B1, EMB_B1)}, g.log_end
+    assert "die A row source gather, EMB_BASE %#x" % EMB_B0 in g.stdout, g.stdout
+    assert "die B row source gather, EMB_BASE %#x" % EMB_B1 in g.stdout, g.stdout
+    # the exchange decided tokens on both dies (the split is live, not bypassed)
+    c = argx_counts(g.log_end)
+    assert c["A"] == (GMAX, sum(1 for x in ref_emb if x >= SPLIT)), c
+    assert c["B"] == (GMAX, sum(1 for x in ref_emb if x < SPLIT)), c
+
+
+@need_mv4i
+def test_tp3_emb_gather_die1_on_die0s_base_stops_with_gather_err(tmp_path):
+    """Die 1's manifest naming die 0's base: die B's gather reads the wrong place and stops."""
+    ms = emb_manifests(tmp_path, b1=EMB_B0)
+    g = emb_gather_run(ms)
+    assert g.rc == 1 and g.last.startswith("JCLOOP_FAIL") and "GATHER_ERR" in g.last, g.stdout
+    assert g.ids is None
+
+
+def test_tp3_emb_manifest_without_die1s_is_refused(tmp_path):
+    """--emb-manifest is die 0's image record; die 1's table sits at ITS image's base (the r2 bases
+    differ). Without --emb-manifest2 jc_loop used to write die 0's base to die 1 as well."""
+    cmd = [c for c in _rowbase_cmd(tmp_path, "0,%d" % SPLIT)]
+    i = cmd.index("--emb-manifest2")
+    del cmd[i:i + 2]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "--emb-manifest2" in r.stderr and "die 1" in r.stderr, r.stderr
+
+
+@need_mv4i
+def test_tp3_emb_gather_old_fallback_puts_die0s_base_on_die1(tmp_path):
+    """What the refusal above prevents, on the rig: --emb-base alone (the fallback still allowed for
+    an explicit address) writes die 0's base to both dies; with the r2 images' per-die bases die B's
+    gather stops with GATHER_ERR (on silicon it would read die 1's HBM at die 0's offset)."""
+    ms = emb_manifests(tmp_path)
+    g = tp3_run(["--tp-row-base", "0,%d" % SPLIT, "--row-src", "gather", "--emb-base", hex(EMB_B0)],
+                proxy_kw=dict(tp_split=True), prompt=GPROMPT, max_new=GMAX,
+                broker_extra=["--tp3-split", "A,B:%d" % SPLIT, "--loop-gather", "A:%s:%#x" % (MV4I9, EMB_B0),
+                              "--loop-gather", "B:%s:%#x" % (MV4I9, EMB_B1)])
+    assert g.rc == 1 and "GATHER_ERR" in g.last, g.stdout
+    assert "die B row source gather, EMB_BASE %#x" % EMB_B0 in g.stdout, g.stdout

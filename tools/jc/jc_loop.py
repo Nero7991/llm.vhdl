@@ -101,6 +101,8 @@ bit 19 HOST_WROTE is set (a host-path seam write since the last START; this tool
 --tp3 --tp-row-base R0,R1 [--tp-ab-mask 0xF] [--tp-ba-mask 0xF] [--tp-epoch E] [--tp-t-hb-us 2]
       [--tp-t-rto-us 20] [--tp-t-fatal-us 100000] [--tp-base 0x30000] [--tp3-json PATH]
       [--emb-base2 ADDR | --emb-manifest2 M]
+(--row-src gather: die 1's table base is --emb-base2 or --emb-manifest2's hbm.emb_gather.base; with
+--emb-base alone both dies get that base; --emb-manifest without die 1's source is refused.)
 (2026-12-05, TP phase 3, plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md D4 and Task 9;
 pair only): both dies run the WHOLE token in ROLE_SINGLE on the same prompt (each embeds every
 token itself; tok_loop HAS_LINK false), and the TP link cell (rtl/jc_tp_top.vhd's page at
@@ -1289,6 +1291,11 @@ def main(argv=None):
             if lr is not None and int(lr[0]) != a.tp_row_base[i]:
                 ap.error("--tp-row-base R%d=%d but %s tp3.lm_rows starts at %d (the image's LM split)"
                          % (i, a.tp_row_base[i], m, int(lr[0])))
+        # an --emb-manifest is die 0's image record; die 1's table is at ITS image's base (the r2
+        # images' hbm.emb_gather.base differ), so die 0's is never assumed for die 1 from a manifest
+        if a.row_src == "gather" and a.emb_manifest and not a.emb_manifest2 and a.emb_base2 is None:
+            ap.error("--tp3 --emb-manifest is die 0's image: give die 1's with --emb-manifest2 "
+                     "(each image places its own embedding table)")
         for m in ("tp_ab_mask", "tp_ba_mask"):
             if not 0 < getattr(a, m) < 256:
                 ap.error("--%s must enable at least one lane" % m.replace("_", "-"))

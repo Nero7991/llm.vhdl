@@ -191,7 +191,7 @@ static int start(jc_loop *L, int cont)
   L->pos = L->p0; L->n_gen = 0; L->reason = 0; L->out_ack = 0; L->next_v = 0; L->qn = 0;
   L->has_held = 0; L->consumed = 0; L->frames_sent = L->frames_good = L->crc_fails = L->resends = 0;
   L->cleared = 0; L->seqpos_bad = 0; L->overruns = 0; L->last_arg = 0; L->link_downs = 0; L->sent_all = 0;
-  L->down = 0; L->lnk_sticky = 0;
+  L->down = 0; L->lnk_sticky = 0; L->gathers = 0;
   L->credit = 0;                   /* tok_loop_regs.vhd:111 clears LINK_CREDIT on a START that takes */
   /* tok_loop_fsm latches the configuration at START; a write mid-run is not used until the
    * next one (tb_tok_loop_faults F12), so a running die ignores a new client's setup */
@@ -411,5 +411,12 @@ int jc_loop_gather(jc_loop *L, const char *mv4i, uint64_t base)
   if (pl_embed_mv4i_open(mv4i, PL_EMBED_RECIPE_WIDE, &L->emb)) return -1;
   if (pl_embed_mv4i_n_embd(L->emb) != (int)L->n) return -1;
   L->emb_want = base;
+  return 0;
+}
+
+int jc_loop_gather_counts(const jc_loop *L, uint32_t *rows, uint64_t *emb_base, uint64_t *want)
+{
+  if (!L->emb) return -1;
+  *rows = L->gathers; *emb_base = L->emb_base; *want = L->emb_want;
   return 0;
 }
