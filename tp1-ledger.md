@@ -1289,3 +1289,84 @@ THIS AGENT'S CHANGES (no RTL change; no check weakened):
   PAIR3_GATE PASS, RES3_CHECK_PASS die 0 and die 1 (16 adds each, 0 wrong), flipped-capture control
   FAILS, TP1_PAIR_PASS.
 - OPEN: P6 / T1 remain SURVIVED under the main session's ruling (revisit under Task 8 / S2).
+
+## 2026-12-05: TP phase 3 Task 10, the elaboration rows
+
+- Card generics READ FROM THE GENERATORS, not the plan: `gen_jc_card.py --emit-to` under JC_CLK_CORE_MHZ=125
+  and jccard_tp1b's levers (A tiled/split/levers, B levers NB_ENG 1, SWG, NORM, BW, CW, AH, BG, SYSMON)
+  plus JC_TP_LEVERS=1 JC_TP_LINK=1, from git archive 0a5e1a5f into
+  /mnt/storage/fk33_builds/scratch/tp1/t10/gen_scratch (outputs in t10/gen_out).  fk33_card.vhd's
+  fk33_llama_top map = the existing TPCARD string + TP_RES3, TP_LINK, A_N_JOBS 612, C_QKN_IMAGE
+  qkn_27b.hex (no TP_EMU, REGMAX unbound = region_max(TP2) = 8704, which TPCARD passes explicitly).
+  The BD's `tpl` cell: jc_tp_top CONFIG.CLK_MHZ 125, CONFIG.GADDR_W 11, the rest at its defaults.
+- Rows added to sim/elab_check_run.sh: d_tp3 (the card's map above), d_tp3_emu (the same + TP_EMU, must
+  FAIL), l_tpcl (tp_card_link 4x4, CYC_PER_US 125, TPNG 640, CHUNK 256, N_EXCH 128, LFIFO 64, RX 512,
+  LANE_FLIGHT 256, DN_WIN_US 10, KEY_W 25), l_tpcl_rxshort (RX 256, must FAIL), j_tptop (jc_tp_top at the
+  BD's CONFIG, others bound at their defaults), q_endhold (seq_desc_fetch with END_HOLD at the values
+  d_tp3's own `Parameter ... bound to` lines show for u_fetch: NREG 14, EPOCH_W 4, NUNIT 5, NSUB_MAX
+  64, STEP_W 11, WDOG_LIMIT 4000000, STRICT_PROTO true).
+- Harness: row_refusal() anchors a `fail` row on its refusal.  The row is FAIL only if the Vivado log has
+  `^ERROR: [Synth 8-11323] assigned value '<v>' out of range [.../rtl/<file>:<line>]$` with <line> the
+  one declaration of the named constant in THAT tree, else FAIL_OTHER, which matches no expectation.
+  Other fail rows keep the old rule.  EC_MSGLIMIT (Vivado's per-id message limit; used 100000 here),
+  EC_TIMEOUT (kills the row's own scope by cgroup.procs, row reads NORESULT), and an
+  ELABCLASS_CAP_READBACK line (memory.high of the row's scope).  All three are inert when unset.
+- MEASURED (Vivado 2023.2, `synth_design -rtl`, MemoryHigh 11G, cap read back 11811160064 on every row,
+  one Vivado on the box, gated on /proc/PID/exe presence; peak 5.7 GB, no swap on any row):
+  tree1 = git archive 0a5e1a5f (t10/tree1/out2a, out3, out_b1):
+    d_tp3          PASS  85 s 5709 MB  (Parameter TP_LINK 1, TP_RES3 1, A_N_JOBS 612; END_HOLD 1 on u_fetch)
+    d_tp3_emu      FAIL  as expected, anchored:
+                   ELABCLASS_REFUSAL row=d_tp3_emu anchored at rtl/fk33_llama_top.vhd:3678 (bad_tp_link_with_emu)
+                   (the only other ERROR is the Synth 8-285 "failed synthesizing module" it causes)
+    d_tp           PASS  81 s 5523 MB  (control for the warning diff, same tree)
+    q_endhold      PASS  28 s (Parameter END_HOLD 1)
+    l_tpcl_rxshort FAIL  as expected, anchored at rtl/tp_card_link.vhd:210 (CHK_RX): assigned value '1'
+    l_tpcl         NO RESULT: 50 min (-rtl, stopped), 604 s (-rtl, EC_TIMEOUT), 29 min (full mode,
+                   stopped), one CPU, 3.1-4.2 GB, no log line after tp_link's last Synth 8-6014.  This is
+                   Task 8's tp_link elaboration stall (docs/debugging/2026-12-05_tp-link-vivado-elaboration-stall.md:
+                   the dynamic-index ck_tmr clears; Synth 8-11357 on rxram_reg 720,896 / txram_reg 655,360
+                   registers, in this log too), present at HEAD 0a5e1a5f.
+  tree2 = 0a5e1a5f + Task 8's STAGED rtl/tp_link.vhd (blob 8e521dd3) and rtl/tp_card_link.vhd (blob
+  ab20b0b4), working tree equal to the index (t10/tree2/out):
+    l_tpcl_rxshort FAIL  as expected, anchored at rtl/tp_card_link.vhd:210 (CHK_RX)
+    l_tpcl         PASS  33 s 2682 MB (CYC_PER_US 125, RX_LFIFO_DEPTH 512 bound), rtl_cells 32461
+    j_tptop        PASS  33 s 2680 MB (CLK_MHZ 125), rtl_cells 32852
+- Warnings.  No Synth 8-3391 and no 8-6859 in any row.  d_tp3 vs d_tp (same tree, path/line-stripped
+  diff): new are five 8-6014 removals (gsmp.gbest.smp_best_reg; gtp.rx_be/rx_wa/rx_wd/rx_we_reg: TP_LINK
+  writes rxm from tpl_rxm_* instead) and one 8-7129, plus two 8-7193 "Integer conversion function is
+  truncating input" at fk33_llama_top.vhd:3622-3623 (`own_v := to_integer(signed(ax_val_r))`, peer_v the
+  same: signed(31 downto 0) into integer, which holds every value, DERIVED, so benign; the unsigned
+  own_i / peer_i lines 3624-3625 are not flagged).  No new memory-class warning in d_tp3.  On tree2,
+  l_tpcl / j_tptop: six 8-4767 "RAM dissolved into registers" each (ck_lane_reg, fl_reg and four
+  unnamed), all small per-chunk / per-lane control arrays in tp_link's main process, and no 8-11357.
+  Whether tp_link's TX and RX pools map to BRAM is not answered by -rtl (it does not map); Task 8's OOC
+  utilization is the measurement.
+- check_elab_rows.py: TEMP_EXEMPT TP_LINK and END_HOLD deleted (d_tp3 now exists; leaving them in is
+  refused: teeth run, the HEAD checker over the new rows prints "TEMP_EXEMPT ... outlived its row" for
+  both).  END_HOLD is accounted by q_endhold, not by d_tp3: the census cannot read `END_HOLD => TP_LINK`;
+  with q_endhold's generics emptied END_HOLD is UNACCOUNTED (teeth run).  OBS (tp_card_link, the floor
+  agent's) was UNACCOUNTED at HEAD (ELABROWS red at 0a5e1a5f): now EXEMPT with the reason.  MEASURED:
+  `ELABROWS PASS: 79 boolean generic names, 53 with an arm no synthesiser has been given, all accounted
+  for (29 elaboration rows, 2 OOC-covered, 14 exempt, 8 on entities nothing instantiates)`, no
+  TEMP_EXEMPT line.
+- Ruling: d_tp3_emu and l_tpcl_rxshort are anchored on the Synth 8-11323 line at the refusal constant's
+  declaration, resolved per tree by name (not a hardcoded line number).  Why: a fail row that passes on
+  ANY failure would pass on a typo.  Cost: rows' constants must stay declared once in their file.
+- Ruling: l_tpcl_rxshort uses RX 256, not the boundary 341.  Why: async_fifo's DEPTH must be a power of
+  two (its header; Vivado ignores the assert), so 341 is not a configuration anyone could build; 256 <
+  342 = 64 + RX_MARGIN 278 at 125 MHz.  Cost: the row does not pin the boundary (the GHDL E8 mutant and
+  CHK_RX's own arithmetic do).
+- Ruling: OBS is exempted, not given a row: bench-only, its one use is a static select of an existing
+  level or zero onto bench ports (tp_card_link.vhd:470-471), no loop or array bound.  l_tpcl does NOT
+  bind OBS=false: the census counts a name in any row as coverage of both arms, so binding false would
+  have hidden the never-synthesised true arm.
+- Ruling: rows were run on Task 8's staged RTL (tree2) rather than waiting for its commit.  Why: at HEAD
+  the tp_card_link rows cannot finish (the stall above).  Cost: l_tpcl / j_tptop are results for blobs
+  8e521dd3 / ab20b0b4; if Task 8 commits different blobs, re-run `EC_ROWS="l_tpcl_rxshort l_tpcl
+  j_tptop"`.
+- Trap hit (mine): I first read l_tpcl's -rtl stall as a -rtl-mode problem and set those rows to full
+  mode; full mode stalled at the same line (29 min).  Withdrawn: the cause is the RTL (Task 8's record),
+  and the rows run in -rtl on the fixed tree in 33 s.  No row_mode is committed.
+- NOT DONE: d_tp3 / d_tp3_emu / q_endhold were not re-run on tree2 (they do not contain tp_link or
+  tp_card_link: llama_top has only the tpl_* ports).  The full table (`elab_check_run.sh` default ROWS)
+  was not run; the default ROWS list does not include any TP row (phase 1's were run by name too).

@@ -77,6 +77,14 @@ puts "ELABCHK_GENERICS tag=$tag gen=\"$gens\""
 puts "ELABCHK_EXTRA tag=$tag extra=\"$extra\""
 
 create_project -in_memory -part $part
+# EC_MSGLIMIT (TP phase 3 Task 10, 2026-12-05): raise Vivado's per-message-id limit (default 100)
+# so a warning class on a new memory cannot hide behind 100 earlier lines of the same id.  Unset
+# (every existing row): the default limit, as before.
+set msglimit [envor EC_MSGLIMIT ""]
+if {$msglimit ne ""} {
+    set_param messaging.defaultLimit $msglimit
+    puts "ELABCHK_MSGLIMIT tag=$tag $msglimit"
+}
 
 # Read the whole rtl directory EXCEPT the other tracks' OOC harness tops.
 # MEASURED by TRACK LEVERCOST: `rtl/ooc_gdnadapt_top.vhd` does not compile at

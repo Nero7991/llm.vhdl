@@ -87,6 +87,14 @@ EXEMPT = {
         'it). Its one use (line 377) is `if HAS_PRB then` in the S_DRAIN arm choosing S_PROBE '
         'or S_STOP: a state transition, no loop bound, no array bound, no port or signal width. '
         'Accounted 2026-12-05 by the tp1 track as a declaration only; jc_pwr_ctl RTL untouched.',
+    'OBS':
+        'tp_card_link (rtl/tp_card_link.vhd:112, the RX depth floor, a680d529..7a9e6291): BENCHES '
+        'ONLY; jc_tp_top does not bind it and no card generator does. Its only uses (lines 470-471) '
+        'are `obs_rx_lvl(..) <= to_unsigned(rx_lvl, 16) when OBS else (others => \'0\')` and the '
+        'same for obs_tx_lvl: a static select between an existing level and zero onto an output '
+        'port. No loop bound, no array bound, no port or signal width. Found UNACCOUNTED by TP '
+        'phase 3 Task 10 (ELABROWS was red at 0a5e1a5f); an exemption, not a row: the true arm is a '
+        'static select onto bench-only ports, and the card never builds it.',
     'TP_SIM_REFILL':
         'llama_top / fk33_llama_top (2026-12-05): SIMULATION-ONLY race stimulus for the TP RX '
         'buffer, set only by sim/tb_llama_top_rxrace.vhd; no card generator binds it. Its uses '
@@ -111,17 +119,11 @@ EXEMPT = {
 # A_X_WIDE all true) and the entries are deleted in the same commit: the check
 # REFUSES a TEMP_EXEMPT entry whose row already exists (see stale_temp below),
 # so they cannot be left in place.
-TEMP_EXEMPT = {
-    # TP phase 3 Task 6 (2026-12-05): llama_top's TP_LINK and the seq_desc_fetch END_HOLD it
-    # drives.  The elaboration row is plan docs/superpowers/plans/2026-12-05-jc-tp-phase3.md
-    # Task 10's `d_tp3` (TP2 shape, TP_RES3, TP_LINK, TP_EMU off, at the card's generics; Vivado
-    # lane), which binds TP_LINK on fk33_llama_top and so END_HOLD below it.
-    'TP_LINK': ({'fk33_llama_top'}, 'd_tp3',
-                'phase 3 Task 6 RTL; the elaboration row is Task 10 (Vivado lane, not run by '
-                'the Task 6 agent: no Vivado while the card build holds the slot)'),
-    'END_HOLD': ({'seq_desc_fetch'}, 'd_tp3',
-                 'driven only by llama_top TP_LINK (END_HOLD => TP_LINK); ends with d_tp3'),
-}
+# TP_LINK (fk33_llama_top) and END_HOLD (seq_desc_fetch) were here from TP phase 3 Task 6
+# (2026-12-05), ending at Task 10's d_tp3.  Task 10 added d_tp3 (TP_LINK on the card top at the
+# card's generics) and q_endhold (seq_desc_fetch with END_HOLD: d_tp3 reaches it only through
+# `END_HOLD => TP_LINK`, a mapping this census does not read), and deleted both entries.
+TEMP_EXEMPT = {}
 
 # Arms whose non-default value IS bound by a `sim/ooc_*.tcl` or `*_run.sh`
 # harness, read out of a literal in the script text.  Kept as an explicit list

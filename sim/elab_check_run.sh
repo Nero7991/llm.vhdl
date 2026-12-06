@@ -131,7 +131,10 @@ row_top() {
     teeth|c_base|c_tree) echo attn_block;;
     v_res3) echo seq_vec_res;;
     s_tpwin|s_tpoff) echo fk33_seam;;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg|d_tp612) echo fk33_llama_top;;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg|d_tp612|d_tp3|d_tp3_emu) echo fk33_llama_top;;
+    l_tpcl|l_tpcl_rxshort) echo tp_card_link;;
+    j_tptop) echo jc_tp_top;;
+    q_endhold) echo seq_desc_fetch;;
     swg_base|swg_w1|swg_w8) echo swiglu_mem;;
     y_ha) echo gdn_y_emit;;
     c_rl3) echo gdn_emit_chain;;
@@ -161,7 +164,7 @@ row_extra() {
   # carry it), read AFTER rtl/ so it replaces the 9B binding.  d_tp_wrongpkg omits it on purpose.
   # j_sm*: the real SYSMONE4 wrapper is not in rtl/ (GHDL has no UNISIM; sim/ holds its model)
   case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612) echo "$ROOT/sim/elab_tp2";;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612|d_tp3|d_tp3_emu) echo "$ROOT/sim/elab_tp2";;
     j_sm|j_smoff|j_sm250|j_smslow|t_tc1|t_tcsm) echo "$ROOT/hw/jc/sysmon/rtl";;
     t_pwr|t_pwrtc) echo "$ROOT/hw/jc/sysmon/rtl";; *) echo "";; esac
 }
@@ -169,7 +172,7 @@ row_extra() {
 # rtl/'s copy (sim/elab_check.tcl).  The TP rows swap the package itself: read after rtl/, an
 # overriding package drops every unit analysed against the first one (MEASURED 2026-12-03).
 row_replace() {
-  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612) echo "model_cfg_pkg.vhd";; *) echo "";; esac
+  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612|d_tp3|d_tp3_emu) echo "model_cfg_pkg.vhd";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
@@ -287,6 +290,30 @@ row_gen() {
     d_tp612)  echo "$TPCARD TP_RES3=true TP_EMU=true A_N_JOBS=612";;
     s_tpwin)  echo "NREG=14 HREG_W=4 HADDR_W=14 REGMAX=8704 STEP_W=11 CAPS_VOCAB=248320 CAPS_EMBD=5120 CAPS_LAYER=64 CAPS_CTX=16384 MAXPOS=16384 CAP_NORM_HBM=1 DESC_WORDS=8192 REL_ENT=1024 CAP_TP=1";;
     s_tpoff)  echo "NREG=14 HREG_W=4 HADDR_W=14 REGMAX=8704 STEP_W=11 CAPS_VOCAB=248320 CAPS_EMBD=5120 CAPS_LAYER=64 CAPS_CTX=16384 MAXPOS=16384 CAP_NORM_HBM=1";;
+    # plan 2026-12-05-jc-tp-phase3 Task 10: the phase 3 card.  d_tp3 is fk33_card.vhd's
+    # fk33_llama_top generic map as gen_fk33_card.py emits it under gen_jc_card.py's JC_TP_LEVERS=1
+    # JC_TP_LINK=1 (with the N2 card's JC_*_LEVERS, clk_core 125; generated 2026-12-05 from
+    # 0a5e1a5f into scratch/tp1/t10/gen_scratch): TPCARD + TP_RES3 TP_LINK A_N_JOBS 612 and the 27B
+    # QK-norm table, TP_EMU off.  It binds TP_LINK on the card top and so END_HOLD => TP_LINK on
+    # seq_desc_fetch below it.  d_tp3_emu MUST FAIL at llama_top's bad_tp_link_with_emu (anchored:
+    # row_refusal); d_tp3 is its attribution control (the same generics without TP_EMU).
+    d_tp3)    echo "$TPCARD TP_RES3=true TP_LINK=true A_N_JOBS=612 C_QKN_IMAGE=$ROOT/gen/qkn_27b.hex";;
+    d_tp3_emu) echo "$TPCARD TP_RES3=true TP_LINK=true TP_EMU=true A_N_JOBS=612 C_QKN_IMAGE=$ROOT/gen/qkn_27b.hex";;
+    # tp_card_link at 4x4 with the card's values: jc_tp_top's map (CLK_MHZ 125 = CYC_PER_US and
+    # GADDR_W 11 from the BD's tpl CONFIG; TPNG 640, CHUNK_BEATS 256, N_EXCH 128, LFIFO_DEPTH 64 at
+    # jc_tp_top's defaults, NCORE 8 / N_TX 4 / N_RX 4 its constants) and tp_card_link's own
+    # defaults for the rest (KEY_W 25, RX_LFIFO_DEPTH 512, LANE_FLIGHT 256, DN_WIN_US 10), bound
+    # explicitly so a changed default cannot move the row.  l_tpcl_rxshort MUST FAIL at CHK_RX:
+    # RX 256 (a power of two, async_fifo's premise) < LFIFO_DEPTH 64 + RX_MARGIN 278 at 125 MHz.
+    l_tpcl)   echo "N_TX=4 N_RX=4 NCORE=8 TPNG=640 CHUNK_BEATS=256 KEY_W=25 CYC_PER_US=125 N_EXCH=128 LFIFO_DEPTH=64 RX_LFIFO_DEPTH=512 LANE_FLIGHT=256 DN_WIN_US=10";;
+    l_tpcl_rxshort) echo "N_TX=4 N_RX=4 NCORE=8 TPNG=640 CHUNK_BEATS=256 KEY_W=25 CYC_PER_US=125 N_EXCH=128 LFIFO_DEPTH=64 RX_LFIFO_DEPTH=256 LANE_FLIGHT=256 DN_WIN_US=10";;
+    # jc_tp_top, the card's module-reference cell `tpl`, at the BD's CONFIG (CLK_MHZ 125,
+    # GADDR_W 11) and its other generics at their defaults, bound explicitly
+    j_tptop)  echo "CLK_MHZ=125 GADDR_W=11 EXP_W=16 TPNG=640 CHUNK_BEATS=256 N_EXCH=128 LFIFO_DEPTH=64";;
+    # seq_desc_fetch alone with END_HOLD (check_elab_rows names END_HOLD on seq_desc_fetch; d_tp3
+    # reaches it only through `END_HOLD => TP_LINK`, which the census cannot read), at the values
+    # llama_top maps at the TP2 card (d_tp3's own `Parameter ... bound to` lines for u_fetch)
+    q_endhold) echo "NREG=14 EPOCH_W=4 NUNIT=5 NSUB_MAX=64 STEP_W=11 WDOG_LIMIT=4000000 STRICT_PROTO=true END_HOLD=true";;
     # 2026-12-03, the token loop's CONTINUE mode (the prompt cache): the loop at the card's
     # geometry (jc_tok_top's generic map) with CONTINUE off (the control) and on, and the
     # card's module-reference top with TOK_CONTINUE on (what JC_TOK_CONT=1 builds)
@@ -310,7 +337,20 @@ row_gen() {
 # passes is as much a result as the other way round: it means the check lost
 # its teeth.
 row_expect() {
-  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit|d_tp_wrongpkg|j_smslow) echo fail;; *) echo pass;; esac
+  case "$1" in teeth|a_xw_untiled|d_bl32|d_bh4|d_bsxnw0|d_normw_nohbm|d_n1bw_nosplit|d_n1cw_nocreal|d_n2bg_nosplit|d_tp_wrongpkg|j_smslow|d_tp3_emu|l_tpcl_rxshort) echo fail;; *) echo pass;; esac
+}
+# THE REFUSAL A `fail` ROW MUST FAIL AT (plan 2026-12-05-jc-tp-phase3 Task 10): "<rtl file>
+# <constant>".  A row with one counts as FAIL only when the Vivado log holds the anchored line
+#   ERROR: [Synth 8-11323] assigned value '<v>' out of range [<...>/rtl/<file>:<line>]
+# where <line> is the one line of <file> in THIS tree declaring that constant.  Any other failure
+# (a syntax error, a missing file, a different check) is FAIL_OTHER, which matches no expectation.
+# Rows without an entry keep the old rule (any failure is a FAIL).
+row_refusal() {
+  case "$1" in
+    d_tp3_emu) echo "fk33_llama_top.vhd bad_tp_link_with_emu";;
+    l_tpcl_rxshort) echo "tp_card_link.vhd CHK_RX";;
+    *) echo "";;
+  esac
 }
 
 ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg j_smoff j_sm j_sm250 j_smslow tl_c0 tl_c1 t_tc1 t_tcsm p_pwr p_pwrgt t_pwr t_pwrtc}"
@@ -381,10 +421,11 @@ for r in $ROWS; do
         vivado -mode batch -nojournal -log "$OUT/vivado_$r.log" -source "$TCL" ) > "$log" 2>&1 &
   fi
   pid=$!
-  cgdir=""; cgpeak="NA"; cgswap="NA"
+  cgdir=""; cgpeak="NA"; cgswap="NA"; tkill=""
   while kill -0 $pid 2>/dev/null; do
     if [ -z "$cgdir" ] && [ -s "$OUT/cgroup_$r.txt" ]; then
       cgdir="/sys/fs/cgroup$(sed -n 's/^0::\(.*\)$/\1/p' "$OUT/cgroup_$r.txt")"
+      echo "ELABCLASS_CAP_READBACK row=$r memory.high=$(cat "$cgdir/memory.high" 2>/dev/null || echo NA)"
     fi
     if [ -n "$cgdir" ]; then
       [ -r "$cgdir/memory.peak" ] && cgpeak=$(cat "$cgdir/memory.peak")
@@ -399,6 +440,18 @@ for r in $ROWS; do
         s=$(cat "$cgdir/memory.swap.current")
         if [ "$cgswap" = "NA" ] || [ "$s" -gt "$cgswap" ]; then cgswap="$s"; fi
       fi
+    fi
+    # EC_TIMEOUT (seconds; TP phase 3 Task 10, 2026-12-05): a row that runs past it is killed
+    # (every process in ITS OWN scope's cgroup.procs, nothing found by name) and reads NORESULT.
+    # MEASURED 2026-12-05: l_tpcl at 0a5e1a5f ran 50 min (-rtl), 604 s (-rtl, this limit) and
+    # 29 min (full) at one CPU with no log line, while the lane's other user waited: the tp_link
+    # elaboration stall (docs/debugging/2026-12-05_tp-link-vivado-elaboration-stall.md).  Unset:
+    # no limit, as before.
+    if [ -n "${EC_TIMEOUT:-}" ] && [ -z "${tkill:-}" ] && [ -n "$cgdir" ] && \
+       [ $(( $(date +%s) - t0 )) -gt "$EC_TIMEOUT" ]; then
+      echo "ELABCLASS_TIMEOUT row=$r after ${EC_TIMEOUT} s: killing the scope's processes"
+      for k in $(cat "$cgdir/cgroup.procs" 2>/dev/null); do kill "$k" 2>/dev/null; done
+      tkill=1
     fi
     sleep 3
   done
@@ -415,9 +468,23 @@ for r in $ROWS; do
   if grep -qE "^ELABCHK_PASS $r\$" "$log"; then v=PASS
   elif grep -qE "^ELABCHK_FAIL $r\$" "$log"; then v=FAIL
   else v=NORESULT; fi
+  refu=$(row_refusal "$r")
+  if [ "$v" = FAIL ] && [ -n "$refu" ]; then
+    rf=${refu% *}; rc_name=${refu#* }
+    rl=$(grep -nE "^[[:space:]]*constant[[:space:]]+$rc_name[[:space:]]*:" "$ROOT/rtl/$rf" | cut -d: -f1)
+    if [ "$(echo "$rl" | grep -c .)" != 1 ]; then
+      echo "ELABCLASS_REFUSAL row=$r constant $rc_name declared $(echo "$rl" | grep -c .) times in rtl/$rf: cannot anchor"
+      v=FAIL_OTHER
+    elif grep -qE "^ERROR: \[Synth 8-11323\] assigned value '-?[0-9]+' out of range \[.*/rtl/$rf:$rl\]\$" "$OUT/vivado_$r.log"; then
+      echo "ELABCLASS_REFUSAL row=$r anchored at rtl/$rf:$rl ($rc_name)"
+    else
+      echo "ELABCLASS_REFUSAL row=$r FAILED but NOT at rtl/$rf:$rl ($rc_name)"
+      v=FAIL_OTHER
+    fi
+  fi
   VERDICT[$r]="$v"; WALL[$r]="$wall"; PEAK[$r]="$cgmb"; SWAP[$r]="$swmb"
   echo "ELABCLASS_ROW row=$r top=$top verdict=$v expect=$exp wall_s=$wall cgroup_peak_mb=$cgmb at_cap=$atcap cgroup_swap_peak_mb=$swmb rc=$vrc"
-  if [ "$v" = FAIL ] || [ "$v" = NORESULT ]; then
+  if [ "$v" = FAIL ] || [ "$v" = FAIL_OTHER ] || [ "$v" = NORESULT ]; then
     grep -E "^ERROR" "$OUT/vivado_$r.log" 2>/dev/null | head -8
   fi
   # A row that does not match its expectation is the only thing that sets rc.
