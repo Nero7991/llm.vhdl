@@ -14,6 +14,13 @@
 --      PMA_INIT raises aur_pma_init only.
 --   5. ROW_BASE drives tpl_row_base; LINK reads the per-core tx_up / rx_up inputs and core_rst_o;
 --      STATUS bit 8 / 9 / 10 and DIV_KEY read tpl_diverge, err_tp, gtg_locked and tpl_div_key.
+--   5b. (2026-12-06, jccard_tp3d link CDC refusal) LINK's tx_up / rx_up are the SYNCHRONISED copies
+--      (registered in core k's own user clock, then two aclk registers), never the raw inputs:
+--      with quad 2's clock (cores 4 and 5) stopped, raising every core's channel_up reaches LINK
+--      for the six running cores and not for 4 / 5 (the raw sampling the card refused shows all
+--      eight); restarting the clock brings them in.  STATUS bit 10 is gtg_locked through a two-aclk
+--      synchroniser: a read issued on the edge after the input changes still sees the old value
+--      (the raw read saw the new one), and a later read the new one.
 --   6. TXPOL (0x048, reset 0): bit k reaches exactly aur<k>_txpol (one-hot walk), through a
 --      synchroniser in core k's OWN user clock: with quad 2's clock (cores 4 and 5) stopped, a write
 --      of all ones moves every other core's pin and not those two; restarting it moves them.  The
@@ -257,8 +264,31 @@ begin
 
     -- 5. LINK reads the cores' channel_up inputs; STATUS / DIV_KEY the card's lines
     tx_up <= x"5A"; rx_up <= x"C3";
-    wait until rising_edge(aclk);
+    settle;
     expect(16#044#, x"0000C35A", "LINK tx_up / rx_up");
+    -- 5b. through each core's synchroniser: quad 2's clock stopped holds cores 4 / 5 at their last value
+    tx_up <= x"00"; rx_up <= x"00";
+    settle;
+    expect(16#044#, x"00000000", "LINK cleared");
+    qrun(2) <= false;
+    settle;
+    tx_up <= x"FF"; rx_up <= x"FF";
+    settle;
+    expect(16#044#, x"0000CFCF", "LINK with quad 2 clock stopped (cores 4, 5 not yet synchronised)");
+    qrun(2) <= true;
+    settle;
+    expect(16#044#, x"0000FFFF", "LINK with quad 2 clock restarted");
+    tx_up <= x"00"; rx_up <= x"00";
+    settle;
+    -- 5c. STATUS bit 10 through the aclk synchroniser (gtg_locked is 1 here)
+    gtg_locked <= '0';
+    wait until rising_edge(aclk);
+    expect(16#034#, x"00000400", "STATUS bit 10 one aclk edge after gtg_locked falls (synchroniser)");
+    settle;
+    expect(16#034#, x"00000000", "STATUS bit 10 after the synchroniser");
+    gtg_locked <= '1';
+    settle;
+    expect(16#034#, x"00000400", "STATUS bit 10 relocked");
     diverge <= '1'; err_tp <= '1'; div_key <= x"00012345";
     wait until rising_edge(aclk);
     expect(16#034#, x"00000700", "STATUS diverge / err_tp / gtg_locked");

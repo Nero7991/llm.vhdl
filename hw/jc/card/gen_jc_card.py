@@ -1288,7 +1288,10 @@ TP_SHARE = (("gt_refclk1_out", "refclk1_in"), ("user_clk_out", "user_clk"),
             ("gt_qpllrefclk_quad*_out", "gt_qpllrefclk_quad*_in"),
             ("gt_qplllock_quad*_out", "gt_qplllock_quad*_in"),
             ("gt_qpllrefclklost_quad*_out", "gt_qpllrefclklost_quad*"))
-# tok's link inputs under HAS_LINK false: tied (user_clk gets init_clk, a running clock)
+# tok's link inputs under HAS_LINK false: tied.  Its user_clk and init_clk take CORE_CLK, tok's own
+# aclk (2026-12-06, jccard_tp3d's link CDC refusal, docs/debugging/2026-12-06_jccard-tp3d-link-cdc.md):
+# on gtgclk/init_clk (as before) jc_tok_top's FIFO pointer synchronisers stayed clocked by a foreign
+# clock and crossed aclk -> init_clk unbounded; on aclk nothing in tok crosses at all.
 TP_TOK_TIES = (("m_axis_tx_tready", 1), ("s_axis_rx_tdata", 64), ("s_axis_rx_tkeep", 8),
                ("s_axis_rx_tlast", 1), ("s_axis_rx_tvalid", 1), ("tx_channel_up", 1),
                ("rx_channel_up", 1), ("gt_pll_lock", 1))
@@ -1316,8 +1319,8 @@ def tp_core_lines(P, mhz, rate):
         "# ---- TP phase 3 (JC_TP_LINK=1): no PP core; tok without its link; tpl and eight cores ----",
         "set_property CONFIG.HAS_LINK {false} [get_bd_cells %s]" % TOK_CELL,
         "jcc_want %s HAS_LINK false" % TOK_CELL,
-        _c("%s/init_clk" % GTG_CELL, "%s/init_clk" % TOK_CELL),
-        _c("%s/init_clk" % GTG_CELL, "%s/user_clk" % TOK_CELL),
+        _c(CORE_CLK, "%s/init_clk" % TOK_CELL),
+        _c(CORE_CLK, "%s/user_clk" % TOK_CELL),
         _c("%s/locked" % GTG_CELL, "%s/gtg_locked" % TOK_CELL),
     ]
     for name, w in TP_TOK_TIES:

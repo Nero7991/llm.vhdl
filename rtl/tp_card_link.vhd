@@ -171,6 +171,12 @@ entity tp_card_link is
     -- counter page
     cp_addr       : in  unsigned(7 downto 0);
     cp_data       : out std_logic_vector(31 downto 0);
+    -- each core's tx / rx channel_up AFTER its synchroniser into clk (s_t / s_r below, the copies
+    -- tp_link sees): for a host register read in clk (rtl/jc_tp_top.vhd LINK).  jccard_tp3d
+    -- (2026-12-06) refused the raw aur_*_up sampled into jc_tp_top's rdata (16 unsynchronised
+    -- crossings); these add no crossing.
+    st_tx_up      : out std_logic_vector(NCORE-1 downto 0);
+    st_rx_up      : out std_logic_vector(NCORE-1 downto 0);
     -- Aurora cores
     aur_tx_clk    : in  std_logic_vector(NCORE-1 downto 0);
     aur_tx_tdata  : out std_logic_vector(NCORE*64-1 downto 0);
@@ -932,6 +938,7 @@ begin
   rxm_we <= rxm_we_r;  rxm_wa <= rxm_wa_r;  rxm_wd <= rxm_wd_r;
   rx_set <= rxset_r;  rx_set_exp <= rxse_r;  rx_set_rcrc <= rxsc_r;
   core_rst_o <= crst_r;
+  st_tx_up <= s_txup;  st_rx_up <= s_rxup;
   running <= run_r;  ready <= rdy_r;
   fatal <= tl_fatal;  peer_abort <= tl_pab;  proto_err <= tl_perr;  ord_err <= tl_oerr;
   wrap_err <= werr_r;  soak_done <= sdone_r;

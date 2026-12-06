@@ -134,3 +134,76 @@ def test_link_audit_extra_allow_is_idlepwr_only():
     assert "set lk_extra {}" in pre
     lt = (here.parent / "link" / "jc_link_timing.tcl").read_text()
     assert "proc jlk_cdc_audit {pre clk_a clk_u {clk_i \"\"} {drop \"\"} {extra {}}} {\n  set ok $extra" in lt
+
+
+# ---- jccard_tp3d (2026-12-06): the 28 endpoints the phase 3 link CDC audit refused ----------------
+# docs/debugging/2026-12-06_jccard-tp3d-link-cdc.md.  The fix is RTL (jc_tp_top's LINK reads
+# tp_card_link's synchronised channel_up; jc_tok_top's link side is silent under HAS_LINK false), NOT
+# an allowed-list change: none of the 28 is a synchroniser first stage of a bounded crossing.  These
+# tests run jlk_tp_cdc_audit's own matching (jlk_tp_allowed + string match, pure Tcl) on the measured
+# endpoint names, so a later widening of the list that would wave them through fails here.
+TP3D_UNEXP = os.path.join(DATA, "jccard_tp3d_link_cdc_unexpected.txt")
+TPL_PRE = "*/jcc_i/tpl/inst/"
+
+
+def _tp_hits(names, tmp_path, extra=()):
+    """For each cell name: 1 if jlk_tp_allowed (plus `extra` patterns) matches it, as the audit does."""
+    script = tmp_path / "tp.tcl"
+    lines = ["source {%s}" % LINK_TCL,
+             "set ok [concat [jlk_tp_allowed {%s}] [list %s]]" % (TPL_PRE, " ".join("{%s}" % e for e in extra))]
+    for n in names:
+        lines.append("set h 0; foreach k $ok { if {[string match $k {%s}]} { set h 1; break } }; "
+                     "puts [list HIT $h {%s}]" % (n, n))
+    script.write_text("\n".join(lines) + "\n")
+    r = subprocess.run(["tclsh", str(script)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return {l.split()[2]: int(l.split()[1]) for l in r.stdout.splitlines() if l.startswith("HIT ")}
+
+
+def _tp3d_names():
+    out = []
+    for l in _read(TP3D_UNEXP).splitlines():
+        if l.startswith("JCLINK_CDC_UNEXPECTED "):
+            out.append(l.split()[1])
+    return out
+
+
+def test_tp3d_testdata_is_the_measured_28():
+    n = _tp3d_names()
+    assert len(n) == 28 and len(set(n)) == 28
+    assert sum(1 for x in n if x.startswith("u_bd/jcc_i/tpl/inst/rdata_reg[")) == 16
+    assert sum(1 for x in n if x.startswith("u_bd/jcc_i/tok/inst/")) == 12
+
+
+def test_tp_audit_list_refuses_every_tp3d_endpoint(tmp_path):
+    hits = _tp_hits(_tp3d_names(), tmp_path)
+    assert len(hits) == 28
+    assert [k for k, v in hits.items() if v] == []
+
+
+def test_tp_audit_list_accepts_its_named_first_stages(tmp_path):
+    # positive control: the matcher is not refusing everything (bracketed generate names, as Vivado
+    # prints them, against the bracket-free globs)
+    good = ["u_bd/jcc_i/tpl/inst/wl/gcore[3].rxf/wp_g_s1_reg[2]",
+            "u_bd/jcc_i/tpl/inst/wl/gcore[0].s_t_reg[0]",
+            "u_bd/jcc_i/tpl/inst/gpol[7].tpol_s_reg[0]",
+            "u_bd/jcc_i/tpl/inst/i_rpb1_reg[5]"]
+    assert all(_tp_hits(good, tmp_path).values())
+
+
+def test_tp_audit_teeth_a_widened_list_would_hide_them(tmp_path):
+    # the mutants the fix must not be: allow-listing rdata (an unsynchronised read mux) or tok's dead
+    # link side.  Each would accept its group, so the refusal above is the list's doing.
+    names = _tp3d_names()
+    h = _tp_hits(names, tmp_path, extra=("%srdata_reg*" % TPL_PRE,))
+    assert sum(h.values()) == 16
+    h = _tp_hits(names, tmp_path, extra=("*/jcc_i/tok/inst/*",))
+    assert sum(h.values()) == 12
+
+
+def test_tp_audit_list_unchanged_by_the_tp3d_fix():
+    lt = _read(LINK_TCL)
+    alw = lt[lt.index("proc jlk_tp_allowed "):lt.index("proc jlk_tp_exc_audit ")]
+    assert "rdata" not in alw and "tok" not in alw
+    bc = _code(_read(BUILD_TCL))
+    assert "set lk_bad [jlk_tp_cdc_audit $CORE_TPL $aclk_clk [jlk_tp_clocks $CORE_TPL] $clk_i]" in bc

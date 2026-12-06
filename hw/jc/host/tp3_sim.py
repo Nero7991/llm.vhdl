@@ -190,7 +190,7 @@ class TpPage:
 
     def status(s):
         v = 0
-        s.lat["gtg_locked"] = s.gtg
+        s.lat["gtg_locked_s"] = s.gtg           # STATUS bit 10: gtg_locked through its aclk synchroniser
         s.lat["wrap_err"] = 1 if s.werr else 0
         for sig, b in s.sb.items():
             if s.lat.get(sig):

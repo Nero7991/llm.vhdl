@@ -146,7 +146,7 @@ row_top() {
     b_x27|b_x27w|b_x27bg) echo gdn_bsplit_x27;;
     j_bg) echo gdn_job_seq;;
     tl_c0|tl_c1) echo tok_loop;;
-    t_tc1|t_tcsm) echo jc_tok_top;;
+    t_tc1|t_tcsm|t_nolink) echo jc_tok_top;;
     p_pwr|p_pwrgt) echo jc_pwr_top;;
     t_pwr|t_pwrtc) echo jc_tok_top;;
     j_sm|j_smoff|j_sm250|j_smslow) echo jc_tok_top;;
@@ -322,6 +322,10 @@ row_gen() {
     t_tc1)    echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 TOK_CONTINUE=true";;
     # both knobs together (the merge of sysmon and pcont): TOK_CONTINUE with the SYSMON window
     t_tcsm)   echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 TOK_CONTINUE=true HAS_SYSMON=true SM_CLK_MHZ=200";;
+    # 2026-12-06, the phase 3 card's tok cell (JC_TP_LINK=1: HAS_LINK false), whose link side is now
+    # silenced by `if HAS_LINK` in its user_clk / init_clk processes and FIFO resets held
+    # (jccard_tp3d's link CDC refusal; docs/debugging/2026-12-06_jccard-tp3d-link-cdc.md)
+    t_nolink) echo "N_EMBD=5120 NLANES=1 HAS_GATHER=true TXPOL_MASK=0 HAS_LINK=false";;
     # 2026-12-03, the idle-power controller (JC_IDLE_PWR=1): its module-reference top at the card's
     # binding (gen_jc_card.py: WIN = VOK_WIN = 1 ms of clk_core at 125 MHz) without and with
     # JC_GT_PD; and the tok cell as JC_IDLE_PWR builds it (it needs JC_SYSMON=1: the VCCINT

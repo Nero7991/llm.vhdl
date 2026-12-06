@@ -23,7 +23,7 @@ SCRATCH = os.path.expanduser("~/regress_scratch")
 # RTL supplies the positions.
 STATUS_SIG = dict(running="running", ready="ready", fatal="fatal", peer_abort="peer_abort",
                   proto_err="proto_err", ord_err="ord_err", wrap_err="wrap_err", soak_done="soak_done",
-                  diverge="tpl_diverge", err_tp="err_tp", gtg_locked="gtg_locked")
+                  diverge="tpl_diverge", err_tp="err_tp", gtg_locked="gtg_locked_s")
 CPS_SIG = dict(running="run_r", ready="rdy_r", fatal="tl_fatal", peer_abort="tl_pab", proto_err="tl_perr",
                ord_err="tl_oerr", cfg_err="cfg_err", role="role_l", soak="soak_l", soak_done="sdone_r",
                tx_idle="tl_tx_idle", wrap_err="werr_r")

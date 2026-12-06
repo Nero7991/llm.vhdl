@@ -2177,6 +2177,16 @@ def test_tp_link_bd_replaces_the_pp_core_with_tpl_and_eight_cores():
     assert tcl.count("create_bd_cell -type module -reference jc_tp_top tpl\n") == 1
     assert "set_property CONFIG.HAS_LINK {false} [get_bd_cells tok]" in tcl
     assert "jcc_want tok HAS_LINK false" in tcl
+    # jccard_tp3d (2026-12-06): tok's user_clk and init_clk on its own aclk (clk_out3), never on the
+    # GTG init_clk, so its dead link side crosses nothing (the PP card keeps both on the link clocks)
+    # (the TP text has a variable-endpoint connect line, so _nets cannot parse it: read the lines)
+    def drv(text, pin):
+        return re.findall(r"^connect_bd_net \[get_bd_pins (\S+)\] \[get_bd_pins %s\]$" % re.escape(pin),
+                          text, re.M)
+    for pin in ("tok/aclk", "tok/user_clk", "tok/init_clk"):
+        assert drv(tcl, pin) == [G.CORE_CLK], (pin, drv(tcl, pin))
+    assert drv(off["tcl"], "tok/user_clk") == ["%s/user_clk_out" % G.AUR_CELL]
+    assert drv(off["tcl"], "tok/init_clk") == ["%s/init_clk" % G.GTG_CELL]
     assert "set_property -dict [list CONFIG.CLK_MHZ {200} CONFIG.GADDR_W {11}] [get_bd_cells tpl]" in tcl
     # each SupportLevel-0 core shares the COMMON and clocks of its quad's SupportLevel-1 core
     for k in range(1, 8, 2):

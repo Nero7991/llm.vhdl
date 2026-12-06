@@ -23,7 +23,8 @@ entity jc_tok_top is
           SM_POR_WAIT : positive := 1048576;
           -- HAS_LINK (2026-12-05, TP phase 3, JC_TP_LINK=1 in gen_jc_card.py): tok_loop's own
           -- generic.  false on a phase 3 card, whose GT channel 0 belongs to the TP link cell
-          -- (rtl/jc_tp_top.vhd); true is every card before it.
+          -- (rtl/jc_tp_top.vhd); true is every card before it.  false also silences the link side
+          -- here (2026-12-06, jccard_tp3d): see "THE LINK SIDE WITHOUT THE LINK" below.
           HAS_LINK : boolean := true);
   port(
     aclk               : in  std_logic;
@@ -107,7 +108,8 @@ entity jc_tok_top is
     init_clk           : in  std_logic;
     aur_reset_pb       : out std_logic;
     aur_pma_init       : out std_logic;
-    aur_tx_polarity    : out std_logic_vector(NLANES-1 downto 0);
+    -- the initial value is the output without the link (HAS_LINK false never assigns it)
+    aur_tx_polarity    : out std_logic_vector(NLANES-1 downto 0) := (others => '0');
     -- the latest VCCINT code of each SLR and its one-cycle strobe (rtl/jc_sysmon_win.vhd
     -- vcc_code / vcc_new; 2026-12-03, the idle-power controller's interlock, JC_IDLE_PWR).
     -- Outputs only; zero without HAS_SYSMON.
@@ -164,7 +166,25 @@ architecture rtl of jc_tok_top is
   signal c_bresp, c_rresp : std_logic_vector(1 downto 0);
   signal c_awvalid, c_awready, c_wvalid, c_wready, c_bvalid, c_bready : std_logic;
   signal c_arvalid, c_arready, c_rvalid, c_rready : std_logic;
+  -- THE LINK SIDE WITHOUT THE LINK (HAS_LINK false; 2026-12-06, docs/debugging/
+  -- 2026-12-06_jccard-tp3d-link-cdc.md).  jccard_tp3d's link CDC audit (MEASURED on its synthesized
+  -- netlist): the phase 3 BD clocked user_clk and init_clk from jc_gtg_clk's init_clk, so this cell's
+  -- synchronisers crossed aclk -> init_clk at 12 endpoints (u_rst_s, u_pol, i_rpb, i_pma, rxf
+  -- rp_g_s1 x7, rxf clr_a_s1) that no phase 3 bound names.  Two changes:
+  --  * here: without the link the user_clk / init_clk registers are never assigned (they keep their
+  --    initial values: the resets out held, polarity 0) and both FIFOs are held in reset on both
+  --    sides.  MEASURED (OOC, user_clk and init_clk on one foreign clock): 11 -> 7 crossings; the 7
+  --    left are rxf's rp_g_s1, whose D stays connected behind the held synchronous reset;
+  --  * gen_jc_card.py tp_core_lines: user_clk and init_clk on tok's own aclk.  This is the one
+  --    that removes every crossing; the first keeps the dead side inert whatever clocks it.
+  -- Not an if-generate: Vivado names an instance in one "<label>.<inst>", which would rename txf /
+  -- rxf on every HAS_LINK card and break the names jc_link_timing.tcl and build_card.tcl bound and
+  -- audit.  HAS_LINK true is unchanged (the reset selects are wires; a delta on a synchronous reset,
+  -- never on a clock).
+  signal f_arst, f_urst : std_logic;
 begin
+  f_arst <= arst  when HAS_LINK else '1';
+  f_urst <= u_rst when HAS_LINK else '1';
   g_nosm : if not HAS_SYSMON generate
     sm_vcc_code <= (others => '0');  sm_vcc_new <= (others => '0');
     c_awaddr <= s_ctl_awaddr;  c_awvalid <= s_ctl_awvalid;  s_ctl_awready <= c_awready;
@@ -240,9 +260,9 @@ begin
   txw <= ltx_l & ltx_d;
   txf : entity work.async_fifo
     generic map(W => DW + 1, DEPTH => 64, FAST_POP => true)
-    port map(wclk => aclk, wrst => arst, w_valid => ltx_v, w_data => txw, w_ready => ltx_r,
+    port map(wclk => aclk, wrst => f_arst, w_valid => ltx_v, w_data => txw, w_ready => ltx_r,
              w_level => open, clr => '0', clr_done => open,
-             rclk => user_clk, rrst => u_rst, q_valid => txq_v, q_data => txq, q_ready => m_axis_tx_tready);
+             rclk => user_clk, rrst => f_urst, q_valid => txq_v, q_data => txq, q_ready => m_axis_tx_tready);
   m_axis_tx_tdata <= txq(DW-1 downto 0);  m_axis_tx_tlast <= txq(DW);
   m_axis_tx_tvalid <= txq_v;              m_axis_tx_tkeep <= (others => '1');
 
@@ -250,9 +270,9 @@ begin
   rxw <= s_axis_rx_tlast & s_axis_rx_tdata;
   rxf : entity work.async_fifo
     generic map(W => DW + 1, DEPTH => 64, FAST_POP => true)
-    port map(wclk => user_clk, wrst => u_rst, w_valid => s_axis_rx_tvalid, w_data => rxw, w_ready => rxw_r,
+    port map(wclk => user_clk, wrst => f_urst, w_valid => s_axis_rx_tvalid, w_data => rxw, w_ready => rxw_r,
              w_level => open, clr => '0', clr_done => open,
-             rclk => aclk, rrst => arst, q_valid => lrx_v, q_data => rxq, q_ready => '1');
+             rclk => aclk, rrst => f_arst, q_valid => lrx_v, q_data => rxq, q_ready => '1');
   lrx_d <= rxq(DW-1 downto 0);  lrx_l <= rxq(DW);
 
   -- user clock domain: reset, overflow flag, TX polarity, the two channel_up levels
@@ -260,14 +280,16 @@ begin
   process(user_clk)
   begin
     if rising_edge(user_clk) then
-      u_rst_s <= u_rst_s(0) & arst;  u_rst <= u_rst_s(1);
-      u_txup <= tx_channel_up;  u_rxup <= rx_channel_up;
-      if u_rst = '1' then ovf_u <= '0';
-      elsif s_axis_rx_tvalid = '1' and rxw_r = '0' then ovf_u <= '1'; end if;
-      for i in 0 to NLANES - 1 loop
-        u_pol(2*i+1) <= u_pol(2*i);  u_pol(2*i) <= link_ctrl(2) xor pol_mask(i);
-        aur_tx_polarity(i) <= u_pol(2*i+1);
-      end loop;
+      if HAS_LINK then
+        u_rst_s <= u_rst_s(0) & arst;  u_rst <= u_rst_s(1);
+        u_txup <= tx_channel_up;  u_rxup <= rx_channel_up;
+        if u_rst = '1' then ovf_u <= '0';
+        elsif s_axis_rx_tvalid = '1' and rxw_r = '0' then ovf_u <= '1'; end if;
+        for i in 0 to NLANES - 1 loop
+          u_pol(2*i+1) <= u_pol(2*i);  u_pol(2*i) <= link_ctrl(2) xor pol_mask(i);
+          aur_tx_polarity(i) <= u_pol(2*i+1);
+        end loop;
+      end if;
     end if;
   end process;
 
@@ -290,9 +312,11 @@ begin
   process(init_clk)
   begin
     if rising_edge(init_clk) then
-      i_rpb <= i_rpb(0) & link_ctrl(0);  i_pma <= i_pma(0) & link_ctrl(1);
-      i_lck <= i_lck(0) & gtg_locked;
-      i_pll <= gt_pll_lock;
+      if HAS_LINK then
+        i_rpb <= i_rpb(0) & link_ctrl(0);  i_pma <= i_pma(0) & link_ctrl(1);
+        i_lck <= i_lck(0) & gtg_locked;
+        i_pll <= gt_pll_lock;
+      end if;
     end if;
   end process;
   aur_reset_pb <= i_rpb(1) or not i_lck(1);
