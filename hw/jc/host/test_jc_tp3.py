@@ -347,6 +347,15 @@ def test_status_names_the_werr_bits_and_overflowed_cores(rig):
     assert rc == 1 and l and "wrap_err(gearbox_incomplete,rx_fifo_overflow)" in l and "rx_fifo_overflow_cores=0x30" in l, out
 
 
+def test_status_rides_out_a_transient_fall(rig):
+    # silicon 2026-12-08 s7f r256: die A ch12 was down at the one LINK read, up at every later one
+    r = rig()
+    r.pages["A"].blip, r.pages["A"].blip_reads = 1 << 6, 2     # role 0 RX lane 0 is core 6
+    rc, out = r.run("status", "--die", "A", "--die2", "B")
+    assert rc == 0 and last(out, "JCTP3_STATUS_OK"), out
+    assert re.search(r"^JCTP3_LINK_OK die=A link=\S+ lanes_from=intent link_reads=3$", out, re.M), out
+
+
 def test_status_lane_down(rig):
     r = rig()
     r.pages["B"].dead = 1 << 0                      # role 1 RX lane 0 is core 0

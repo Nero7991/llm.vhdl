@@ -348,6 +348,15 @@ def snapshot(tp, role=None, with_page=True, intent=None):
                           for k in ("T_HB", "T_RTO", "T_FATAL")})
     lr, lt, lx = intent if intent is not None else (rl, r["TX_EN"], r["RX_EN"])
     out["lanes_missing"] = link_missing(lr, g["n_tx"], g["n_rx"], lt, lx, r["LINK"])
+    out["link_reads"] = 1
+    for k in range(1, LINK_SAMPLES):             # a transient fall is not a down lane (see preflight)
+        if not out["lanes_missing"]:
+            break
+        time.sleep(LINK_GAP_S)
+        r["LINK"] = tp.rd("LINK")
+        out["link_reads"] = k + 1
+        out["lanes_missing"] = link_missing(lr, g["n_tx"], g["n_rx"], lt, lx, r["LINK"])
+    out["regs"]["LINK"], out["link"] = r["LINK"], decode_link(r["LINK"])
     out["lanes_from"] = "intent" if intent is not None else "registers"
     if ver >= 2:
         out["gt"] = {k: decode_gt(r["GT%d" % k]) for k in range(g["ncore"] or 8)}
@@ -572,7 +581,8 @@ def cmd_status(a, br):
                   ",".join(s["lanes_missing"]), s["lanes_from"]))
             bad.append("die %s lanes down: %s" % (n, ",".join(s["lanes_missing"])))
         else:
-            print("JCTP3_LINK_OK die=%s link=%#x lanes_from=%s" % (n, s["regs"]["LINK"], s["lanes_from"]))
+            print("JCTP3_LINK_OK die=%s link=%#x lanes_from=%s link_reads=%d" % (n, s["regs"]["LINK"], s["lanes_from"],
+                  s["link_reads"]))
         if not st["gtg_locked"]:
             bad.append("die %s gtg unlocked" % n)
         r = refusals(s)
