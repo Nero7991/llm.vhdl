@@ -18,7 +18,7 @@ ROOT=${MUT_ROOT:-$HOME/regress_scratch/tpcl}
 RUNROOT=$ROOT/mutate_$(date +%Y%m%d_%H%M%S)_$$
 mkdir -p "$RUNROOT"
 ulimit -s unlimited 2>/dev/null || true
-SRC_PRE="rtl/util_pkg.vhd rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd rtl/async_fifo.vhd rtl/tp_link.vhd"
+SRC_PRE="rtl/util_pkg.vhd rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd rtl/async_fifo.vhd rtl/tp_link.vhd rtl/tp_rx_diag.vhd"
 SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tb_tp_card_link.vhd"
 TB=tb_tp_card_link
 FAIL_RE='\(assertion (error|failure)\)|\(report (error|failure)\)|FAIL'

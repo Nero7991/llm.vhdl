@@ -500,6 +500,11 @@ begin
         ln_crc := (others => LK_CRC_INIT); hb_tmr := (others => (others => '0'));
         hb_due := (others => false); ab_due := (others => false);
         peer_rxup := (others => '1'); ack_req := false; dn_d := (others => '0');
+        -- (jccard_tp3h) every RX lane counts as up at a run's start, as at power-up: a lane down
+        -- across START then counts its fall in the new run (at the first cycle) as well as its bin
+        -- when it returns, so c_rx_falls = sum(c_rx_dnhist) + (lanes down now).  Before, rxup_d kept
+        -- the previous run's last value and such a down was binned without a fall.
+        rxup_d := (others => '1');
         for l in 0 to N_RX-1 loop rx_restart(l); end loop;
         cm_v := (others => false);
         rx_done <= '0'; rx_exp <= (others => '0'); rx_rcrc <= (others => '0');

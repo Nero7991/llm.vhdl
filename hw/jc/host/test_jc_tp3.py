@@ -33,6 +33,7 @@ CPW_SIG = dict(rto="k_rto", hb="k_hb", failover="k_fo", proto="k_pro", third_cu=
                soak_tx="c_stx")
 TXF_SIG = dict(frames="k_txf", data="k_txd", resent="k_txr", acks="k_txa", falls="k_txfl", dn_coinc="c_coinc")
 RXF_SIG = dict(falls="k_rxf", crc="k_rxc", commit="k_rxm", dup="k_rxd", stale="k_rxs", dn_coinc="c_coinc(N_TX+i)")
+DIAG_SIG = dict(hard_err="dg_h", lane_up_falls="dg_l", soft_err_cycles="dg_s", rxbuf_err="dg_r")
 # what each werr bit's setting line sits next to in rtl/tp_card_link.vhd
 WERR_CTX = dict(tap_overrun="oqn < 2", done_without_tap="skey(i2)", gearbox_incomplete="sage(eh) >= 4",
                 arm_overflow="aqn := aqn + 1", free_without_copy="rs_busy(s)", role_changed_running="cfg_role /= role_l",
@@ -92,7 +93,22 @@ def compare(t, m):
         bad.append("word 16")
     if t.CP_WORD["werr"] != 22 or m["cp_22"] != {"werr_bits": (7, 0)}:
         bad.append("word 22")
+    # jccard_tp3h: the GT registers' reset and layout, the lock word, the RX diagnostics range
+    if t.GT_RESET != m["gt_reset"] or not m["gt_layout"]:
+        bad.append("GT reset %r / layout %r" % (m["gt_reset"], m["gt_layout"]))
+    if t.GT_FIELD != dict(txdiff=(0, 5), txpre=(8, 5), txpost=(16, 5), rxlpmen=(24, 1)):
+        bad.append("GT fields")
+    if t.ID_VERSIONS.get(m["id"]) != 2:
+        bad.append("ID version")
+    lk = {"q_fell": t.LOCK_BIT["qpll_fell"], "q_lvl": t.LOCK_BIT["qpll_lvl"],
+          "gtg_fell": t.LOCK_BIT["gtg_fell"], "gtg_lvl": t.LOCK_BIT["gtg_lvl"]}
+    if t.CP_LOCK != 23 or m["cp_23"] != lk:
+        bad.append("word 23 %s" % m["cp_23"])
     rg = m["cp_ranges"]
+    dg = rg.get((t.CP_DIAG, 255))
+    if dg is None or dg["stride"] != t.DIAG_STRIDE or dg["fields"] != dict(enumerate(DIAG_SIG[f] for f in t.DIAG_FIELDS)):
+        bad.append("RX diagnostics range %s" % dg)
+    rg = {k: v for k, v in rg.items() if k != (t.CP_DIAG, 255)}
     want = {(t.CP_EXH, t.CP_EXH + 7): "hist",
             (t.CP_TX, t.CP_RX - 1): "tx", (t.CP_RX, t.CP_DNH - 1): "rx", (t.CP_DNH, t.CP_DNH + 63): "dnh"}
     if set(rg) != set(want):
@@ -667,3 +683,113 @@ def test_no_page_is_named(rig):
     assert rc == 1 and "die B has no TP3 page" in (last(out, "JCTP3_STATUS_BAD") or ""), out
     rc, out = r.run(*soak_args())
     assert rc == 1 and "no TP3 link page" in (last(out, "JCTP3_SOAK_FAIL") or ""), out
+
+
+# ---------------------------------------------------------------- jccard_tp3h
+
+def test_page_addrs_reads_the_falls_last_and_the_diag_only_on_version_2():
+    a2, a1 = T.page_addrs(4, 4), T.page_addrs(4, 4, version=1)
+    fa = T.falls_addrs(4, 4)
+    assert a2[-len(fa):] == fa and a1[-len(fa):] == fa
+    assert all(a in a2[:-len(fa)] for a in fa)                 # read twice: once in place, once last
+    for a in fa:
+        assert max(i for i, x in enumerate(a2) if x == a) > max(i for i, x in enumerate(a2) if 160 <= x < 192)
+    assert 23 in a2 and 23 not in a1
+    assert [x for x in a2 if x >= 224] == list(range(224, 256))
+    assert not any(x >= 224 for x in a1)
+
+
+class _SkewTp:
+    """A page read while the link keeps dropping: every read is one tick; RX lane falls = ticks so far,
+    and the down histogram (bin 0) holds every fall but the one still open."""
+    def __init__(s):
+        s.t = 0
+
+    def page(s, addrs):
+        w = {}
+        for a in addrs:
+            s.t += 1
+            if 96 <= a < 128 and (a - 96) % 8 == 0:
+                w[a] = s.t
+            elif 160 <= a < 192 and (a - 160) % 8 == 0:
+                w[a] = s.t - 1
+            else:
+                w[a] = 0
+        return w
+
+
+def test_the_read_skew_fix_makes_open_non_negative_and_the_old_order_fails():
+    # the fix: falls read again after the bins, so falls >= binned on the same snapshot
+    d = T.decode_page(_SkewTp().page(T.page_addrs(4, 4)), 4, 4, 125, role=0, version=2)
+    assert all(e["open"] >= 0 for e in d["rx_lanes"]), [e["open"] for e in d["rx_lanes"]]
+    # teeth: the pre-tp3h order (falls read once, before the bins) shows binned > falls
+    old = T.page_addrs(4, 4, version=1)[:-len(T.falls_addrs(4, 4))]
+    d = T.decode_page(_SkewTp().page(old), 4, 4, 125, role=0, version=1)
+    assert all(e["open"] < 0 for e in d["rx_lanes"])
+
+
+def test_decode_page_version_2_reads_the_diagnostics_and_locks():
+    w = {23: (0x2 << 0) | (0xD << 8) | (1 << 17)}
+    for k in range(8):
+        for j in range(4):
+            w[224 + 4 * k + j] = 1000 * k + j
+    d = T.decode_page(w, 4, 4, 125, role=0, version=2)
+    assert d["locks"] == dict(qpll_fell=0x2, qpll_lvl=0xD, gtg_fell=0, gtg_lvl=1)
+    assert d["rx_diag"][6] == dict(core=6, hard_err=6000, lane_up_falls=6001, soft_err_cycles=6002, rxbuf_err=6003)
+    # role 0 RX lane 0 is channel 12 = core 6
+    assert d["rx_lanes"][0]["core"] == 6 and d["rx_lanes"][0]["diag"]["lane_up_falls"] == 6001
+    assert "rx_diag" not in T.decode_page(w, 4, 4, 125, role=0, version=1)
+
+
+def test_status_prints_the_diagnostics_and_refuses_a_qpll_low(rig):
+    r = rig()
+    r.pages["A"].page_fixture = dict(r.pages["A"].page_fixture)
+    rc, out = r.run("status", "--die", "A")
+    assert rc == 0, out
+    assert len(re.findall(r"^JCTP3_RXDIAG die=A core=\d ", out, re.M)) == 8
+    assert re.search(r"^JCTP3_LOCKS die=A qpll_lvl=0xf qpll_fell=0x0 gtg_lvl=1 gtg_fell=0$", out, re.M), out
+    assert re.search(r"^JCTP3_RX die=A lane=0 ch=12 core=6 falls=\d+ binned=\d+ open=-?\d+ ", out, re.M), out
+    r.pages["A"].qpll_lvl = 0xB
+    rc, out = r.run("status", "--die", "A")
+    assert rc == 1 and "QPLL unlocked on quads 0x4" in (last(out, "JCTP3_STATUS_BAD") or ""), out
+
+
+def test_gt_reads_writes_one_core_and_asks_for_a_relink_on_rxlpmen(rig):
+    r = rig()
+    rc, out = r.run("gt", "--die", "A")
+    assert rc == 0 and len(re.findall(r"^JCTP3_GT die=A core=\d ch=\d+ txdiff=24 txpre=0 txpost=0 rxlpmen=0 ", out, re.M)) == 8, out
+    assert r.writes() == []
+    rc, out = r.run("gt", "--die", "A", "--cores", "0x8", "--txdiff", "20", "--txpost", "3")
+    assert rc == 0 and "JCTP3_GT_NEEDS_RELINK" not in out, out
+    assert r.pages["A"].gt[3] == 20 | (3 << 16) and r.pages["A"].gt[2] == 0x18 and r.pages["B"].gt[3] == 0x18
+    assert r.writes("A") == [("GT3", 20 | (3 << 16))]
+    rc, out = r.run("gt", "--die", "A", "--die2", "B", "--rxlpmen", "1")
+    assert rc == 0 and last(out, "JCTP3_GT_NEEDS_RELINK"), out
+    assert all(g >> 24 & 1 for p in r.pages.values() for g in p.gt)
+    assert r.pages["A"].gt[3] == 20 | (3 << 16) | (1 << 24)                 # other fields kept
+
+
+def test_gt_refused_on_a_version_1_page_and_while_running(rig):
+    r = rig()
+    r.pages["A"].m = dict(r.pages["A"].m, id=0x54503301)
+    rc, out = r.run("gt", "--die", "A", "--txdiff", "20")
+    assert rc == 1 and "needs version 2" in (last(out, "JCTP3_GT_FAIL") or ""), out
+    assert r.writes() == []
+    # a version 1 page still reads (status), without the diagnostics
+    rc, out = r.run("status", "--die", "A")
+    assert rc == 0 and "JCTP3_RXDIAG" not in out, out
+    r2 = rig(tok_status={"B": 1})
+    rc, out = r2.run("gt", "--die", "B", "--txdiff", "20")
+    assert rc == 1 and "RUNNING" in (last(out, "JCTP3_GT_FAIL") or ""), out
+    assert r2.writes() == []
+
+
+def test_soak_sums_the_diagnostics_per_core(rig, tmp_path):
+    r = rig(pages=("soak", "soak"))
+    for p in r.pages.values():
+        p.page_fixture = dict(p.page_fixture, **{str(224 + 4 * 6 + 1): 5, str(224 + 4 * 7): 2})
+    rc, out = r.run(*soak_args(), "--duration-s", "0", "--json", str(tmp_path / "s.json"))
+    assert rc == 0, out
+    assert re.search(r"^JCTP3_SOAK_RXDIAG die=A core=6 ch=12 hard_err=0 lane_up_falls=5 ", out, re.M), out
+    assert re.search(r"^JCTP3_SOAK_RXDIAG die=B core=7 ch=14 hard_err=2 ", out, re.M), out
+    assert re.search(r"^JCTP3_SOAK_LOCKS die=A qpll_fell_any_run=0x0 gtg_fell_any_run=0$", out, re.M), out

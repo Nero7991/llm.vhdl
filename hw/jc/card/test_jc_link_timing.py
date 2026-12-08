@@ -187,8 +187,23 @@ def test_tp_audit_list_accepts_its_named_first_stages(tmp_path):
     good = ["u_bd/jcc_i/tpl/inst/wl/gcore[3].rxf/wp_g_s1_reg[2]",
             "u_bd/jcc_i/tpl/inst/wl/gcore[0].s_t_reg[0]",
             "u_bd/jcc_i/tpl/inst/gpol[7].tpol_s_reg[0]",
-            "u_bd/jcc_i/tpl/inst/i_rpb1_reg[5]"]
+            "u_bd/jcc_i/tpl/inst/i_rpb1_reg[5]",
+            # jccard_tp3h: the RX diagnostics, the GT settings, the lock flags
+            "u_bd/jcc_i/tpl/inst/wl/gcore[6].u_dg/dg1_reg[17]",
+            "u_bd/jcc_i/tpl/inst/wl/gcore[6].u_dg/rb_s_reg[0]",
+            "u_bd/jcc_i/tpl/inst/gana[2].ana_s1_reg[15]",
+            "u_bd/jcc_i/tpl/inst/wl/gq[3].u_lk/lk_s1_reg",
+            "u_bd/jcc_i/tpl/inst/wl/u_gtgf/lk_s1_reg"]
     assert all(_tp_hits(good, tmp_path).values())
+
+
+def test_tp3h_allowed_list_does_not_wave_through_the_diag_internals(tmp_path):
+    # only the first stages: the uclk counters, the Gray source and the clk-side binary are not
+    bad = ["u_bd/jcc_i/tpl/inst/wl/gcore[6].u_dg/ug_reg[3]",
+           "u_bd/jcc_i/tpl/inst/wl/gcore[6].u_dg/cb_reg[0][3]",
+           "u_bd/jcc_i/tpl/inst/wl/gcore[6].u_dg/ub_reg[1][0]",
+           "u_bd/jcc_i/tpl/inst/r_ana_reg[2][4]"]
+    assert not any(_tp_hits(bad, tmp_path).values())
 
 
 def test_tp_audit_teeth_a_widened_list_would_hide_them(tmp_path):

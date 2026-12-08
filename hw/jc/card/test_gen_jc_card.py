@@ -2380,3 +2380,37 @@ def test_tp_link_stamp_regex_of_build_card_reads_the_real_bds_and_the_unanchored
         return r.stdout.strip()
     assert (run(rx, on), run(rx, off), run(rx, decoy)) == ("1", "0", "0")
     assert run(mut, decoy) == "1"          # the mutant is fooled: the anchor is what refuses it
+
+
+# ---- jccard_tp3h: the GT settings from tpl, the RX diagnostics and the QPLL locks into tpl ----------
+def test_tp3h_gt_settings_and_diagnostics_are_wired_and_not_tied():
+    tcl = _outputs(_TPLON)["tcl"]
+    for k in range(8):
+        for pin, suf in G.TP_GT_DRIVEN:
+            assert "connect_bd_net [get_bd_pins tpl/aur%d_%s] [get_bd_pins aurtp%d/%s]" % (k, suf, k, pin) in tcl
+        for pin, suf in G.TP_DIAG_IN:
+            assert "connect_bd_net [get_bd_pins aurtp%d/%s] [get_bd_pins tpl/aur%d_%s]" % (k, pin, k, suf) in tcl
+    for q in range(4):
+        assert "connect_bd_net [get_bd_pins aurtp%d/gt_qplllock] [get_bd_pins tpl/qpll%d_lock]" % (2 * q, q) in tcl
+    for k in (1, 3, 5, 7):
+        assert "[get_bd_pins aurtp%d/gt_qplllock]" % k not in tcl
+    for pin, _ in G.TP_GT_DRIVEN:
+        assert "tie_tp_%s " % pin not in tcl and "tie_tp_%s\n" % pin not in tcl, pin
+    # the other ties stay
+    assert "create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 tie_tp_gt_rxcdrhold" in tcl
+
+
+def test_tp3h_gt_reset_constants_equal_the_tp3g_ties(tmp_path):
+    assert G.tp_gt_reset_check() == {"gt_txdiffctrl": "11000", "gt_txprecursor": "00000",
+                                     "gt_txpostcursor": "00000", "gt_rxlpmen": "0"}
+    top = _read(os.path.join(REPO, "rtl", "jc_tp_top.vhd"))
+    for old, new in (('TXDIFF_RST  : std_logic_vector(4 downto 0) := "11000"',
+                      'TXDIFF_RST  : std_logic_vector(4 downto 0) := "11001"'),
+                     ("RXLPMEN_RST : std_logic := '0'", "RXLPMEN_RST : std_logic := '1'")):
+        mut = top.replace(old, new, 1)
+        assert mut != top
+        p = tmp_path / "jc_tp_top.vhd"
+        p.write_text(mut)
+        with pytest.raises(SystemExit) as e:
+            G.tp_gt_reset_check(str(p))
+        assert "power-up would differ" in str(e.value)

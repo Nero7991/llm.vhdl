@@ -77,6 +77,13 @@
 -- COUNTER PAGE.  cp_addr -> cp_data one cycle later (registered): tp_link's counters plus the
 -- wrapper's; the map is the `cpage` process below.  Counters reset at `start`.
 --
+-- RX DIAGNOSTICS (jccard_tp3h, docs/superpowers/specs/2026-12-07-jc-tp3h-link-diagnostics.md).  Per
+-- core (rtl/tp_rx_diag.vhd, counted in the core's user clock, Gray-crossed into clk, re-based at
+-- `start`): rx_hard_err rising edges, rx_lane_up falls, rx_soft_err cycles and gt_rxbufstatus(2)
+-- rising edges, on words 224 + 4k + {0, 1, 2, 3}.  Word 23: per quad q the QPLL lock fell since
+-- `start` (bit q, sticky) and its level now (bit 8 + q); the GTG MMCM's LOCKED fell (bit 16) and
+-- its level (bit 17).  Inputs default to the quiet values, so benches need not drive them.
+--
 -- SOAK (cfg_soak at start; S1 runs the link with the engine idle).  The tap, arm, free and ARGX
 -- inputs from llama_top are ignored and the rxm / rx_set outputs held low.  A message source
 -- walks the exchange sequence (ordinals 0..N_EXCH-1 as messages on slots 0/1, ordinal N_EXCH as
@@ -189,6 +196,14 @@ entity tp_card_link is
     aur_rx_tlast  : in  std_logic_vector(NCORE-1 downto 0);
     aur_rx_tvalid : in  std_logic_vector(NCORE-1 downto 0);
     aur_rx_up     : in  std_logic_vector(NCORE-1 downto 0);
+    -- RX DIAGNOSTICS (header): each core's rx_hard_err / rx_soft_err / rx_lane_up in its user clock,
+    -- gt_rxbufstatus(2) in the GT's RX clock; each quad's QPLL lock and the GTG MMCM's LOCKED, no clock
+    aur_rx_herr   : in  std_logic_vector(NCORE-1 downto 0) := (others => '0');
+    aur_rx_serr   : in  std_logic_vector(NCORE-1 downto 0) := (others => '0');
+    aur_rx_lup    : in  std_logic_vector(NCORE-1 downto 0) := (others => '0');
+    aur_rxbuf_err : in  std_logic_vector(NCORE-1 downto 0) := (others => '0');
+    qpll_lock     : in  std_logic_vector((NCORE+1)/2-1 downto 0) := (others => '1');
+    gtg_lock      : in  std_logic := '1';
     -- OBSERVATION ONLY (OBS = true, benches; constant 0 otherwise, nothing to synthesise): each lane
     -- FIFO's registered write-side w_level (used + 4, async_fifo) in its WRITE clock, 16 bits per
     -- core, core k at 16k: RX in aur_rx_clk(k), TX in clk.  No synchroniser: never use on a card.
@@ -216,7 +231,8 @@ architecture rtl of tp_card_link is
     + boolean'pos(not tp_lanes_ok(N_TX, TX_CH0, 0, true)) + boolean'pos(not tp_lanes_ok(N_RX, RX_CH0, 0, false))
     + boolean'pos(not tp_lanes_ok(N_TX, TX_CH1, 1, true)) + boolean'pos(not tp_lanes_ok(N_RX, RX_CH1, 1, false))
     + boolean'pos(not cores_ok(N_TX, TX_CH0)) + boolean'pos(not cores_ok(N_RX, RX_CH0))
-    + boolean'pos(not cores_ok(N_TX, TX_CH1)) + boolean'pos(not cores_ok(N_RX, RX_CH1));
+    + boolean'pos(not cores_ok(N_TX, TX_CH1)) + boolean'pos(not cores_ok(N_RX, RX_CH1))
+    + boolean'pos(NCORE > 8);                     -- the RX diagnostics' page words 224..255
   -- the RX depth guarantee (header, RX DEPTH); MHz bounds of the 161.13 MHz +-100 ppm user clock
   constant FU_LO : positive := 161;
   constant FU_HI : positive := 162;
@@ -359,6 +375,11 @@ architecture rtl of tp_card_link is
   signal werr_bits : std_logic_vector(7 downto 0) := (others => '0');
   signal c_lag, c_copy, c_sok, c_sbad, c_stx, c_cmax : u32 := (others => '0');
   signal c_coinc : u32_arr(0 to NL-1) := (others => (others => '0'));
+  -- RX diagnostics (header)
+  constant NQ : positive := (NCORE+1)/2;
+  signal dg_h, dg_l, dg_s, dg_r : u32_arr(0 to NCORE-1);
+  signal q_fell, q_lvl : std_logic_vector(NQ-1 downto 0);
+  signal gtg_fell, gtg_lvl : std_logic;
 begin
   ----------------------------------------------------------------------------- tp_link
   tl : entity work.tp_link
@@ -495,9 +516,22 @@ begin
       end if;
     end process;
     s_txup(k) <= s_t(1);  s_rxup(k) <= s_r(1);  s_ovf(k) <= s_o(1);
+    u_dg : entity work.tp_rx_diag
+      generic map(W => 32)
+      port map(uclk => aur_rx_clk(k), urst => ur_rst, herr => aur_rx_herr(k), serr => aur_rx_serr(k),
+               lup => aur_rx_lup(k), rbuf => aur_rxbuf_err(k), clk => clk, rst => rst, start => start,
+               c_herr => dg_h(k), c_lupf => dg_l(k), c_serr => dg_s(k), c_rbuf => dg_r(k));
     obs_rx_lvl(16*k+15 downto 16*k) <= std_logic_vector(to_unsigned(rx_lvl, 16)) when OBS else (others => '0');
     obs_tx_lvl(16*k+15 downto 16*k) <= std_logic_vector(to_unsigned(tx_lvl, 16)) when OBS else (others => '0');
   end generate;
+
+  -- lock flags (header, RX DIAGNOSTICS): one per quad's QPLL, one for the GTG MMCM
+  gq : for q in 0 to NQ-1 generate
+    u_lk : entity work.tp_lock_flag
+      port map(clk => clk, rst => rst, start => start, lck => qpll_lock(q), fell => q_fell(q), lvl => q_lvl(q));
+  end generate;
+  u_gtgf : entity work.tp_lock_flag
+    port map(clk => clk, rst => rst, start => start, lck => gtg_lock, fell => gtg_fell, lvl => gtg_lvl);
 
   ----------------------------------------------------------------------------- staging RAM
   src_we   <= sg_we    when soak_l = '1' else tap_we;
@@ -946,7 +980,8 @@ begin
   ----------------------------------------------------------------------------- counter page
   -- 0 magic "TCL1"; 1 status; 2 shape; 3..16 tp_link globals; 17..22 wrapper; 24..31 c_ex_hist;
   -- 32 + 8i TX lane i (frames, data, resent, acks, falls, dn_coinc);
-  -- 96 + 8i RX lane i (falls, crc, commit, dup, stale, dn_coinc); 160 + 8i + b RX lane i dnhist b.
+  -- 96 + 8i RX lane i (falls, crc, commit, dup, stale, dn_coinc); 160 + 8i + b RX lane i dnhist b;
+  -- 23 lock flags; 224 + 4k core k's RX diagnostics (hard_err, lane_up falls, soft_err, rxbuf).
   cpage : process(clk)
     variable a, i, f : natural;
     variable d : w32;
@@ -987,6 +1022,8 @@ begin
         when 20 => d := std_logic_vector(c_sbad);
         when 21 => d := std_logic_vector(c_stx);
         when 22 => d(7 downto 0) := werr_bits;
+        when 23 => d(NQ-1 downto 0) := q_fell; d(NQ+7 downto 8) := q_lvl;
+                   d(16) := gtg_fell; d(17) := gtg_lvl;
         when 24 to 31 => d := std_logic_vector(k_exh(a - 24));
         when 32 to 95 =>
           i := (a - 32) / 8; f := (a - 32) mod 8;
@@ -1017,6 +1054,16 @@ begin
         when 160 to 223 =>
           i := (a - 160) / 8; f := (a - 160) mod 8;
           if i < N_RX then d := std_logic_vector(k_dnh(8*i + f)); end if;
+        when 224 to 255 =>
+          i := (a - 224) / 4; f := (a - 224) mod 4;
+          if i < NCORE then
+            case f is
+              when 0 => d := std_logic_vector(dg_h(i));
+              when 1 => d := std_logic_vector(dg_l(i));
+              when 2 => d := std_logic_vector(dg_s(i));
+              when others => d := std_logic_vector(dg_r(i));
+            end case;
+          end if;
         when others => null;
       end case;
       cp_data <= d;

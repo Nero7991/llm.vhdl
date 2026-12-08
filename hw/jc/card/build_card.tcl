@@ -331,7 +331,7 @@ update_compile_order -fileset sources_1
 # TP phase 3's link cell (plan 2026-12-05-jc-tp-phase3 Task 7, JC_TP_LINK): VHDL-2008 parts under the
 # plain module-reference top rtl/jc_tp_top.vhd; added whatever the knob says, as PWR's are (with the
 # knob off no cell references them; jccard_tp_link_checks then refuses any tp_card_link elaboration).
-set TP_2008 { rtl/tp_link_pkg.vhd rtl/tp_link.vhd rtl/tp_card_link.vhd }
+set TP_2008 { rtl/tp_link_pkg.vhd rtl/tp_link.vhd rtl/tp_rx_diag.vhd rtl/tp_card_link.vhd }
 set TP_TOPS { rtl/jc_tp_top.vhd }
 foreach f [concat $TP_2008 $TP_TOPS] { add_files -norecurse $repo/$f }
 foreach f $TP_2008 { set_property FILE_TYPE {VHDL 2008} [get_files $repo/$f] }

@@ -1288,6 +1288,43 @@ TP_SHARE = (("gt_refclk1_out", "refclk1_in"), ("user_clk_out", "user_clk"),
             ("gt_qpllrefclk_quad*_out", "gt_qpllrefclk_quad*_in"),
             ("gt_qplllock_quad*_out", "gt_qplllock_quad*_in"),
             ("gt_qpllrefclklost_quad*_out", "gt_qpllrefclklost_quad*"))
+# jccard_tp3h (docs/superpowers/specs/2026-12-07-jc-tp3h-link-diagnostics.md): tpl drives each core's GT
+# analog settings from its GT<k> host register (no tie cell for these), and reads each core's RX
+# diagnostics and each quad's QPLL lock.  (core pin, tpl pin suffix): tpl pin is aur<k>_<suffix>.
+TP_GT_DRIVEN = (("gt_txdiffctrl", "txdiff"), ("gt_txprecursor", "txpre"), ("gt_txpostcursor", "txpost"),
+                ("gt_rxlpmen", "rxlpmen"))
+TP_DIAG_IN = (("rx_hard_err", "rx_herr"), ("rx_soft_err", "rx_serr"), ("rx_lane_up", "rx_lup"),
+              ("gt_rxbufstatus", "rxbufst"))
+# rtl/jc_tp_top.vhd's reset constant for each driven pin: it must equal aurora_ties.py's tie, so the
+# card powers up with the values jccard_tp3g had tied
+TP_GT_RST_CONST = {"gt_txdiffctrl": "TXDIFF_RST", "gt_txprecursor": "TXPRE_RST",
+                   "gt_txpostcursor": "TXPOST_RST", "gt_rxlpmen": "RXLPMEN_RST"}
+
+
+def tp_gt_reset_check(path=None):
+    """rtl/jc_tp_top.vhd's GT reset constants against aurora_ties.py (TIES, or ZERO_OK = all zero);
+    exits on a mismatch.  Returns {pin: bits}."""
+    path = path or os.path.join(REPO, "rtl", "jc_tp_top.vhd")
+    t = open(path).read()
+    out = {}
+    for pin, c in TP_GT_RST_CONST.items():
+        m = re.search(r"constant %s\s*:\s*std_logic(?:_vector\((\d+) downto 0\))?\s*:=\s*[\"']([01]+)[\"'];" % c, t)
+        if not m:
+            sys.exit("ABORT: %s has no constant %s" % (path, c))
+        got = m.group(2)
+        if pin in aurora_ties.TIES:
+            want = aurora_ties.TIES[pin]
+        elif pin in aurora_ties.ZERO_OK:
+            want = "0" * len(got)
+        else:
+            sys.exit("ABORT: %s is neither tied nor ZERO_OK in hw/jc/link/aurora_ties.py" % pin)
+        if got != want:
+            sys.exit("ABORT: rtl/jc_tp_top.vhd %s = %s, but jccard_tp3g tied %s to %s (aurora_ties.py): "
+                     "power-up would differ" % (c, got, pin, want))
+        out[pin] = got
+    return out
+
+
 # tok's link inputs under HAS_LINK false: tied.  Its user_clk and init_clk take CORE_CLK, tok's own
 # aclk (2026-12-06, jccard_tp3d's link CDC refusal, docs/debugging/2026-12-06_jccard-tp3d-link-cdc.md):
 # on gtgclk/init_clk (as before) jc_tok_top's FIFO pointer synchronisers stayed clocked by a foreign
@@ -1315,6 +1352,7 @@ def tp_gaddr_w(P):
 def tp_core_lines(P, mhz, rate):
     """Replaces the `aur` block of link_lines under JC_TP_LINK: tok's ties, tpl, eight cores."""
     T = aurora_ties
+    tp_gt_reset_check()
     L = [
         "# ---- TP phase 3 (JC_TP_LINK=1): no PP core; tok without its link; tpl and eight cores ----",
         "set_property CONFIG.HAS_LINK {false} [get_bd_cells %s]" % TOK_CELL,
@@ -1402,6 +1440,12 @@ def tp_core_lines(P, mhz, rate):
             _c("%s/aur_pma_init" % TP_CELL, "%s/pma_init" % cell),
             _c("%s/aur%d_txpol" % (TP_CELL, k), "%s/gt_txpolarity" % cell),
         ]
+        # jccard_tp3h: the GT settings from tpl's GT<k> register, the RX diagnostics into tpl
+        L += [_c("%s/aur%d_%s" % (TP_CELL, k, suf), "%s/%s" % (cell, pin)) for pin, suf in TP_GT_DRIVEN]
+        L += [_c("%s/%s" % (cell, pin), "%s/aur%d_%s" % (TP_CELL, k, suf)) for pin, suf in TP_DIAG_IN]
+        if k % 2 == 0:
+            # the quad's QPLL lock: the SupportLevel-1 core's gt_qplllock (its COMMON's QPLL1LOCK)
+            L += [_c("%s/gt_qplllock" % cell, "%s/qpll%d_lock" % (TP_CELL, k // 2))]
     # every other Aurora input: ONE tie cell per port, on every core that has the pin
     L += ["# Every other Aurora input, tied from hw/jc/link/aurora_ties.py, one tie per port on every",
           "# core that has the pin (the SL0 cores lack some).  gt_txpolarity is MAPPED (not tied):",
@@ -1410,6 +1454,8 @@ def tp_core_lines(P, mhz, rate):
     for name, d, w in aurora_core_ports():
         if d != "in" or name in T.MAPPED or name.startswith("s_axi_"):
             continue
+        if name in dict(TP_GT_DRIVEN):
+            continue                         # driven by tpl (jccard_tp3h), never tied
         v = T.tie_value(name, w or 1, 1)
         if v is None:
             sys.exit("ABORT: Aurora input %s is not in hw/jc/link/aurora_ties.py" % name)

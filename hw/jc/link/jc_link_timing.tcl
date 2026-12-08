@@ -264,13 +264,14 @@ proc jlk_tp_clocks {pre {ncore 8}} {
   puts "JCLINK_TP_USER_CLOCKS [llength [lsort -unique $_ucn]] for $ncore cores"
   return $out
 }
-proc jlk_tp_bound {pat src val {skew 0} {optional 0}} {
+# not=1: bound the startpoints on any clock OTHER than src (a foreign clock, e.g. the GT's RX clock)
+proc jlk_tp_bound {pat src val {skew 0} {optional 0} {not 0}} {
   set d [get_cells -quiet -hierarchical -filter "NAME =~ \"$pat\" && IS_SEQUENTIAL"]
   if {[llength $d] == 0} {
     if {$optional} { puts "JCLINK_CONSTRAINT_ABSENT $pat"; return 0 }
     error "JCLINK_CONSTRAINT_EMPTY cells $pat"
   }
-  set s [jlk_src $d $src 0 $optional]
+  set s [jlk_src $d $src $not $optional]
   if {[llength $s] == 0} { return 0 }
   set_max_delay -datapath_only $val -from $s -to $d
   if {$skew} { set_bus_skew $val -from $s -to $d }
@@ -304,7 +305,21 @@ proc jlk_tp_cdc {pre clk_a clks clk_i} {
     incr n [jlk_tp_bound "${c}.s_o_reg*" $cu $pa]
     # the cell's TXPOL register into core k's user clock (rtl/jc_tp_top.vhd gpol)
     incr n [jlk_tp_bound "${pre}gpol?${k}?.tpol_s_reg*" $clk_a $pu]
+    # jccard_tp3h: the GT analog settings into core k's user clock (rtl/jc_tp_top.vhd gana); the RX
+    # diagnostics' Gray copy into aclk (rtl/tp_rx_diag.vhd dg1, bus-skewed as the FIFO pointers);
+    # gt_rxbufstatus(2) from the GT's RX clock into the user clock (rb_s; optional: the GT output
+    # may be unclocked in the model, and only a startpoint on another clock is bounded)
+    incr n [jlk_tp_bound "${pre}gana?${k}?.ana_s1_reg*" $clk_a $pu]
+    incr n [jlk_tp_bound "${c}.u_dg/dg1_reg*" $cu $g 1]
+    incr n [jlk_tp_bound "${c}.u_dg/rb_s_reg*" $cu $pu 0 1 1]
   }
+  # jccard_tp3h: the lock flags' first stages in aclk (rtl/tp_rx_diag.vhd tp_lock_flag; each quad's
+  # QPLL lock and the GTG MMCM's LOCKED).  Optional, from any clock other than aclk: the sources are
+  # GT / MMCM outputs, unclocked or on a GT clock; never timed as a synchronous path.
+  for {set q 0} {$q < ([llength $clks] + 1) / 2} {incr q} {
+    incr n [jlk_tp_bound "${pre}wl/gq?${q}?.u_lk/lk_s1_reg*" $clk_a $pa 0 1 1]
+  }
+  incr n [jlk_tp_bound "${pre}wl/u_gtgf/lk_s1_reg*" $clk_a $pa 0 1 1]
   incr n [jlk_tp_bound "${pre}i_rpb1_reg*" $clk_a $pi]
   incr n [jlk_tp_bound "${pre}i_pma1_reg*" $clk_a $pi]
   puts "JCLINK_TP_CDC_APPLIED $n"
@@ -320,7 +335,12 @@ proc jlk_tp_allowed {pre {ncore 8}} {
     }
     foreach r {ut_rst_s_reg* ur_rst_s_reg* s_t_reg* s_r_reg* s_o_reg*} { lappend ok "${c}.$r" }
     lappend ok "${pre}gpol?${k}?.tpol_s_reg*"
+    # jccard_tp3h (rtl/tp_rx_diag.vhd, rtl/jc_tp_top.vhd gana)
+    foreach r {u_dg/dg1_reg* u_dg/rb_s_reg*} { lappend ok "${c}.$r" }
+    lappend ok "${pre}gana?${k}?.ana_s1_reg*"
   }
+  for {set q 0} {$q < ($ncore + 1) / 2} {incr q} { lappend ok "${pre}wl/gq?${q}?.u_lk/lk_s1_reg*" }
+  lappend ok "${pre}wl/u_gtgf/lk_s1_reg*"
   return $ok
 }
 # POST-ROUTE: every setup path between aclk and each distinct TP user clock (both directions, at

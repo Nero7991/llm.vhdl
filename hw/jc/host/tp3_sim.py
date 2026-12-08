@@ -81,8 +81,13 @@ def rtl_map(rtl_dir=RTL, top_text=None):
     # -- the read and write decodes (word index = byte offset / 4)
     rd = _cases(top, r"case to_integer\(unsigned\(s_ctl_araddr\(11 downto 2\)\)\) is")
     wr = _cases(top, r"case a is")
-    r["read_words"] = sorted(k for k in rd if isinstance(k, int))
-    r["write_words"] = sorted(k for k in wr if isinstance(k, int))
+    def words(c):
+        out = []
+        for k in c:
+            out += [k] if isinstance(k, int) else list(range(k[0], k[1] + 1))
+        return sorted(out)
+    r["read_words"] = words(rd)
+    r["write_words"] = words(wr)
     r["status_bits"] = _bits(rd[13])
     r["id"] = int(re.search(r'constant ID_V\s*:.*?:=\s*x"([0-9A-Fa-f]{8})"', top).group(1), 16)
     m = re.search(r"r_start <= d\((\d+)\); r_soak <= d\((\d+)\); r_lrst <= d\((\d+)\); r_pma <= d\((\d+)\);", wr[2])
@@ -107,6 +112,14 @@ def rtl_map(rtl_dir=RTL, top_text=None):
     bits = {m.group(1) for m in tx if m}
     r["txpol_reset"] = ((1 << r["top_consts"].get("NCORE", 8)) - 1) * int(bits.pop()) \
         if len(bits) == 1 and all(tx) else None
+    # jccard_tp3h: the GT registers' reset (the constants, in the host layout 4:0 / 12:8 / 20:16 / 24)
+    gc = dict(re.findall(r"constant (TXDIFF_RST|TXPRE_RST|TXPOST_RST|RXLPMEN_RST)\s*:\s*std_logic(?:_vector\(\d+ downto 0\))?"
+                         r"\s*:=\s*[\"']([01]+)[\"'];", top))
+    r["gt_reset"] = (int(gc["TXDIFF_RST"], 2) | int(gc["TXPRE_RST"], 2) << 8 | int(gc["TXPOST_RST"], 2) << 16
+                     | int(gc["RXLPMEN_RST"], 2) << 24) if len(gc) == 4 else None
+    m = re.search(r"d\(4 downto 0\) := g\(4 downto 0\); d\(12 downto 8\) := g\(9 downto 5\);\s*"
+                  r"d\(20 downto 16\) := g\(14 downto 10\); d\(24\) := g\(15\);", top)
+    r["gt_layout"] = bool(m)
     # -- tp_card_link
     ch = dict(re.findall(r"^\s*(TX_CH0|RX_CH0|TX_CH1|RX_CH1)\s*:\s*tp_chan_arr\s*:=\s*\(([\d,\s]+)\)", tcl, re.M))
     r["chan"] = {k: tuple(int(x) for x in v.split(",")) for k, v in ch.items()}
@@ -119,6 +132,9 @@ def rtl_map(rtl_dir=RTL, top_text=None):
     r["cp_15"] = {s: (int(h), int(l)) for h, l, s in re.findall(r"d\((\d+) downto (\d+)\)\s*:=\s*(\w+)", cp[15])}
     r["cp_16"] = {s: (int(h), int(l)) for h, l, s in re.findall(r"d\((\d+) downto (\d+)\)\s*:=\s*(\w+)", cp[16])}
     r["cp_22"] = {s: (int(h), int(l)) for h, l, s in re.findall(r"d\((\d+) downto (\d+)\)\s*:=\s*(\w+)", cp[22])}
+    # jccard_tp3h: word 23 (lock flags: `d(NQ-1 downto 0) := q_fell` style and single bits)
+    r["cp_23"] = {s: int(l) for _, l, s in re.findall(r"d\(([\w+-]+) downto (\d+)\)\s*:=\s*(\w+)", cp.get(23, ""))}
+    r["cp_23"].update(_bits(cp.get(23, "")))
     ranges = {k: v for k, v in cp.items() if isinstance(k, tuple)}
     r["cp_ranges"] = {}
     for (lo, hi), body in ranges.items():
@@ -128,6 +144,10 @@ def rtl_map(rtl_dir=RTL, top_text=None):
             sigs.append(("5", nt.group(1) + "(N_TX+i)"))
         hist = re.search(r"std_logic_vector\((\w+)\(a - %d\)\)" % lo, body)
         stride = re.search(r"\(a - %d\) / (\d+)" % lo, body)
+        # the RX diagnostics' range: `when f => d := std_logic_vector(dg_x(i))`, the last `others`
+        o = re.search(r"when others => d := std_logic_vector\((dg_\w+)\(i\)\)", body)
+        if o:
+            sigs.append((str(len(sigs)), o.group(1)))
         r["cp_ranges"][(lo, hi)] = dict(fields={int(f): s for f, s in sigs},
                                         stride=int(stride.group(1)) if stride else None,
                                         hist=hist.group(1) if hist else None,
@@ -159,6 +179,7 @@ class TpPage:
         s.page_fixture = dict(page or {})
         s.soak_polls = soak_polls
         s.gtg = 1
+        s.qpll_lvl, s.qpll_fell, s.gtg_fell = 0xF, 0, 0   # jccard_tp3h counter page word 23
         s.tx_up = s.rx_up = (1 << s.ncore) - 1   # per-core up flags of the cores themselves
         s.dead = 0                                # cores down until an Aurora reset
         s.ovf = 0                                 # sticky per-core RX overflow (clears on rst only)
@@ -177,6 +198,7 @@ class TpPage:
         s.t = dict(hb=r["hb"] * s.clk, rto=r["rto"] * s.clk, fatal=r["fatal"] * s.clk)
         s.soak_n = s.row_base = s.cp_addr = 0
         s.txpol = s.m["txpol_reset"]
+        s.gt = [s.m["gt_reset"]] * 8
         s.lat = {k: 0 for k in s.sb}              # latched status signals by RTL name
         s.div_key = 0
         s.werr = 0
@@ -224,6 +246,11 @@ class TpPage:
             return (s.cp.get(15, 0) & ~(0xFF << f["ep_l"][1])) | (s.ep_l << f["ep_l"][1])
         if a == 22:
             return s.werr << s.m["cp_22"]["werr_bits"][1]
+        if a == 23 and s.m.get("cp_23"):
+            # jccard_tp3h lock word: the page's QPLL levels / fell flags and the GTG level
+            b = s.m["cp_23"]
+            return ((s.qpll_fell << b["q_fell"]) | (s.qpll_lvl << b["q_lvl"]) | (s.gtg_fell << b["gtg_fell"])
+                    | (s.gtg << b["gtg_lvl"]))
         return s.cp.get(a, 0)
 
     # ---- events
@@ -287,7 +314,8 @@ class TpPage:
                "ROLE": s.role, "EPOCH": s.epoch, "TX_EN": s.tx_en, "RX_EN": s.rx_en, "CORE_RST": s.core_rst,
                "T_HB": s.t["hb"], "T_RTO": s.t["rto"], "T_FATAL": s.t["fatal"], "SOAK_N": s.soak_n,
                "ROW_BASE": s.row_base, "DIV_KEY": s.div_key, "CP_ADDR": s.cp_addr, "TXPOL": s.txpol,
-               "LINK": None, "STATUS": None, "CP_DATA": None}[n]
+               "LINK": None, "STATUS": None, "CP_DATA": None,
+               **{"GT%d" % k: s.gt[k] for k in range(8)}}[n]
         if n == "STATUS":
             s.on_status_read()
             val = s.status()
@@ -336,6 +364,8 @@ class TpPage:
             s.cp_addr = v & ((1 << w["cp_addr"]) - 1)
         elif n == "TXPOL":
             s.txpol = v & ((1 << s.ncore) - 1)
+        elif n.startswith("GT"):
+            s.gt[int(n[2:])] = v & 0x011F1F1F
 
 
 class Proxy:

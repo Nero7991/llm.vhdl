@@ -820,6 +820,26 @@ begin
       end if;
       timers(THB, THB, TRTO, TRTO, 2000000, 2000000);
 
+      ------------------------------------------------------------ C16 an RX lane down across START
+      -- (jccard_tp3h, 2026-12-07) B's RX lane 0 goes down while idle, stays down through the next
+      -- START and comes back 500 cycles into the run.  The new run must count that down once as a
+      -- fall and once in the down histogram (falls = bins).  tp_link's rxup_d used to keep the
+      -- previous run's 0 across START, so the down was binned with no fall (bins = falls + 1: the
+      -- silicon "binned > falls" warnings were mostly a host read skew, this was the rest).
+      faults_off;
+      rxdn(0) <= '1'; tick(4 * LAT1 + 200);
+      chk(rx_up(1)(0) = '0', "C16 SENTINEL: B's RX lane 0 is down when START comes");
+      start_run(19);
+      tick(500); rxdn(0) <= '0'; tick(4 * LAT1 + 200);
+      s1 := 0;
+      for b in 0 to 7 loop s1 := s1 + to_integer(k_dnh(1)(b)); end loop;
+      report NAME & " C16: B RX lane 0 falls=" & integer'image(to_integer(k_rxf(1)(0)))
+        & " binned=" & integer'image(s1) severity note;
+      chk(to_integer(k_rxf(1)(0)) = 1 and s1 = 1,
+          "C16 a lane down across START counts one fall and one binned down in the new run");
+      chk(fatal(0) = '0' and fatal(1) = '0', "C16 no fatal");
+      faults_off;
+
       ------------------------------------------------------------ C10 50 ms downs
       if LONGDN = 1 then
         timers(THB, THB, TRTO, TRTO, 12500000, 12500000);

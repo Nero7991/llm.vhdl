@@ -127,7 +127,7 @@ if {$fsyn} {
   puts "TPCL_FROM_SYNTH tag=$tag"
 } else {
 set VHDL_FILES [list rtl/util_pkg.vhd rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd \
-  rtl/async_fifo.vhd rtl/tp_link.vhd rtl/tp_card_link.vhd sim/ooc_tp_card_link_top.vhd]
+  rtl/async_fifo.vhd rtl/tp_link.vhd rtl/tp_rx_diag.vhd rtl/tp_card_link.vhd sim/ooc_tp_card_link_top.vhd]
 create_project -in_memory -part $part
 foreach f $VHDL_FILES {
   set p [file join $repo $f]
@@ -173,6 +173,8 @@ for {set k 0} {$k < $NCORE} {incr k} {
   incr n [tpc_bound "${g}.s_t_reg*" $clk $PC]
   incr n [tpc_bound "${g}.s_r_reg*" $clk $PC]
   incr n [tpc_bound "${g}.s_o_reg*" $clk $PC]
+  # jccard_tp3h RX diagnostics (optional: the OOC top leaves their inputs at the quiet defaults)
+  incr n [tpc_bound "${g}.u_dg/dg1_reg*" $clk $PC 1 1]
 }
 puts "TPCL_CDC_APPLIED $n"
 

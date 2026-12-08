@@ -19,7 +19,8 @@
 -- is the same net in the BD; tp_card_link still has one FIFO per core side.
 --
 -- HOST REGISTERS (byte offsets in s_ctl; 32-bit; RO reads ignore writes; unmapped reads 0):
---   0x000 ID        RO  x"54503301" ("TP", 3, version 1)
+--   0x000 ID        RO  x"54503302" ("TP", 3, version 2: jccard_tp3h, the RX diagnostics on the
+--                       counter page and the GT registers below; version 1 was jccard_tp3g)
 --   0x004 GEN       RO  N_TX | N_RX << 4 | NCORE << 8 | CLK_MHZ << 16
 --   0x008 CTRL      RW  bit 0 START (write 1: one aclk pulse, reads 0), bit 1 SOAK, bit 2 LINK_RST
 --                       (every core's reset_pb), bit 3 PMA_INIT (every core's pma_init)
@@ -52,6 +53,16 @@
 --                       runs all eight lanes clean at polarity 0 on both dies, so one image serves
 --                       both roles; the register lets the host invert a lane without a rebuild.
 --                       aurora_cfg.tcl's JC_TP_CORES txpol column must read 0 (the BD refuses else).
+--   0x080 GT0       RW  core 0's GT analog settings (jccard_tp3h; one register per core, core k at
+--   0x084 GT1       RW  0x080 + 4k): 4:0 TXDIFFCTRL, 12:8 TXPRECURSOR, 20:16 TXPOSTCURSOR, 24 RXLPMEN
+--   0x088 GT2       RW  (1 = LPM, 0 = DFE).  Reset = the values hw/jc/link/aurora_ties.py ties on
+--   0x08C GT3       RW  jccard_tp3g (TXDIFFCTRL 11000, cursors 0, RXLPMEN 0: GT_RST below; the BD
+--   0x090 GT4       RW  generator refuses a mismatch), so power-up equals jccard_tp3g.  Each core's
+--   0x094 GT5       RW  value reaches its gt_txdiffctrl / gt_txprecursor / gt_txpostcursor /
+--   0x098 GT6       RW  gt_rxlpmen through a two-register synchroniser in that core's user clock
+--   0x09C GT7       RW  (gana); the TX settings act at once, an RXLPMEN change needs the RX PMA
+--                       re-initialised: write it, then CTRL PMA_INIT and relink (jc_tp3.py relink --all).
+--                       A multi-bit change can show a mixed value for one user clock cycle.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -246,7 +257,47 @@ entity jc_tp_top is
     aur7_rx_up        : in  std_logic;
     aur7_reset_pb     : out std_logic;
     aur7_txpol        : out std_logic;
-    aur_pma_init      : out std_logic);
+    aur_pma_init      : out std_logic;
+    -- RX diagnostics (jccard_tp3h; rtl/tp_card_link.vhd header): each core's rx_hard_err,
+    -- rx_soft_err, rx_lane_up (its user clock) and gt_rxbufstatus (the GT's RX clock); each quad's
+    -- QPLL lock (gt_qplllock of the quad's SupportLevel-1 core, no clock).  Defaults are quiet.
+    aur0_rx_herr  : in std_logic := '0';  aur0_rx_serr : in std_logic := '0';  aur0_rx_lup : in std_logic := '0';
+    aur1_rx_herr  : in std_logic := '0';  aur1_rx_serr : in std_logic := '0';  aur1_rx_lup : in std_logic := '0';
+    aur2_rx_herr  : in std_logic := '0';  aur2_rx_serr : in std_logic := '0';  aur2_rx_lup : in std_logic := '0';
+    aur3_rx_herr  : in std_logic := '0';  aur3_rx_serr : in std_logic := '0';  aur3_rx_lup : in std_logic := '0';
+    aur4_rx_herr  : in std_logic := '0';  aur4_rx_serr : in std_logic := '0';  aur4_rx_lup : in std_logic := '0';
+    aur5_rx_herr  : in std_logic := '0';  aur5_rx_serr : in std_logic := '0';  aur5_rx_lup : in std_logic := '0';
+    aur6_rx_herr  : in std_logic := '0';  aur6_rx_serr : in std_logic := '0';  aur6_rx_lup : in std_logic := '0';
+    aur7_rx_herr  : in std_logic := '0';  aur7_rx_serr : in std_logic := '0';  aur7_rx_lup : in std_logic := '0';
+    aur0_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur1_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur2_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur3_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur4_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur5_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur6_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    aur7_rxbufst  : in std_logic_vector(2 downto 0) := "000";
+    qpll0_lock    : in std_logic := '1';
+    qpll1_lock    : in std_logic := '1';
+    qpll2_lock    : in std_logic := '1';
+    qpll3_lock    : in std_logic := '1';
+    -- GT analog settings (GT0..GT7 above), each in its core's user clock
+    aur0_txdiff : out std_logic_vector(4 downto 0); aur0_txpre : out std_logic_vector(4 downto 0);
+    aur0_txpost : out std_logic_vector(4 downto 0); aur0_rxlpmen : out std_logic;
+    aur1_txdiff : out std_logic_vector(4 downto 0); aur1_txpre : out std_logic_vector(4 downto 0);
+    aur1_txpost : out std_logic_vector(4 downto 0); aur1_rxlpmen : out std_logic;
+    aur2_txdiff : out std_logic_vector(4 downto 0); aur2_txpre : out std_logic_vector(4 downto 0);
+    aur2_txpost : out std_logic_vector(4 downto 0); aur2_rxlpmen : out std_logic;
+    aur3_txdiff : out std_logic_vector(4 downto 0); aur3_txpre : out std_logic_vector(4 downto 0);
+    aur3_txpost : out std_logic_vector(4 downto 0); aur3_rxlpmen : out std_logic;
+    aur4_txdiff : out std_logic_vector(4 downto 0); aur4_txpre : out std_logic_vector(4 downto 0);
+    aur4_txpost : out std_logic_vector(4 downto 0); aur4_rxlpmen : out std_logic;
+    aur5_txdiff : out std_logic_vector(4 downto 0); aur5_txpre : out std_logic_vector(4 downto 0);
+    aur5_txpost : out std_logic_vector(4 downto 0); aur5_rxlpmen : out std_logic;
+    aur6_txdiff : out std_logic_vector(4 downto 0); aur6_txpre : out std_logic_vector(4 downto 0);
+    aur6_txpost : out std_logic_vector(4 downto 0); aur6_rxlpmen : out std_logic;
+    aur7_txdiff : out std_logic_vector(4 downto 0); aur7_txpre : out std_logic_vector(4 downto 0);
+    aur7_txpost : out std_logic_vector(4 downto 0); aur7_rxlpmen : out std_logic);
 end entity;
 
 architecture rtl of jc_tp_top is
@@ -277,7 +328,28 @@ architecture rtl of jc_tp_top is
   attribute X_INTERFACE_INFO of aur7_user_clk : signal is "xilinx.com:signal:clock:1.0 aur7_user_clk CLK";
   attribute X_INTERFACE_PARAMETER of aur7_user_clk : signal is "ASSOCIATED_BUSIF m_axis_tx7:s_axis_rx7";
 
-  constant ID_V : std_logic_vector(31 downto 0) := x"54503301";
+  constant ID_V : std_logic_vector(31 downto 0) := x"54503302";
+  -- the GT analog settings' reset values: hw/jc/link/aurora_ties.py's ties on jccard_tp3g
+  -- (hw/jc/card/gen_jc_card.py tp_gt_reset_check refuses a mismatch)
+  constant TXDIFF_RST  : std_logic_vector(4 downto 0) := "11000";
+  constant TXPRE_RST   : std_logic_vector(4 downto 0) := "00000";
+  constant TXPOST_RST  : std_logic_vector(4 downto 0) := "00000";
+  constant RXLPMEN_RST : std_logic := '0';
+  -- packed per core, 15 RXLPMEN, 14:10 TXPOSTCURSOR, 9:5 TXPRECURSOR, 4:0 TXDIFFCTRL
+  constant GT_RST : std_logic_vector(15 downto 0) := RXLPMEN_RST & TXPOST_RST & TXPRE_RST & TXDIFF_RST;
+  type gt_arr is array (0 to 7) of std_logic_vector(15 downto 0);
+  -- the host register's layout (4:0, 12:8, 20:16, 24) to and from the packed form
+  function gt_pack(d : std_logic_vector(31 downto 0)) return std_logic_vector is
+  begin
+    return d(24) & d(20 downto 16) & d(12 downto 8) & d(4 downto 0);
+  end function;
+  function gt_unpack(g : std_logic_vector(15 downto 0)) return std_logic_vector is
+    variable d : std_logic_vector(31 downto 0) := (others => '0');
+  begin
+    d(4 downto 0) := g(4 downto 0); d(12 downto 8) := g(9 downto 5);
+    d(20 downto 16) := g(14 downto 10); d(24) := g(15);
+    return d;
+  end function;
 
   signal aur_clk   : std_logic_vector(NCORE-1 downto 0);
   signal tx_tdata  : std_logic_vector(NCORE*64-1 downto 0);
@@ -303,6 +375,10 @@ architecture rtl of jc_tp_top is
   signal r_cp_addr : unsigned(7 downto 0) := (others => '0');
   signal r_txpol   : std_logic_vector(NCORE-1 downto 0) := (others => '0');
   signal txpol_u   : std_logic_vector(NCORE-1 downto 0);
+  signal r_ana     : gt_arr := (others => GT_RST);
+  signal ana_u     : gt_arr;
+  signal d_herr, d_serr, d_lup, d_rbuf : std_logic_vector(NCORE-1 downto 0);
+  signal d_qlck    : std_logic_vector(3 downto 0);
   signal cp_data   : std_logic_vector(31 downto 0);
 
   signal running, ready, fatal, peer_abort, proto_err, ord_err, wrap_err, soak_done : std_logic;
@@ -364,6 +440,7 @@ begin
         r_t_fatal <= to_unsigned(100000 * CLK_MHZ, 32); r_soak_n <= (others => '0');
         r_row_base <= (others => '0'); r_cp_addr <= (others => '0');
         r_txpol <= (others => '0');
+        r_ana <= (others => GT_RST);
       else
         -- write: address and data in either order, one response
         if s_ctl_awvalid = '1' and aw_ok = '0' and bvalid = '0' then
@@ -406,6 +483,8 @@ begin
             when 18 =>
               d := merge(std_logic_vector(resize(unsigned(r_txpol), 32)), w_d, sm);
               r_txpol <= d(NCORE-1 downto 0);
+            when 32 to 39 =>
+              r_ana(a - 32) <= gt_pack(merge(gt_unpack(r_ana(a - 32)), w_d, sm));
             when others => null;
           end case;
         end if;
@@ -438,6 +517,7 @@ begin
             when 17 => d(7 downto 0) := tx_up; d(15 downto 8) := rx_up;
                        d(23 downto 16) := core_rst_o;
             when 18 => d(NCORE-1 downto 0) := r_txpol;
+            when 32 to 39 => d := gt_unpack(r_ana(to_integer(unsigned(s_ctl_araddr(11 downto 2))) - 32));
             when others => null;
           end case;
           rdata <= d;
@@ -481,7 +561,9 @@ begin
       aur_tx_clk => aur_clk, aur_tx_tdata => tx_tdata, aur_tx_tlast => tx_tlast,
       aur_tx_tvalid => tx_tvalid, aur_tx_tready => tx_tready, aur_tx_up => aur_txup,
       aur_rx_clk => aur_clk, aur_rx_tdata => rx_tdata, aur_rx_tlast => rx_tlast,
-      aur_rx_tvalid => rx_tvalid, aur_rx_up => aur_rxup);
+      aur_rx_tvalid => rx_tvalid, aur_rx_up => aur_rxup,
+      aur_rx_herr => d_herr, aur_rx_serr => d_serr, aur_rx_lup => d_lup, aur_rxbuf_err => d_rbuf,
+      qpll_lock => d_qlck, gtg_lock => gtg_locked);
   tpl_fatal <= fatal;
 
   -- gtg_locked into aclk (STATUS only; the resets below take it into init_clk themselves)
@@ -527,6 +609,24 @@ begin
     txpol_u(k) <= tpol_s(1);
   end generate;
 
+  -- GT analog settings: per core, aclk -> that core's user clock (jc_link_timing.tcl jlk_tp_cdc
+  -- bounds gana[k].ana_s1).  The registers start at GT_RST, so the pins hold the tied values of
+  -- jccard_tp3g from configuration on, before any user clock runs.
+  gana : for k in 0 to NCORE-1 generate
+    signal ana_s1, ana_s2 : std_logic_vector(15 downto 0) := GT_RST;
+    attribute ASYNC_REG of ana_s1, ana_s2 : signal is "TRUE";
+  begin
+    process(aur_clk(k)) is
+    begin
+      if rising_edge(aur_clk(k)) then
+        ana_s1 <= r_ana(k);
+        ana_s2 <= ana_s1;
+      end if;
+    end process;
+    ana_u(k) <= ana_s2;
+  end generate;
+  d_qlck <= qpll3_lock & qpll2_lock & qpll1_lock & qpll0_lock;
+
   aur_clk(0) <= aur0_user_clk;
   m_axis_tx0_tdata <= tx_tdata(63 downto 0);
   m_axis_tx0_tkeep <= (others => '1');
@@ -540,6 +640,9 @@ begin
   aur_rxup(0) <= aur0_rx_up;
   aur0_reset_pb <= i_rpb(0) or not i_lck;
   aur0_txpol <= txpol_u(0);
+  d_herr(0) <= aur0_rx_herr; d_serr(0) <= aur0_rx_serr; d_lup(0) <= aur0_rx_lup; d_rbuf(0) <= aur0_rxbufst(2);
+  aur0_txdiff <= ana_u(0)(4 downto 0); aur0_txpre <= ana_u(0)(9 downto 5);
+  aur0_txpost <= ana_u(0)(14 downto 10); aur0_rxlpmen <= ana_u(0)(15);
   aur_clk(1) <= aur1_user_clk;
   m_axis_tx1_tdata <= tx_tdata(127 downto 64);
   m_axis_tx1_tkeep <= (others => '1');
@@ -553,6 +656,9 @@ begin
   aur_rxup(1) <= aur1_rx_up;
   aur1_reset_pb <= i_rpb(1) or not i_lck;
   aur1_txpol <= txpol_u(1);
+  d_herr(1) <= aur1_rx_herr; d_serr(1) <= aur1_rx_serr; d_lup(1) <= aur1_rx_lup; d_rbuf(1) <= aur1_rxbufst(2);
+  aur1_txdiff <= ana_u(1)(4 downto 0); aur1_txpre <= ana_u(1)(9 downto 5);
+  aur1_txpost <= ana_u(1)(14 downto 10); aur1_rxlpmen <= ana_u(1)(15);
   aur_clk(2) <= aur2_user_clk;
   m_axis_tx2_tdata <= tx_tdata(191 downto 128);
   m_axis_tx2_tkeep <= (others => '1');
@@ -566,6 +672,9 @@ begin
   aur_rxup(2) <= aur2_rx_up;
   aur2_reset_pb <= i_rpb(2) or not i_lck;
   aur2_txpol <= txpol_u(2);
+  d_herr(2) <= aur2_rx_herr; d_serr(2) <= aur2_rx_serr; d_lup(2) <= aur2_rx_lup; d_rbuf(2) <= aur2_rxbufst(2);
+  aur2_txdiff <= ana_u(2)(4 downto 0); aur2_txpre <= ana_u(2)(9 downto 5);
+  aur2_txpost <= ana_u(2)(14 downto 10); aur2_rxlpmen <= ana_u(2)(15);
   aur_clk(3) <= aur3_user_clk;
   m_axis_tx3_tdata <= tx_tdata(255 downto 192);
   m_axis_tx3_tkeep <= (others => '1');
@@ -579,6 +688,9 @@ begin
   aur_rxup(3) <= aur3_rx_up;
   aur3_reset_pb <= i_rpb(3) or not i_lck;
   aur3_txpol <= txpol_u(3);
+  d_herr(3) <= aur3_rx_herr; d_serr(3) <= aur3_rx_serr; d_lup(3) <= aur3_rx_lup; d_rbuf(3) <= aur3_rxbufst(2);
+  aur3_txdiff <= ana_u(3)(4 downto 0); aur3_txpre <= ana_u(3)(9 downto 5);
+  aur3_txpost <= ana_u(3)(14 downto 10); aur3_rxlpmen <= ana_u(3)(15);
   aur_clk(4) <= aur4_user_clk;
   m_axis_tx4_tdata <= tx_tdata(319 downto 256);
   m_axis_tx4_tkeep <= (others => '1');
@@ -592,6 +704,9 @@ begin
   aur_rxup(4) <= aur4_rx_up;
   aur4_reset_pb <= i_rpb(4) or not i_lck;
   aur4_txpol <= txpol_u(4);
+  d_herr(4) <= aur4_rx_herr; d_serr(4) <= aur4_rx_serr; d_lup(4) <= aur4_rx_lup; d_rbuf(4) <= aur4_rxbufst(2);
+  aur4_txdiff <= ana_u(4)(4 downto 0); aur4_txpre <= ana_u(4)(9 downto 5);
+  aur4_txpost <= ana_u(4)(14 downto 10); aur4_rxlpmen <= ana_u(4)(15);
   aur_clk(5) <= aur5_user_clk;
   m_axis_tx5_tdata <= tx_tdata(383 downto 320);
   m_axis_tx5_tkeep <= (others => '1');
@@ -605,6 +720,9 @@ begin
   aur_rxup(5) <= aur5_rx_up;
   aur5_reset_pb <= i_rpb(5) or not i_lck;
   aur5_txpol <= txpol_u(5);
+  d_herr(5) <= aur5_rx_herr; d_serr(5) <= aur5_rx_serr; d_lup(5) <= aur5_rx_lup; d_rbuf(5) <= aur5_rxbufst(2);
+  aur5_txdiff <= ana_u(5)(4 downto 0); aur5_txpre <= ana_u(5)(9 downto 5);
+  aur5_txpost <= ana_u(5)(14 downto 10); aur5_rxlpmen <= ana_u(5)(15);
   aur_clk(6) <= aur6_user_clk;
   m_axis_tx6_tdata <= tx_tdata(447 downto 384);
   m_axis_tx6_tkeep <= (others => '1');
@@ -618,6 +736,9 @@ begin
   aur_rxup(6) <= aur6_rx_up;
   aur6_reset_pb <= i_rpb(6) or not i_lck;
   aur6_txpol <= txpol_u(6);
+  d_herr(6) <= aur6_rx_herr; d_serr(6) <= aur6_rx_serr; d_lup(6) <= aur6_rx_lup; d_rbuf(6) <= aur6_rxbufst(2);
+  aur6_txdiff <= ana_u(6)(4 downto 0); aur6_txpre <= ana_u(6)(9 downto 5);
+  aur6_txpost <= ana_u(6)(14 downto 10); aur6_rxlpmen <= ana_u(6)(15);
   aur_clk(7) <= aur7_user_clk;
   m_axis_tx7_tdata <= tx_tdata(511 downto 448);
   m_axis_tx7_tkeep <= (others => '1');
@@ -631,4 +752,7 @@ begin
   aur_rxup(7) <= aur7_rx_up;
   aur7_reset_pb <= i_rpb(7) or not i_lck;
   aur7_txpol <= txpol_u(7);
+  d_herr(7) <= aur7_rx_herr; d_serr(7) <= aur7_rx_serr; d_lup(7) <= aur7_rx_lup; d_rbuf(7) <= aur7_rxbufst(2);
+  aur7_txdiff <= ana_u(7)(4 downto 0); aur7_txpre <= ana_u(7)(9 downto 5);
+  aur7_txpost <= ana_u(7)(14 downto 10); aur7_rxlpmen <= ana_u(7)(15);
 end architecture;

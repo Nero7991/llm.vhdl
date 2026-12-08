@@ -25,6 +25,13 @@
 --      synchroniser in core k's OWN user clock: with quad 2's clock (cores 4 and 5) stopped, a write
 --      of all ones moves every other core's pin and not those two; restarting it moves them.  The
 --      cores of each quad share one clock here as on the card (four clocks, distinct periods).
+--   7. (jccard_tp3h) GT0..GT7 (0x080 + 4k): reset 0x00000018 (TXDIFFCTRL 11000, the tied value on
+--      jccard_tp3g), fields 4:0 / 12:8 / 20:16 / 24 read back masked; core k's value reaches exactly
+--      aur<k>_txdiff / _txpre / _txpost / _rxlpmen, through its own user clock (quad 2 stopped holds
+--      cores 4 / 5).  The counter page's RX diagnostics at 224 + 4k: core 3's lane_up falls, hard_err
+--      rises, soft_err cycles and rxbufstatus(2) rises driven here and read through CP_ADDR / CP_DATA;
+--      a START re-bases them to 0.  Word 23: quad 1's QPLL lock drop and the GTG MMCM's drop set
+--      their sticky bits; START clears them; the level bits follow the inputs.
 -- Checks are counted in a variable; the verdict line is `TB_JC_TP_TOP PASS checks=<n>`.
 library ieee;
 use ieee.std_logic_1164.all;
@@ -60,6 +67,13 @@ architecture sim of tb_jc_tp_top is
   type qb_t is array (0 to 3) of boolean;
   signal qrun : qb_t := (others => true);
   signal qclk : std_logic_vector(3 downto 0) := (others => '0');
+  type v5_arr is array (0 to 7) of std_logic_vector(4 downto 0);
+  signal txdiff, txpre, txpost : v5_arr;
+  signal lpm : std_logic_vector(7 downto 0);
+  signal herr3, serr3 : std_logic := '0';
+  signal lup3 : std_logic := '1';
+  signal rbs3 : std_logic_vector(2 downto 0) := "000";
+  signal ql : std_logic_vector(3 downto 0) := "1111";
 begin
   aclk <= not aclk after 2.5 ns when running else '0';
   init_clk <= not init_clk after 4 ns when running else '0';
@@ -121,7 +135,17 @@ begin
       m_axis_tx7_tlast => open, m_axis_tx7_tvalid => open, m_axis_tx7_tready => z1,
       s_axis_rx7_tdata => z64, s_axis_rx7_tkeep => z8, s_axis_rx7_tlast => z1, s_axis_rx7_tvalid => z1,
       aur7_tx_up => tx_up(7), aur7_rx_up => rx_up(7), aur7_reset_pb => rpb(7), aur7_txpol => tpol(7),
-      aur_pma_init => pma);
+      aur_pma_init => pma,
+      aur3_rx_herr => herr3, aur3_rx_serr => serr3, aur3_rx_lup => lup3, aur3_rxbufst => rbs3,
+      qpll0_lock => ql(0), qpll1_lock => ql(1), qpll2_lock => ql(2), qpll3_lock => ql(3),
+      aur0_txdiff => txdiff(0), aur0_txpre => txpre(0), aur0_txpost => txpost(0), aur0_rxlpmen => lpm(0),
+      aur1_txdiff => txdiff(1), aur1_txpre => txpre(1), aur1_txpost => txpost(1), aur1_rxlpmen => lpm(1),
+      aur2_txdiff => txdiff(2), aur2_txpre => txpre(2), aur2_txpost => txpost(2), aur2_rxlpmen => lpm(2),
+      aur3_txdiff => txdiff(3), aur3_txpre => txpre(3), aur3_txpost => txpost(3), aur3_rxlpmen => lpm(3),
+      aur4_txdiff => txdiff(4), aur4_txpre => txpre(4), aur4_txpost => txpost(4), aur4_rxlpmen => lpm(4),
+      aur5_txdiff => txdiff(5), aur5_txpre => txpre(5), aur5_txpost => txpost(5), aur5_rxlpmen => lpm(5),
+      aur6_txdiff => txdiff(6), aur6_txpre => txpre(6), aur6_txpost => txpost(6), aur6_rxlpmen => lpm(6),
+      aur7_txdiff => txdiff(7), aur7_txpre => txpre(7), aur7_txpost => txpost(7), aur7_rxlpmen => lpm(7));
 
   stim : process is
     variable nchk, nfail : natural := 0;
@@ -201,7 +225,7 @@ begin
     for i in 0 to 3 loop wait until rising_edge(aclk); end loop;
 
     -- 1. constants and reset values
-    expect(16#000#, x"54503301", "ID");
+    expect(16#000#, x"54503302", "ID");
     expect(16#004#, std_logic_vector(to_unsigned(CLK_MHZ, 16)) & x"0844", "GEN");
     expect(16#008#, x"00000000", "CTRL at reset");
     for i in RW'range loop
@@ -230,7 +254,7 @@ begin
     wr(16#024#, x"AABBCCDD", "0010");                 -- byte lane 1 only
     expect(16#024#, x"1122CC44", "byte-strobed T_RTO");
     wr(16#000#, x"FFFFFFFF");
-    expect(16#000#, x"54503301", "ID after a write");
+    expect(16#000#, x"54503302", "ID after a write");
     expect(16#04C#, x"00000000", "unmapped 0x04C");
     expect(16#FFC#, x"00000000", "unmapped 0xFFC");
     -- 5. ROW_BASE drives tpl_row_base
@@ -320,6 +344,72 @@ begin
     settle;
     chk(tpol = x"00", "TXPOL cleared: tpol " & to_hstring(tpol));
 
+    -- 7a. GT0..GT7: reset values on the registers and the pins (before any write)
+    for k in 0 to 7 loop
+      expect(16#080# + 4 * k, x"00000018", "GT" & integer'image(k) & " reset");
+      chk(txdiff(k) = "11000" and txpre(k) = "00000" and txpost(k) = "00000" and lpm(k) = '0',
+          "GT" & integer'image(k) & " pins at reset");
+    end loop;
+    -- 7b. pattern and mask, then a per-core walk: core k's fields reach only core k's pins
+    wr(16#08C#, x"FFFFFFFF");
+    expect(16#08C#, x"011F1F1F", "GT3 all ones, masked");
+    wr(16#08C#, x"00000018");
+    for k in 0 to 7 loop
+      wr(16#080# + 4 * k, std_logic_vector(to_unsigned(k + 1, 8)) & x"0" & std_logic_vector(to_unsigned(k + 3, 4))
+                          & "000" & std_logic_vector(to_unsigned(k + 2, 5)) & "000" & std_logic_vector(to_unsigned(k + 10, 5)));
+    end loop;
+    settle;
+    for k in 0 to 7 loop
+      chk(unsigned(txdiff(k)) = k + 10 and unsigned(txpre(k)) = k + 2 and unsigned(txpost(k)) = k + 3
+          and lpm(k) = std_logic(to_unsigned(k + 1, 8)(0)),
+          "GT" & integer'image(k) & " pins after the walk: diff " & to_hstring(txdiff(k)) & " pre "
+          & to_hstring(txpre(k)) & " post " & to_hstring(txpost(k)) & " lpm " & std_logic'image(lpm(k)));
+    end loop;
+    -- quad 2's clock stopped: cores 4 / 5 hold, the others move
+    qrun(2) <= false;
+    settle;
+    for k in 0 to 7 loop wr(16#080# + 4 * k, x"00000018"); end loop;
+    settle;
+    chk(txdiff(4) = "01110" and txdiff(5) = "01111" and txdiff(3) = "11000" and txdiff(6) = "11000",
+        "GT with quad 2 clock stopped: cores 4 / 5 hold (" & to_hstring(txdiff(4)) & ", "
+        & to_hstring(txdiff(5)) & ")");
+    qrun(2) <= true;
+    settle;
+    chk(txdiff(4) = "11000" and txdiff(5) = "11000" and lpm = x"00", "GT back at the reset values");
+
+    -- 7c. core 3's RX diagnostics on the counter page (counts since reset: no START yet)
+    for i in 1 to 3 loop
+      wait until rising_edge(qclk(1)); lup3 <= '0';
+      for c in 1 to 3 loop wait until rising_edge(qclk(1)); end loop;
+      lup3 <= '1';
+      for c in 1 to 3 loop wait until rising_edge(qclk(1)); end loop;
+    end loop;
+    for i in 1 to 2 loop
+      wait until rising_edge(qclk(1)); herr3 <= '1';
+      wait until rising_edge(qclk(1)); herr3 <= '0';
+      for c in 1 to 3 loop wait until rising_edge(qclk(1)); end loop;
+    end loop;
+    wait until rising_edge(qclk(1)); serr3 <= '1';
+    for c in 1 to 5 loop wait until rising_edge(qclk(1)); end loop;
+    serr3 <= '0';
+    rbs3 <= "101"; for c in 1 to 4 loop wait until rising_edge(qclk(1)); end loop; rbs3 <= "000";
+    settle;
+    wr(16#03C#, std_logic_vector(to_unsigned(224 + 12, 32))); expect(16#040#, x"00000002", "page 236 core 3 hard_err rises");
+    wr(16#03C#, std_logic_vector(to_unsigned(224 + 13, 32))); expect(16#040#, x"00000003", "page 237 core 3 lane_up falls");
+    wr(16#03C#, std_logic_vector(to_unsigned(224 + 14, 32))); expect(16#040#, x"00000005", "page 238 core 3 soft_err cycles");
+    wr(16#03C#, std_logic_vector(to_unsigned(224 + 15, 32))); expect(16#040#, x"00000001", "page 239 core 3 rxbufstatus rises");
+    wr(16#03C#, std_logic_vector(to_unsigned(224 + 9, 32))); expect(16#040#, x"00000000", "page 233 core 2 lane_up falls (not driven)");
+    -- 7d. word 23: quad 1 QPLL and the GTG MMCM drop and return
+    ql(1) <= '0'; settle; ql(1) <= '1';
+    gtg_locked <= '0'; settle; gtg_locked <= '1'; settle;
+    wr(16#03C#, std_logic_vector(to_unsigned(23, 32)));
+    expect(16#040#, x"00030F02", "page 23 after quad 1 and gtg drops");
+    ql(2) <= '0'; settle;
+    expect(16#040#, x"00030B06", "page 23 with quad 2 low now");
+    ql(2) <= '1'; settle;
+    tx_up <= x"00"; rx_up <= x"00";
+    settle;
+
     -- 3. START: reads 0, starts the wrapper (running 0 -> 1)
     v := (others => '0');
     rd(16#034#, v);
@@ -329,6 +419,15 @@ begin
     expect(16#008#, x"00000000", "CTRL after START (self-clearing)");
     rd(16#034#, v);
     chk(v(0) = '1', "running after START (STATUS 0x" & to_hstring(v) & ")");
+    -- 7e. START re-based the diagnostics and cleared the sticky flags (quad 2's drop included)
+    settle;
+    wr(16#03C#, std_logic_vector(to_unsigned(237, 32))); expect(16#040#, x"00000000", "page 237 after START");
+    wr(16#03C#, std_logic_vector(to_unsigned(238, 32))); expect(16#040#, x"00000000", "page 238 after START");
+    wr(16#03C#, std_logic_vector(to_unsigned(23, 32)));  expect(16#040#, x"00020F00", "page 23 after START");
+    wait until rising_edge(qclk(1)); lup3 <= '0';
+    settle;
+    wr(16#03C#, std_logic_vector(to_unsigned(237, 32))); expect(16#040#, x"00000001", "page 237: one fall after START");
+    lup3 <= '1';
 
     if nfail = 0 and nchk >= 60 then
       report "TB_JC_TP_TOP PASS checks=" & integer'image(nchk) severity note;

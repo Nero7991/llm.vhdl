@@ -14,6 +14,8 @@ docs/superpowers/plans/2026-12-05-jc-tp-phase3.md Task 9, silicon steps S0-S7).
     jc_tp3.py relink --sock S --die A [--die2 B [--ab-mask 0xF] [--ba-mask 0xF]]
                      (--all | --cores MASK [--hold | --release])
                      [--hold-s 1.0] [--wait-s 10] [--force]
+    jc_tp3.py gt     --sock S --die A [--die2 B] [--cores 0xFF] [--txdiff N] [--txpre N]
+                     [--txpost N] [--rxlpmen 0|1]
 
 EVERY ADDRESS AND BIT here is rtl/jc_tp_top.vhd's (the header's map and its read/write decode) or
 rtl/tp_card_link.vhd's (the counter page `cpage`, the lane channel generics, the werr bits) or
@@ -63,6 +65,23 @@ relink  per-core resets.  --cores MASK on each named die: CORE_RST |= MASK, --ho
         Refused (nothing written) on a die whose token loop is RUNNING unless --force.  --txpol
         DIE=MASK writes (and reads back) that die's TXPOL first, so the reset retrains on it.
 
+gt      (jccard_tp3h, ID version 2) the per-core GT analog settings GT0..GT7 (0x080 + 4k): with no
+        value given, reads and prints them; with values, writes the named fields on the --cores of
+        each die and reads back.  TXDIFFCTRL / TXPRECURSOR / TXPOSTCURSOR act at once; an RXLPMEN
+        change takes effect only after the RX PMA is re-initialised: the command prints
+        ^JCTP3_GT_NEEDS_RELINK and the host runs `relink --all` (CTRL PMA_INIT).  Refused while a
+        token loop runs (unless --force).  ^JCTP3_GT die=D core=K txdiff=.. per core, ^JCTP3_GT_DONE.
+
+RX DIAGNOSTICS (jccard_tp3h, ID version 2; rtl/tp_card_link.vhd header): counter page words 224 + 4k
+per core k (rx_hard_err rises, rx_lane_up falls, rx_soft_err cycles, gt_rxbufstatus(2) rises) and
+word 23 (per quad QPLL lock fell since START and its level, the GTG MMCM's LOCKED fell and level).
+status prints them (^JCTP3_RXDIAG, ^JCTP3_LOCKS); soak sums them per core over the runs
+(^JCTP3_SOAK_RXDIAG).  A version 1 page (jccard_tp3g) has none: they are not read there.
+THE READ SKEW (2026-12-07, s6_linkdown_analysis.md section 5): the page is read word by word while
+the link runs, so the RX falls words are read AGAIN after the down histogram (page_addrs ends with
+them): falls >= binned on the same snapshot, and `open` = falls - binned is the number of downs
+still open (0 or 1 per lane; on a version 1 image a lane down across START can make it -1).
+
 A broker client like tools/jc/jc_loop.py (one client at a time).  NO direct hardware access: a
 real run drives the card and is the main session's or Oren's (CLAUDE.md).
 """
@@ -78,15 +97,22 @@ import jc_loop as L  # noqa: E402
 TP_BASE = 0x30000
 REG = dict(ID=0x000, GEN=0x004, CTRL=0x008, ROLE=0x00C, EPOCH=0x010, TX_EN=0x014, RX_EN=0x018,
            CORE_RST=0x01C, T_HB=0x020, T_RTO=0x024, T_FATAL=0x028, SOAK_N=0x02C, ROW_BASE=0x030,
-           STATUS=0x034, DIV_KEY=0x038, CP_ADDR=0x03C, CP_DATA=0x040, LINK=0x044, TXPOL=0x048)
+           STATUS=0x034, DIV_KEY=0x038, CP_ADDR=0x03C, CP_DATA=0x040, LINK=0x044, TXPOL=0x048,
+           **{"GT%d" % k: 0x080 + 4 * k for k in range(8)})
 RW = frozenset(["CTRL", "ROLE", "EPOCH", "TX_EN", "RX_EN", "CORE_RST", "T_HB", "T_RTO", "T_FATAL",
-                "SOAK_N", "ROW_BASE", "CP_ADDR", "TXPOL"])
+                "SOAK_N", "ROW_BASE", "CP_ADDR", "TXPOL"] + ["GT%d" % k for k in range(8)])
+# GT<k> (jccard_tp3h): core k's GT analog settings; reset = jccard_tp3g's tied values
+GT_FIELD = dict(txdiff=(0, 5), txpre=(8, 5), txpost=(16, 5), rxlpmen=(24, 1))    # name: (lsb, width)
+GT_MASK = 0x011F1F1F
+GT_RESET = 0x00000018                     # TXDIFFCTRL 11000, cursors 0, RXLPMEN 0 (DFE)
 # TXPOL (bit k = core k's gt_txpolarity, GT channel 2k) resets to 0: the MEASURED lane map
 # (docs/debugging/2026-12-04_jc-lane-map-after-cap-rework.md) is polarity 0 on all eight lanes and
 # both dies.  configure() leaves TXPOL as it is (the reset, or what `relink --txpol` set) unless
 # given a value (soak --txpol DIE=MASK); every snapshot records it.
 TXPOL_RESET = 0
-ID_MAGIC = 0x54503301                     # ID_V: "TP", 3, version 1
+ID_MAGIC = 0x54503302                     # ID_V: "TP", 3, version 2 (jccard_tp3h)
+# every page version this tool reads: version 1 (jccard_tp3g) has no GT registers and no RX diagnostics
+ID_VERSIONS = {0x54503301: 1, 0x54503302: 2}
 CTRL_BIT = dict(START=0, SOAK=1, LINK_RST=2, PMA_INIT=3)
 STATUS_BIT = dict(running=0, ready=1, fatal=2, peer_abort=3, proto_err=4, ord_err=5, wrap_err=6,
                   soak_done=7, diverge=8, err_tp=9, gtg_locked=10)
@@ -112,6 +138,11 @@ CP_WORD = dict(rto=3, hb=4, failover=5, proto=6, third_cu=7, msg_tx=8, msg_rx=9,
                lag_max=17, copies=18, soak_ok=19, soak_bad=20, soak_tx=21, werr=22)
 CP_EXH = 24                               # 24..31 exchange-time histogram
 CP_TX, CP_RX, CP_DNH, CP_STRIDE = 32, 96, 160, 8
+# jccard_tp3h (version 2): the lock flags word and the per-core RX diagnostics
+CP_LOCK = 23
+LOCK_BIT = dict(qpll_fell=0, qpll_lvl=8, gtg_fell=16, gtg_lvl=17)   # qpll_*: 4 bits, bit q = quad q
+CP_DIAG, DIAG_STRIDE = 224, 4
+DIAG_FIELDS = ("hard_err", "lane_up_falls", "soft_err_cycles", "rxbuf_err")
 TX_FIELDS = ("frames", "data", "resent", "acks", "falls", "dn_coinc")
 RX_FIELDS = ("falls", "crc", "commit", "dup", "stale", "dn_coinc")
 WERR_BIT = dict(tap_overrun=0, done_without_tap=1, gearbox_incomplete=2, arm_overflow=3,
@@ -165,18 +196,50 @@ def link_missing(role, n_tx, n_rx, tx_en, rx_en, link):
     return miss
 
 
-def page_addrs(n_tx, n_rx):
-    """Every counter page word the map defines for this shape (unmapped words read 0)."""
+def falls_addrs(n_tx, n_rx):
+    """The TX and RX falls words (read again at the end of a page: THE READ SKEW, header)."""
+    return ([CP_TX + CP_STRIDE * i + TX_FIELDS.index("falls") for i in range(n_tx)]
+            + [CP_RX + CP_STRIDE * i + RX_FIELDS.index("falls") for i in range(n_rx)])
+
+
+def page_addrs(n_tx, n_rx, version=2, ncore=8):
+    """Every counter page word the map defines for this shape (unmapped words read 0), in read
+    order; the falls words come again LAST (a later read of an address replaces the earlier)."""
     a = list(range(0, 23)) + list(range(CP_EXH, CP_EXH + 8))
     a += [CP_TX + CP_STRIDE * i + f for i in range(n_tx) for f in range(len(TX_FIELDS))]
     a += [CP_RX + CP_STRIDE * i + f for i in range(n_rx) for f in range(len(RX_FIELDS))]
     a += [CP_DNH + CP_STRIDE * i + b for i in range(n_rx) for b in range(8)]
-    return a
+    if version >= 2:
+        a += [CP_LOCK] + [CP_DIAG + DIAG_STRIDE * k + f for k in range(ncore) for f in range(len(DIAG_FIELDS))]
+    return a + falls_addrs(n_tx, n_rx)
 
 
-def decode_page(w, n_tx, n_rx, clk_mhz, role=None):
+def decode_locks(v, nq=4):
+    m = (1 << nq) - 1
+    return dict(qpll_fell=(v >> LOCK_BIT["qpll_fell"]) & m, qpll_lvl=(v >> LOCK_BIT["qpll_lvl"]) & m,
+                gtg_fell=(v >> LOCK_BIT["gtg_fell"]) & 1, gtg_lvl=(v >> LOCK_BIT["gtg_lvl"]) & 1)
+
+
+def decode_gt(v):
+    return {n: (v >> l) & ((1 << w) - 1) for n, (l, w) in GT_FIELD.items()}
+
+
+def encode_gt(old, **fields):
+    v = old & GT_MASK
+    for n, x in fields.items():
+        if x is None:
+            continue
+        l, w = GT_FIELD[n]
+        if not 0 <= x < (1 << w):
+            raise ValueError("GT %s %d does not fit %d bits" % (n, x, w))
+        v = (v & ~(((1 << w) - 1) << l)) | (x << l)
+    return v
+
+
+def decode_page(w, n_tx, n_rx, clk_mhz, role=None, version=1, ncore=8):
     """The counter page (dict addr -> word) as named fields. Lane entries carry their channel
-    and core when the die's role is known."""
+    and core when the die's role is known.  version >= 2: the lock flags and per-core RX
+    diagnostics too (each RX lane also carries its core's)."""
     s1 = w.get(1, 0)
     d = dict(magic_ok=w.get(0) == CP_MAGIC, magic="%#010x" % w.get(0, 0),
              status={n: s1 >> b & 1 for n, b in CPS_BIT.items()},
@@ -204,10 +267,19 @@ def decode_page(w, n_tx, n_rx, clk_mhz, role=None):
         e = {f: w.get(CP_RX + CP_STRIDE * i + k, 0) for k, f in enumerate(RX_FIELDS)}
         e["lane"] = i
         e["dn_hist"] = dict(zip(bin_names(DN_EDGES), [w.get(CP_DNH + CP_STRIDE * i + b, 0) for b in range(8)]))
+        e["open"] = e["falls"] - sum(e["dn_hist"].values())
         if role is not None:
             e["ch"] = RX_CH[role][i]; e["core"] = RX_CH[role][i] // 2
         rx.append(e)
     d["tx_lanes"], d["rx_lanes"] = tx, rx
+    d["version"] = version
+    if version >= 2:
+        d["locks"] = decode_locks(w.get(CP_LOCK, 0), (ncore + 1) // 2)
+        d["rx_diag"] = [dict(core=k, **{f: w.get(CP_DIAG + DIAG_STRIDE * k + j, 0)
+                                        for j, f in enumerate(DIAG_FIELDS)}) for k in range(ncore)]
+        for e in rx:
+            if "core" in e:
+                e["diag"] = {f: d["rx_diag"][e["core"]][f] for f in DIAG_FIELDS}
     return d
 
 
@@ -263,9 +335,12 @@ def snapshot(tp, role=None, with_page=True, intent=None):
     r = {k: tp.rd(k) for k in ("ID", "GEN", "CTRL", "ROLE", "EPOCH", "TX_EN", "RX_EN", "CORE_RST",
                                "T_HB", "T_RTO", "T_FATAL", "SOAK_N", "ROW_BASE", "STATUS", "DIV_KEY",
                                "LINK", "TXPOL")}
+    ver = ID_VERSIONS.get(r["ID"], 0)
+    if ver >= 2:
+        r.update({"GT%d" % k: tp.rd("GT%d" % k) for k in range(8)})
     g = decode_gen(r["GEN"])
     rl = r["ROLE"] & 1 if role is None else role
-    out = dict(die=tp.name, id_ok=r["ID"] == ID_MAGIC, id="%#010x" % r["ID"], gen=g, role=rl,
+    out = dict(die=tp.name, id_ok=ver > 0, id="%#010x" % r["ID"], version=ver, gen=g, role=rl,
                regs={k: v for k, v in r.items()}, status=decode_status(r["STATUS"]),
                status_set=bits_set(r["STATUS"], STATUS_BIT), link=decode_link(r["LINK"]),
                div_key=decode_key(r["DIV_KEY"]),
@@ -274,9 +349,11 @@ def snapshot(tp, role=None, with_page=True, intent=None):
     lr, lt, lx = intent if intent is not None else (rl, r["TX_EN"], r["RX_EN"])
     out["lanes_missing"] = link_missing(lr, g["n_tx"], g["n_rx"], lt, lx, r["LINK"])
     out["lanes_from"] = "intent" if intent is not None else "registers"
+    if ver >= 2:
+        out["gt"] = {k: decode_gt(r["GT%d" % k]) for k in range(g["ncore"] or 8)}
     if with_page and out["id_ok"]:
-        w = tp.page(page_addrs(g["n_tx"], g["n_rx"]))
-        out["page"] = decode_page(w, g["n_tx"], g["n_rx"], g["clk_mhz"], rl)
+        w = tp.page(page_addrs(g["n_tx"], g["n_rx"], ver, g["ncore"] or 8))
+        out["page"] = decode_page(w, g["n_tx"], g["n_rx"], g["clk_mhz"], rl, ver, g["ncore"] or 8)
         out["page_raw"] = {str(a): v for a, v in sorted(w.items())}
     return out
 
@@ -301,9 +378,9 @@ def preflight(tp, role, tx_en, rx_en, shape=None):
     clears only on the card's reset and would make the run fatal at once), and every lane the
     role and masks enable is up. Returns (gen, None) or (gen, why)."""
     i = tp.rd("ID")
-    if i != ID_MAGIC:
-        return None, ("die %s has no TP3 link page at %#x (ID %#010x, want %#010x): not a JC_TP_LINK "
-                      "bitstream" % (tp.name, tp.base, i, ID_MAGIC))
+    if i not in ID_VERSIONS:
+        return None, ("die %s has no TP3 link page at %#x (ID %#010x, want one of %s): not a JC_TP_LINK "
+                      "bitstream" % (tp.name, tp.base, i, ",".join("%#010x" % x for x in sorted(ID_VERSIONS))))
     g = decode_gen(tp.rd("GEN"))
     if shape is not None and g != shape:
         return g, "die %s GEN %s differs from die's %s" % (tp.name, g, shape)
@@ -460,9 +537,25 @@ def cmd_status(a, br):
                  p["msg_rx"], p["argx_tx"], p["argx_rx"], p["copies"], p["ex_max_us"], p["soak_ok"],
                  p["soak_bad"], p["soak_tx"], p["werr"]))
         for e in p["rx_lanes"]:
-            print("JCTP3_RX die=%s lane=%d ch=%d core=%d falls=%d crc=%d commit=%d dup=%d stale=%d dn_coinc=%d"
-                  % (n, e["lane"], e["ch"], e["core"], e["falls"], e["crc"], e["commit"], e["dup"],
-                     e["stale"], e["dn_coinc"]))
+            print("JCTP3_RX die=%s lane=%d ch=%d core=%d falls=%d binned=%d open=%d crc=%d commit=%d dup=%d "
+                  "stale=%d dn_coinc=%d"
+                  % (n, e["lane"], e["ch"], e["core"], e["falls"], sum(e["dn_hist"].values()), e["open"],
+                     e["crc"], e["commit"], e["dup"], e["stale"], e["dn_coinc"]))
+        if p.get("version", 1) >= 2:
+            lk = p["locks"]
+            print("JCTP3_LOCKS die=%s qpll_lvl=%#x qpll_fell=%#x gtg_lvl=%d gtg_fell=%d"
+                  % (n, lk["qpll_lvl"], lk["qpll_fell"], lk["gtg_lvl"], lk["gtg_fell"]))
+            for x in p["rx_diag"]:
+                print("JCTP3_RXDIAG die=%s core=%d ch=%d hard_err=%d lane_up_falls=%d soft_err_cycles=%d rxbuf_err=%d"
+                      % (n, x["core"], 2 * x["core"], x["hard_err"], x["lane_up_falls"], x["soft_err_cycles"],
+                         x["rxbuf_err"]))
+            for k, v in sorted(s["gt"].items()):
+                if v != decode_gt(GT_RESET):
+                    print("JCTP3_GT die=%s core=%d txdiff=%d txpre=%d txpost=%d rxlpmen=%d (not the reset value)"
+                          % (n, k, v["txdiff"], v["txpre"], v["txpost"], v["rxlpmen"]))
+            nq = (g["ncore"] + 1) // 2 if g["ncore"] else 4
+            if lk["qpll_lvl"] != (1 << nq) - 1:
+                bad.append("die %s QPLL unlocked on quads %#x" % (n, ~lk["qpll_lvl"] & ((1 << nq) - 1)))
         if s["lanes_missing"]:
             print("JCTP3_LINK_DOWN die=%s link=%#x missing=%s lanes_from=%s" % (n, s["regs"]["LINK"],
                   ",".join(s["lanes_missing"]), s["lanes_from"]))
@@ -700,7 +793,7 @@ def soak_totals(runs, gens, roles):
             t = tot.setdefault(n, dict(rto=0, hb=0, failover=0, proto=0, msg_tx=0, msg_rx=0, soak_ok=0,
                                        soak_bad=0, soak_tx=0, ex_max_us=0.0,
                                        ex_hist={b: 0 for b in bin_names(EX_EDGES)},
-                                       tx={}, rx={}, chunk_beats=None))
+                                       tx={}, rx={}, chunk_beats=None, rx_diag={}, qpll_fell=0, gtg_fell=0))
             for k in ("rto", "hb", "failover", "proto", "msg_tx", "msg_rx", "soak_ok", "soak_bad", "soak_tx"):
                 t[k] += p[k]
             t["ex_max_us"] = max(t["ex_max_us"], p["ex_max_us"] or 0.0)
@@ -722,6 +815,14 @@ def soak_totals(runs, gens, roles):
                     x[f] += e[f]
                 for b, v in e["dn_hist"].items():
                     x["dn_hist"][b] += v
+                x["open_max"] = max(x.get("open_max", 0), e.get("open", 0))
+            if p.get("version", 1) >= 2:
+                for y in p["rx_diag"]:
+                    z = t["rx_diag"].setdefault(y["core"], dict(core=y["core"], **{f: 0 for f in DIAG_FIELDS}))
+                    for f in DIAG_FIELDS:
+                        z[f] += y[f]
+                t["qpll_fell"] |= p["locks"]["qpll_fell"]
+                t["gtg_fell"] |= p["locks"]["gtg_fell"]
     for n, t in tot.items():
         for x in t["rx"].values():
             x["crc_per_commit"] = (x["crc"] / x["commit"]) if x["commit"] else None
@@ -729,6 +830,7 @@ def soak_totals(runs, gens, roles):
             x["ber_est"] = (x["crc"] / bits) if bits else None
         t["tx"] = [t["tx"][i] for i in sorted(t["tx"])]
         t["rx"] = [t["rx"][i] for i in sorted(t["rx"])]
+        t["rx_diag"] = [t["rx_diag"][k] for k in sorted(t["rx_diag"])]
     return tot
 
 
@@ -775,10 +877,10 @@ def cmd_soak(a, br):
         t = tot[n]
         for x in t["rx"]:
             print("JCTP3_SOAK_RX die=%s lane=%d ch=%s core=%s commit=%d crc=%d crc_per_commit=%s ber_est=%s "
-                  "falls=%d dup=%d stale=%d dn_coinc=%d dn_hist=%s"
+                  "falls=%d open_max=%d dup=%d stale=%d dn_coinc=%d dn_hist=%s"
                   % (n, x["lane"], x["ch"], x["core"], x["commit"], x["crc"],
                      "na" if x["crc_per_commit"] is None else "%.3g" % x["crc_per_commit"],
-                     "na" if x["ber_est"] is None else "%.3g" % x["ber_est"], x["falls"], x["dup"],
+                     "na" if x["ber_est"] is None else "%.3g" % x["ber_est"], x["falls"], x.get("open_max", 0), x["dup"],
                      x["stale"], x["dn_coinc"], ",".join("%s:%d" % kv for kv in x["dn_hist"].items())))
         for x in t["tx"]:
             print("JCTP3_SOAK_TX die=%s lane=%d ch=%s core=%s frames=%d data=%d resent=%d acks=%d falls=%d dn_coinc=%d"
@@ -786,6 +888,12 @@ def cmd_soak(a, br):
                      x["falls"], x["dn_coinc"]))
         print("JCTP3_SOAK_EXHIST die=%s %s max_us=%s" % (n, " ".join("%s=%d" % kv for kv in t["ex_hist"].items()),
                                                         t["ex_max_us"]))
+        for x in t["rx_diag"]:
+            print("JCTP3_SOAK_RXDIAG die=%s core=%d ch=%d hard_err=%d lane_up_falls=%d soft_err_cycles=%d rxbuf_err=%d"
+                  % (n, x["core"], 2 * x["core"], x["hard_err"], x["lane_up_falls"], x["soft_err_cycles"],
+                     x["rxbuf_err"]))
+        if t["rx_diag"]:
+            print("JCTP3_SOAK_LOCKS die=%s qpll_fell_any_run=%#x gtg_fell_any_run=%d" % (n, t["qpll_fell"], t["gtg_fell"]))
     for l in tlines:
         print(l)
     rec = dict(runs=len(runs), epochs=epochs, positions=a.positions, n_exch=a.n_exch,
@@ -822,7 +930,7 @@ def cmd_relink(a, br):
         return 1
     for tp in tps:
         i = tp.rd("ID")
-        if i != ID_MAGIC:
+        if i not in ID_VERSIONS:
             print("JCTP3_RELINK_FAIL die %s has no TP3 page (ID %#010x); nothing was written" % (tp.name, i))
             return 1
         if not a.force and L.Die(br, tp.name, a.base).rd("STATUS") & 3 == L.S_RUN:
@@ -869,11 +977,47 @@ def cmd_relink(a, br):
         time.sleep(0.2)
 
 
+def cmd_gt(a, br):
+    """Read or write the GT<k> registers (header, gt)."""
+    names = [a.die] + ([a.die2] if a.die2 else [])
+    tps = [Tp(br, n, a.tp_base) for n in names]
+    want = dict(txdiff=a.txdiff, txpre=a.txpre, txpost=a.txpost, rxlpmen=a.rxlpmen)
+    writing = any(v is not None for v in want.values())
+    for tp in tps:
+        i = tp.rd("ID")
+        if ID_VERSIONS.get(i, 0) < 2:
+            print("JCTP3_GT_FAIL die %s ID %#010x has no GT registers (needs version 2, jccard_tp3h); "
+                  "nothing was written" % (tp.name, i))
+            return 1
+        if writing and not a.force and L.Die(br, tp.name, a.base).rd("STATUS") & 3 == L.S_RUN:
+            print("JCTP3_GT_FAIL die %s token loop is RUNNING; --force to write anyway; nothing was written" % tp.name)
+            return 1
+    relink = False
+    for tp in tps:
+        for k in range(8):
+            r = "GT%d" % k
+            old = tp.rd(r)
+            if writing and a.cores >> k & 1:
+                new = encode_gt(old, **want)
+                tp.wr_check(r, new, GT_MASK)
+                if decode_gt(new)["rxlpmen"] != decode_gt(old)["rxlpmen"]:
+                    relink = True
+                old = new
+            v = decode_gt(old)
+            print("JCTP3_GT die=%s core=%d ch=%d txdiff=%d txpre=%d txpost=%d rxlpmen=%d raw=%#010x"
+                  % (tp.name, k, 2 * k, v["txdiff"], v["txpre"], v["txpost"], v["rxlpmen"], old))
+    if relink:
+        print("JCTP3_GT_NEEDS_RELINK an RXLPMEN changed: it takes effect after the RX PMA is "
+              "re-initialised (jc_tp3.py relink --all: CTRL PMA_INIT)")
+    print("JCTP3_GT_DONE dies=%s wrote=%d" % (",".join(names), int(writing)))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     num = lambda s: int(s, 0)  # noqa: E731
-    for name in ("status", "soak", "relink"):
+    for name in ("status", "soak", "relink", "gt"):
         p = sub.add_parser(name)
         p.add_argument("--sock", required=True)
         p.add_argument("--die", required=True)
@@ -912,6 +1056,12 @@ def main(argv=None):
             p.add_argument("--no-temps", action="store_true")
             p.add_argument("--no-link-preflight", dest="link_preflight", action="store_false",
                            help="start even with an enabled lane down (S2/S3 experiments)")
+        if name == "gt":
+            p.add_argument("--cores", type=num, default=0xFF, help="bit k = core k (GT channel 2k)")
+            for f in ("txdiff", "txpre", "txpost"):
+                p.add_argument("--" + f, type=num)
+            p.add_argument("--rxlpmen", type=int, choices=(0, 1))
+            p.add_argument("--force", action="store_true")
         if name == "relink":
             g = p.add_mutually_exclusive_group(required=True)
             g.add_argument("--all", action="store_true")
@@ -932,15 +1082,18 @@ def main(argv=None):
     if a.cmd == "soak":
         if not 0 <= a.positions <= 65536:
             ap.error("--positions 0..65536 (0 = 65,536)")
+    if a.cmd == "gt" and not 0 < a.cores < 256:
+        ap.error("--cores names 1..8 cores (mask 0x01..0xFF)")
     if a.cmd == "relink":
         if a.cores is not None and not 0 < a.cores < 256:
             ap.error("--cores names 1..8 cores (mask 0x01..0xFF)")
         if a.all and (a.hold or a.release):
             ap.error("--hold/--release go with --cores")
-    pre = {"status": "JCTP3_STATUS_BAD", "soak": "JCTP3_SOAK_FAIL", "relink": "JCTP3_RELINK_FAIL"}[a.cmd]
+    pre = {"status": "JCTP3_STATUS_BAD", "soak": "JCTP3_SOAK_FAIL", "relink": "JCTP3_RELINK_FAIL",
+           "gt": "JCTP3_GT_FAIL"}[a.cmd]
     try:
         br = L.Broker(a.sock)
-        return {"status": cmd_status, "soak": cmd_soak, "relink": cmd_relink}[a.cmd](a, br)
+        return {"status": cmd_status, "soak": cmd_soak, "relink": cmd_relink, "gt": cmd_gt}[a.cmd](a, br)
     except (RuntimeError, OSError, ValueError, KeyError) as e:
         print("%s %s" % (pre, e))
         return 1
