@@ -2026,3 +2026,18 @@ unexpected endpoint's source named.
   Read: the refclk hypothesis (S6) is not supported as the main cause; a shared quad refclk would hit
   both lanes of a quad alike. Falls are soft-error (sync-header / bit error) driven: per-lane SI.
   Next: GT knob sweep (RXLPMEN, TXDIFFCTRL, TXPOST) on die A ch12/ch14 (fed by die B TX lanes 0/1).
+- S5 on tp3h: S5_PASS (pair, N 500, input x2, 2x2, ids equal to jccard_tp1b n500); die B fab SLR max
+  77.4 / 78.8 C, VRM 66 / 68 C. First attempt (s5_fail1/) refused input_r2 at preflight on a die A
+  ch12/ch14 transient fall: preflight and status now resample LINK (10 reads, 20 ms; 59351029, 27ec136b).
+- S7 sweep on tp3h, position 500 (s7f + s7g; s7f's r256 refused on the same transient, rerun in s7g):
+    4x4c  T_RTO 20   13.744   ref EQUAL       r256 T_RTO 256  14.020  ref EQUAL
+    r5    T_RTO 5    14.030   ref EQUAL       3x3  T_RTO 20   14.019  ref EQUAL (masks 0x7/0x7)
+    r64   T_RTO 64   13.835   ref EQUAL       4x4c2 T_RTO 20  13.756  ref EQUAL
+  T_RTO read back per row from status_after. Two clusters (13.74-13.84, 14.02-14.03) that follow
+  neither T_RTO nor lane count (3x3 at the default T_RTO is in the upper one; both 4x4 controls in the
+  lower). Control spread across loads 13.41-13.88. Ruling: keep T_RTO 20 us and 4x4; no setting is
+  distinguishable from the control; the TP link is not the throughput limit. Best measured 14.03 tok/s.
+  No wedge in 6 runs, including r5 (the tp3g wedge row).
+- START gap MEASURED (--phase-log, CTRL START wr32 reply times): 11.98-12.26 ms on all three s7f rows;
+  die B ex_max 12.0-12.7 ms on the same rows: B's worst exchange wait is the START gap. tp3g's 36.81 ms
+  was one slow broker round trip (about 3x the usual 12 ms).
