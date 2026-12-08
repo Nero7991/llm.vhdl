@@ -154,6 +154,12 @@ entity seq_desc_fetch is
     -- that never drops `done` and a `ready` that never arrives, so it is a
     -- liveness bound on the whole handshake, not only on the computation.
     WDOG_LIMIT : positive := 4096;
+    -- (jccard_tp3h, 2026-12-07) The S_WAIT / S_ABORT bound while `wait_tp` is high: the live job
+    -- waits on the OTHER die (a TP exchange), whose own start can lag by a CoE round trip or more
+    -- (MEASURED 2026-12-07: 20-25 ms in passing runs, 32.43 ms in the run that hit WDOG_LIMIT
+    -- 4,000,000 at 125 MHz).  A dead peer is the TP link's T_FATAL's to detect (100 ms).  Default
+    -- equal to WDOG_LIMIT's default: without `wait_tp` the walker is as it was.
+    WDOG_TP    : positive := 4096;
     -- Simulation-only protocol assertions.  Same role as gdn_emit_chain's
     -- STRICT_PRODUCER: the testbench drives harder than the real system on
     -- purpose, so these must be switchable rather than unconditional.  They
@@ -275,7 +281,10 @@ entity seq_desc_fetch is
     bg_err       : in  std_logic := '0';
     -- END_HOLD (above): the token end waits for llama_top's argmax merge.
     end_req      : out std_logic;
-    end_rel      : in  std_logic := '0'
+    end_rel      : in  std_logic := '0';
+    -- (jccard_tp3h) the live job waits on the peer die: S_WAIT and S_ABORT use WDOG_TP instead of
+    -- WDOG_LIMIT while it is high.  Default '0': WDOG_LIMIT everywhere, as before.
+    wait_tp      : in  std_logic := '0'
   );
 end entity;
 
@@ -390,6 +399,19 @@ architecture rtl of seq_desc_fetch is
   -- -- and it is the one case the "done with no job outstanding" assertion
   -- must not flag, or the assertion cries wolf on correct behaviour.
   signal post_ack : std_logic_vector(NUNIT-1 downto 0) := (others => '0');
+
+  -- ---- abort recovery (jccard_tp3h, 2026-12-07) ----------------------------
+  -- SILICON: after a WDOG during a TP exchange plus a host ABORT, neither die issued step 0 again
+  -- until a reprogram.  The abort path S_WAIT -> S_ABORT -> S_TOKDONE never acked the in-flight
+  -- unit (u_ack is S_COMPLETE's alone) and never cleared its armed / done_seen, so a unit that
+  -- holds `done` until acked (seq_vec_issue V_HOLD, A's adapter) held it forever and S_ISSUE (which
+  -- needs u_done = '0') stalled every later start of that unit.  Now the unit in flight when the
+  -- abort path leaves S_ABORT is an ORPHAN: whenever its raw `done` or its captured done_seen is
+  -- high (at once, or whenever a late completion arrives) it gets a one-cycle u_ack (`oack`) and
+  -- its armed / done_seen / err_seen clear (a unit that only pulsed done leaves no stale done_seen).  A new start of that unit clears the orphan flag first (its done is then the new job's).
+  signal orphan : std_logic_vector(NUNIT-1 downto 0) := (others => '0');
+  signal oack   : std_logic_vector(NUNIT-1 downto 0) := (others => '0');
+  signal lim    : unsigned(31 downto 0);
 
   -- ---- combinational decode helpers ------------------------------------
   -- Pure functions of one bank's words.  Used for the live bank (the `job_*`
@@ -680,6 +702,8 @@ begin
         armed      <= (others => '0');
         post_ack   <= (others => '0');
         epoch_seen <= (others => (others => '0'));
+        orphan     <= (others => '0');
+        oack       <= (others => '0');
       else
         for u in 0 to NUNIT-1 loop
           if (armed(u) = '1' or (start_acc = '1' and cur_unit = u))
@@ -695,7 +719,7 @@ begin
         end if;
 
         for u in 0 to NUNIT-1 loop
-          if state = S_COMPLETE and cur_unit = u then
+          if (state = S_COMPLETE and cur_unit = u) or oack(u) = '1' then
             post_ack(u) <= '1';
           elsif u_done(u) = '0' then
             post_ack(u) <= '0';
@@ -710,9 +734,33 @@ begin
           err_seen(cur_unit)  <= '0';
           armed(cur_unit)     <= '0';
         end if;
+
+        -- abort recovery (header of `orphan`).  S_ABORT exits on done_seen or the watchdog; the
+        -- unit in flight becomes an orphan on that edge.  An orphan's raw done is acked (one cycle)
+        -- and its capture state cleared; the ack's own cycle never acks again (oack = '0' guard).
+        oack <= (others => '0');
+        for u in 0 to NUNIT-1 loop
+          if start_acc = '1' and cur_unit = u then
+            orphan(u) <= '0';
+          elsif state = S_ABORT and cur_unit = u and (done_seen(u) = '1' or wdog >= lim) then
+            orphan(u) <= '1';                                                    -- MUT:OR1
+          elsif orphan(u) = '1' and (u_done(u) = '1' or done_seen(u) = '1') and oack(u) = '0' then
+            oack(u)      <= '1';
+            orphan(u)    <= '0';
+            done_seen(u) <= '0';
+            err_seen(u)  <= '0';
+            armed(u)     <= '0';
+          end if;
+        end loop;
       end if;
     end if;
   end process;
+
+  -- The watchdog bound of the live state: WDOG_TP while the live job waits on the peer die
+  -- (`wait_tp`, S_WAIT and S_ABORT), WDOG_LIMIT otherwise (S_ISSUE always: `wait_tp` describes
+  -- the live job, and in S_ISSUE the candidate is not live yet).
+  lim <= to_unsigned(WDOG_TP, 32) when wait_tp = '1' and (state = S_WAIT or state = S_ABORT)
+         else to_unsigned(WDOG_LIMIT, 32);
 
   -- ======================================================================
   -- JOB FSM.
@@ -866,7 +914,7 @@ begin
             -- different question (has it been RELEASED, not has it FIRED).
             if done_seen(cur_unit) = '1' then
               state <= S_COMPLETE;
-            elsif wdog >= WDOG_LIMIT then
+            elsif wdog >= lim then                                                -- MUT:WT1
               err_r      <= '1';
               err_code_r <= ERR_WDOG;
               err_step_r <= live_step;
@@ -913,7 +961,7 @@ begin
             -- are outstanding.  Wait for the completion or the watchdog, then
             -- report.  The error is already latched.
             jvalid_r <= '0';
-            if done_seen(cur_unit) = '1' or wdog >= WDOG_LIMIT then
+            if done_seen(cur_unit) = '1' or wdog >= lim then
               state <= S_TOKDONE;
             end if;
 
@@ -1057,7 +1105,7 @@ begin
     -- Held while in S_ISSUE, not pulsed: a `start` into a unit that is not
     -- listening is the same defect as a `done` into a D that is not listening.
     u_start(u) <= '1' when state = S_ISSUE and cur_unit = u else '0';
-    u_ack(u)   <= '1' when state = S_COMPLETE and cur_unit = u else '0';
+    u_ack(u)   <= '1' when (state = S_COMPLETE and cur_unit = u) or oack(u) = '1' else '0';   -- MUT:OR2
   end generate;
 
 end architecture;

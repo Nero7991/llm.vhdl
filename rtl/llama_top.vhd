@@ -242,6 +242,12 @@ entity llama_top is
     REGMAX  : positive := region_max(SHAPE);
 
     WDOG_LIMIT : positive := 200000;
+    -- (jccard_tp3h, 2026-12-07) the walker's bound while the live job waits on the PEER die (a TP
+    -- exchange: VEC_RES3 gated on its RX slot, an A TX job held for the wrapper's staging slot;
+    -- `tp_wait`).  2**30 cycles = 8.59 s at 125 MHz: 265x the longest measured start skew (32.43 ms,
+    -- the run that hit WDOG_LIMIT 4,000,000) and 86x the link's own T_FATAL (100 ms), which detects a
+    -- dead peer first.  Spec 2026-12-07-jc-tp3h-link-diagnostics.md section 5.
+    WDOG_TP    : positive := 2**30;
     STRICT     : boolean  := true;
 
     -- Bisection switches.  See the header.  Both false = the real units.
@@ -1713,6 +1719,13 @@ architecture rtl of llama_top is
   -- TP_LINK (phase 3): the TX start gate (A's S_GO), the END_TOKEN argmax hold, the LM row
   -- base of this die's windows, the sampler's running best value and local index, the merged id
   signal tp_a_hold   : std_logic := '0';
+  -- (jccard_tp3h) the live D job waits on the peer die (the walker's WDOG_TP applies), and the TP
+  -- FLUSH: after a host abort or any walker error (until the next token's go) every TP gate opens
+  -- and the RX slot state clears, so a unit held at a TP gate finishes (the walker then acks it as
+  -- an orphan) and the next token starts from a clean exchange state.  Without it a VEC_RES3 held
+  -- for a slot that the dead run never fills held the D-vec issuer forever (silicon 2026-12-07).
+  signal tp_wait, tp_flush, flush_r : std_logic := '0';
+  signal err_i : std_logic;
   signal tp_end_req, tp_end_rel : std_logic := '0';
   signal tp_lm_base  : unsigned(31 downto 0) := (others => '0');
   signal smp_best    : std_logic_vector(31 downto 0) := (others => '0');
@@ -2737,17 +2750,34 @@ begin
   -- ======================================================================
   d_ren <= d_ren_i;
   busy  <= busy_i;
+  err   <= err_i;
+  -- (jccard_tp3h) the TP wait and the TP flush (signal comment above)
+  tp_wait <= '1' when (to_integer(job_unit) = U_V and tp_v3 = '1')
+                      or (to_integer(job_unit) = U_A and tp_a_tx = '1') else '0';
+  tp_flush <= flush_r or err_i;
+  flush_p : process(clk) is
+  begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        flush_r <= '0';
+      elsif abort = '1' then
+        flush_r <= '1';
+      elsif go_walk = '1' and busy_i = '0' then
+        flush_r <= '0';
+      end if;
+    end if;
+  end process;
 
   u_fetch : entity work.seq_desc_fetch
     generic map(
       NREG => NREGION, EPOCH_W => EPOCH_W, NUNIT => NUNIT,
       NSUB_MAX => 64, STEP_W => STEP_W,
-      WDOG_LIMIT => WDOG_LIMIT, STRICT_PROTO => STRICT, END_HOLD => TP_LINK)
+      WDOG_LIMIT => WDOG_LIMIT, WDOG_TP => WDOG_TP, STRICT_PROTO => STRICT, END_HOLD => TP_LINK)
     port map(
       clk => clk, rst => rst,
       go => go_walk, tbl_len => tbl_len, abort => abort,
       busy => busy_i, tok_done => tok_done_i, tok_ack => tok_ack,
-      err => err, err_code => err_code, err_step => err_step,
+      err => err_i, err_code => err_code, err_step => err_step,
       steps_done => steps_done,
       d_raddr => d_raddr, d_ren => d_ren_i, d_rdata => d_rdata,
       d_rvalid => d_rvalid,
@@ -2766,6 +2796,7 @@ begin
       chk_dst_off => chk_dst_off, chk_n_rows => chk_n_rows,
       u_start => u_start, u_ready => u_ready, u_done => u_done,
       u_ack => u_ack, u_err => u_err, u_done_epoch => u_done_epoch,
+      wait_tp => tp_wait,
       bg_busy => b_bg_busy, bg_err => b_bg_err,
       end_req => tp_end_req, end_rel => tp_end_rel);
 
@@ -3083,9 +3114,11 @@ begin
                          and ((act_unit = U_A and tp_a_rx = '1') or uw_reg(U_A) >= NREGION)
                 else '0';
     tp_g_rx  <= '1' when act_unit = U_A and tp_a_rx = '1' else '0';
-    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' else '1';
+    tp_gate  <= '0' when tp_v3 = '1' and rx_valid(slot_i(tp_v_slot)) = '0' and tp_flush = '0'
+                else '1';                                                          -- MUT:FL1
     -- TP_LINK: the TX start gate (A's S_GO) on the wrapper's staging slot
     tp_a_hold <= '1' when TP_LINK and tp_a_tx = '1' and tpl_tx_free(slot_i(tp_a_slot)) = '0'
+                          and tp_flush = '0'
                  else '0';
     tp_ey    <= rx_exp(slot_i(tp_v_slot));
 
@@ -3331,7 +3364,7 @@ begin
           end if;
           if v_taken(V_RES) = '1' and tp_v3 = '1' then
             v_pend <= '1';
-            assert rx_valid(slot_i(tp_v_slot)) = '1'
+            assert rx_valid(slot_i(tp_v_slot)) = '1' or tp_flush = '1'
               report "llama_top: VEC_RES3 was accepted on an RX slot that is not valid; the "
                    & "start gate did not hold it" severity failure;
           end if;
@@ -3340,7 +3373,7 @@ begin
             rx_valid(slot_i(tp_v_slot)) <= '0';
             -- TP_LINK: the slot's credit back to the wrapper (a pulse; releases tp_link's
             -- message, ledger R1 D3)
-            if TP_LINK then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;
+            if TP_LINK and tp_flush = '0' then rxfree_r(slot_i(tp_v_slot)) <= '1'; end if;
           end if;
           -- TP_LINK: the wrapper's rx_set PULSE (one cycle after the copy's last rxm write)
           -- makes the slot VALID as a level, with the message's exponent and residual CRC.
@@ -3359,6 +3392,12 @@ begin
                 rx_rcrc(s2)  <= tpl_rx_set_rcrc;
               end if;
             end loop;
+          end if;
+          -- (jccard_tp3h) the TP flush: no slot stays VALID and no arm stays pending into the next
+          -- token (the dead run's wrapper is restarted by the host's TP START)
+          if tp_flush = '1' then
+            rx_valid <= "00";                                                       -- MUT:FL2
+            arm_pend <= '0';
           end if;
         end if;
       end if;
@@ -3384,7 +3423,7 @@ begin
             -- are replicated state.  Then this add's CRC accumulates over its output writes
             -- (enabled lanes, in write order) and its exponent, latched at its done.
             if v_taken(V_RES) = '1' and tp_v3 = '1' then
-              if rx_rcrc(slot_i(tp_v_slot)) /= own_rcrc and div_r = '0' then
+              if rx_rcrc(slot_i(tp_v_slot)) /= own_rcrc and div_r = '0' and tp_flush = '0' then
                 div_r   <= '1';
                 div_key <= tkey(tok_pos, to_integer(tp_v_ord));
                 report "llama_top: TP_LINK residual CRC mismatch at the VEC_RES3 on slot "
@@ -3456,6 +3495,13 @@ begin
               when 2 =>
                 if tp_end_req = '0' then ax_st <= 0; end if;
             end case;
+            -- (jccard_tp3h) the TP flush: the residual CRC restarts from its reset value on both
+            -- dies (each die's flushed add is garbage) and an ARGX wait of the dead token ends
+            if tp_flush = '1' then
+              own_rcrc <= (others => '0');
+              crc_on   <= '0';
+              if ax_st = 1 then ax_st <= 0; end if;
+            end if;
           end if;
         end if;
       end process;
