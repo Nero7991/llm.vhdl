@@ -2008,3 +2008,21 @@ unexpected endpoint's source named.
 - Ruling: do NOT reload tp3g (2 h, discarded when tp3h is programmed). Wait for jccard_tp3h (TP-wait
   watchdog 8.59 s + orphan ack) and run the sweep there. s7_throughput.sh now passes --phase-log so the
   START gap is measured per run (<cfg>.phase.jsonl), not inferred from ex_max.
+
+## jccard_tp3h on silicon (2026-12-08)
+
+- Build: tp3h-diag a6b583e8, WNS +0.050 (clk_core), aclk_a +0.149, bclk +0.063, WHS +0.000; CDC 191
+  critical, unknown 0, refused 0 (commit 4b88466e). Host tree: tp3h-diag merged with tp1 64a2bcb1
+  (6397ebe8, pytest tools/jc 855 passed). env_tp3.sh REPO/BIT repointed (old in env_tp3.sh.r3).
+- Programmed 16:21 ET (BCPROG_DONE now on its own line), reload LA_ALL_DONE 18:26 ET, JCVERIFY 13946 /
+  3 / 28 both dies. s0 --relink S0_PASS (A rx3 ch10, B rx1 ch2 + rx3 ch6 down before relink).
+- Counter page v2 reads (magic_ok=1). JCTP3_LOCKS qpll_fell=0xf on both dies before any START: the
+  relink's PMA_INIT resets the QPLLs, so this is expected, not evidence. gtg_fell=0.
+- MEASURED idle RX rates (jc_tp3.py status twice, 128.5 s apart, no START, s8/status_w0/w1.txt):
+    die A ch8 1.61/s, ch10 1.16/s, ch12 14.51/s, ch14 19.49/s
+    die B ch0 1.11/s, ch2 0.88/s, ch4 0.75/s, ch6 0.69/s;  hard_err 0, rxbuf_err 0 everywhere;
+    ~28-50 soft-error cycles per lane_up fall.
+  Since-config totals show same-quad lanes 300x apart (A ch8 10644 vs ch10 35; B ch0 6941 vs ch2 34).
+  Read: the refclk hypothesis (S6) is not supported as the main cause; a shared quad refclk would hit
+  both lanes of a quad alike. Falls are soft-error (sync-header / bit error) driven: per-lane SI.
+  Next: GT knob sweep (RXLPMEN, TXDIFFCTRL, TXPOST) on die A ch12/ch14 (fed by die B TX lanes 0/1).
