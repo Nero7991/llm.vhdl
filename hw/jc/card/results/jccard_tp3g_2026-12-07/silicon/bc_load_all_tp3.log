@@ -1,0 +1,16 @@
+LA_START 2026-12-07T18:17:18-05:00 chain AB dies A B
+JCLOAD_DONE last=4062859 committed=4062860 crc_fail=9 resyncs=0 pieces=13946 matched, wall 3289 s (planning 30 s), connections=21 reconnects=20, this run sent 8016600768 data bytes in 3258 s at 2.46 MB/s
+JCVERIFY_PASS 13946 pieces, 0 bad
+JCLOAD_DONE last=20003 committed=4096810 crc_fail=9 resyncs=0 pieces=3 matched, wall 16 s (planning 0 s), connections=1 reconnects=0, this run sent 39677952 data bytes in 16 s at 2.53 MB/s
+JCVERIFY_PASS 3 pieces, 0 bad
+JCLOAD_DONE last=360561 committed=4457375 crc_fail=9 resyncs=0 pieces=28 matched, wall 290 s (planning 2 s), connections=3 reconnects=2, this run sent 715257856 data bytes in 288 s at 2.48 MB/s
+JCVERIFY_PASS 28 pieces, 0 bad
+LA_DIE_DONE A 2026-12-07T19:19:47-05:00
+JCLOAD_DONE last=4072228 committed=4072229 crc_fail=9 resyncs=0 pieces=13946 matched, wall 3355 s (planning 31 s), connections=23 reconnects=22, this run sent 8035176256 data bytes in 3324 s at 2.42 MB/s
+JCVERIFY_PASS 13946 pieces, 0 bad
+JCLOAD_DONE last=20003 committed=4106179 crc_fail=9 resyncs=0 pieces=3 matched, wall 16 s (planning 0 s), connections=1 reconnects=0, this run sent 39678464 data bytes in 16 s at 2.54 MB/s
+JCVERIFY_PASS 3 pieces, 0 bad
+JCLOAD_DONE last=360561 committed=4466744 crc_fail=10 resyncs=0 pieces=28 matched, wall 283 s (planning 2 s), connections=2 reconnects=1, this run sent 715265792 data bytes in 281 s at 2.54 MB/s
+JCVERIFY_PASS 28 pieces, 0 bad
+LA_DIE_DONE B 2026-12-07T20:22:45-05:00
+LA_ALL_DONE 2026-12-07T20:22:45-05:00

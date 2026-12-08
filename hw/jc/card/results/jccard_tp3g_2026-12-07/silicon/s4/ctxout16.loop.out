@@ -1,0 +1,10 @@
+jc_loop: pwr JCPWR_GUARD_OK no_page=A,B
+jc_loop: tp3 preflight: CAP_TP3, pages, shape {'n_tx': 4, 'n_rx': 4, 'ncore': 8, 'clk_mhz': 125}, lanes up
+jc_loop: die A row source gather, EMB_BASE 0x10f30c000
+jc_loop: die B row source gather, EMB_BASE 0x10faec000
+jc_loop: tp3 link started on B and A, epoch 119, A->B 0x3 B->A 0x3
+timing 23 GOs
+jc_loop: tp3 counters -> /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/s4/ctxout16.tp3.json
+JCLOOP_TEMP run=s4_ctxout16 die=A max_slr0=56.0 max_slr1=55.4 slr_from=fabric(4) vrm_max=54 vrm_a_max=10.25 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=0.62 samples=4 missing=0 span_s=6 fab=4 fab_max_slr0=60.4 fab_max_slr1=58.3 fab_vccint_min=0.829 fab_ot=0 fab_alarm=0
+JCLOOP_TEMP run=s4_ctxout16 die=B max_slr0=74.4 max_slr1=73.7 slr_from=fabric(4) vrm_max=67 vrm_a_max=12.75 vccint_min=0.848 sysmon_vccint_min=0.845 hbm_a_max=1.25 samples=4 missing=0 span_s=6 fab=4 fab_max_slr0=79.6 fab_max_slr1=76.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+JCLOOP_DONE ids=8 reason=MAX_NEW tp3=ok

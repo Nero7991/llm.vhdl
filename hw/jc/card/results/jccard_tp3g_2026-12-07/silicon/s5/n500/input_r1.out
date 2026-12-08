@@ -1,0 +1,22 @@
+embedding  mv4i /mnt/storage/llama-models/qwen38-27b-mv4i/token_embd.weight.mv4i M=248320 K=5120 ROWS_IF=48 AXI_DW=256 BLOCK=32 nports_w=24 n_scale_sub=3 nb=160 tiles=5174 w_exp=7 recipe=wide read=5120B x2
+program    /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/card0/token.dtbl: 15760 32-bit halves (985 descriptors of 8 64-bit words)
+release    /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/card0/token.rel: 985 entries
+program2   /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/card1/token.dtbl: 15776 32-bit halves (986 descriptors)
+release2   /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/card1/token.rel: 986 entries
+transport  JC broker /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/broker.sock die A
+card       seam v2 @BAR+0xE000 vocab=248320 embd=5120 layer=64 ctx=16384 chunk=1 x_stride=10304 l_stride=993344 | jc sock=/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/broker.sock die=A win=0xe060
+transport2 JC broker /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/broker.sock die B
+card2      seam v2 @BAR+0xE000 vocab=248320 embd=5120 layer=64 ctx=16384 chunk=1 x_stride=10304 l_stride=993344 | jc sock=/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/broker.sock die=B win=0xe060
+pipeline   card 0 -> host (R_X + exponent) -> card 1; card 1's argmax decides
+seq-reset  seam AND engine positions cleared (TOK_POS read back 0): the next token is a first token
+OPEN_ONLY  program streamed and read back, bases written, no GO issued.  h2c 66980 B, c2h 0 B.
+jc_loop: pwr JCPWR_GUARD_OK no_page=A,B
+jc_loop: tp3 preflight: CAP_TP3, pages, shape {'n_tx': 4, 'n_rx': 4, 'ncore': 8, 'clk_mhz': 125}, lanes up
+jc_loop: die A row source gather, EMB_BASE 0x10f30c000
+jc_loop: die B row source gather, EMB_BASE 0x10faec000
+jc_loop: tp3 link started on B and A, epoch 94, A->B 0x3 B->A 0x3
+timing 500 GOs
+jc_loop: tp3 counters -> /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/s5/n500/input_r1.tp3.json
+JCLOOP_TEMP run=loop die=A max_slr0=60.1 max_slr1=57.1 slr_from=fabric(10) vrm_max=55 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=4.50 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=62.0 fab_max_slr1=59.8 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+JCLOOP_TEMP run=loop die=B max_slr0=80.0 max_slr1=77.1 slr_from=fabric(10) vrm_max=70 vrm_a_max=20.75 vccint_min=0.848 sysmon_vccint_min=0.833 hbm_a_max=5.38 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=82.5 fab_max_slr1=79.5 fab_vccint_min=0.825 fab_ot=0 fab_alarm=0
+JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok

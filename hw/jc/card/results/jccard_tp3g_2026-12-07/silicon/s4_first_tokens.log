@@ -1,0 +1,36 @@
+S4 start 2026-12-07T18:56:59-07:00: max-new 8, lanes A->B 0x3 B->A 0x3, row base 0,120960
+TEMPS s4 before 2026-12-07T18:56:59-07:00
+TEMP die=A ts=2026-12-07T20:56:57.580-05:00 slr0=54.8613 slr1=53.0117 vrm=52 vrm_a=11
+TEMP die=B ts=2026-12-07T20:56:57.580-05:00 slr0=73.1399 slr1=72.6425 vrm=66 vrm_a=13.75
+S4 ctxin run 18:57:38: prompt 500 ids, max-new 1
+[ctxin] JCLOOP_TEMP run=s4_ctxin die=A max_slr0=57.9 max_slr1=57.1 slr_from=fabric(6) vrm_max=54 vrm_a_max=16.75 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=4.62 samples=6 missing=0 span_s=38 fab=6 fab_max_slr0=60.4 fab_max_slr1=58.3 fab_vccint_min=0.829 fab_ot=0 fab_alarm=0
+[ctxin] JCLOOP_TEMP run=s4_ctxin die=B max_slr0=76.5 max_slr1=73.9 slr_from=fabric(6) vrm_max=68 vrm_a_max=19.50 vccint_min=0.848 sysmon_vccint_min=0.849 hbm_a_max=5.00 samples=6 missing=0 span_s=38 fab=6 fab_max_slr0=79.6 fab_max_slr1=76.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[ctxin] JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok
+S4_ROW ctxin ids=1 die0==die1 ref=EQUAL (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids) pp_info=EQUAL first=3575 
+S4 ctxout16 run 18:59:11: prompt 16 ids, max-new 8
+[ctxout16] JCLOOP_TEMP run=s4_ctxout16 die=A max_slr0=56.0 max_slr1=55.4 slr_from=fabric(4) vrm_max=54 vrm_a_max=10.25 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=0.62 samples=4 missing=0 span_s=6 fab=4 fab_max_slr0=60.4 fab_max_slr1=58.3 fab_vccint_min=0.829 fab_ot=0 fab_alarm=0
+[ctxout16] JCLOOP_TEMP run=s4_ctxout16 die=B max_slr0=74.4 max_slr1=73.7 slr_from=fabric(4) vrm_max=67 vrm_a_max=12.75 vccint_min=0.848 sysmon_vccint_min=0.845 hbm_a_max=1.25 samples=4 missing=0 span_s=6 fab=4 fab_max_slr0=79.6 fab_max_slr1=76.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[ctxout16] JCLOOP_DONE ids=8 reason=MAX_NEW tp3=ok
+S4_ROW ctxout16 ids=8 die0==die1 ref=NONE pp_info=EQUAL first=271 332 1905 
+S4_NOREF ctxout16: no phase 1 capture on disk (TODO)
+S4 dcdc run 19:00:01: prompt 22 ids, max-new 8
+[dcdc] JCLOOP_TEMP run=s4_dcdc die=A max_slr0=56.7 max_slr1=56.0 slr_from=fabric(4) vrm_max=54 vrm_a_max=10.25 vccint_min=0.848 sysmon_vccint_min=0.854 hbm_a_max=0.62 samples=4 missing=0 span_s=6 fab=4 fab_max_slr0=60.4 fab_max_slr1=58.3 fab_vccint_min=0.829 fab_ot=0 fab_alarm=0
+[dcdc] JCLOOP_TEMP run=s4_dcdc die=B max_slr0=75.9 max_slr1=73.2 slr_from=fabric(4) vrm_max=67 vrm_a_max=14.00 vccint_min=0.848 sysmon_vccint_min=0.847 hbm_a_max=1.25 samples=4 missing=0 span_s=6 fab=4 fab_max_slr0=79.6 fab_max_slr1=76.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[dcdc] JCLOOP_DONE ids=8 reason=MAX_NEW tp3=ok
+S4_ROW dcdc ids=8 die0==die1 ref=NONE first=1206 7995 948 
+S4_NOREF dcdc: no phase 1 capture on disk (TODO)
+S4 readme run 19:01:13: prompt 500 ids, max-new 8
+[readme] JCLOOP_TEMP run=s4_readme die=A max_slr0=59.1 max_slr1=56.8 slr_from=fabric(10) vrm_max=54 vrm_a_max=20.50 vccint_min=0.848 sysmon_vccint_min=0.847 hbm_a_max=6.62 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=61.4 fab_max_slr1=59.5 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[readme] JCLOOP_TEMP run=s4_readme die=B max_slr0=80.4 max_slr1=76.4 slr_from=fabric(10) vrm_max=69 vrm_a_max=23.25 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=5.50 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=81.4 fab_max_slr1=78.4 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[readme] JCLOOP_DONE ids=8 reason=MAX_NEW tp3=ok
+S4_ROW readme ids=8 die0==die1 ref=NONE first=6892 25 11491 
+S4_NOREF readme: no phase 1 capture on disk (TODO)
+S4 k1 run 19:02:45: prompt 1 ids, max-new 1
+[k1] JCLOOP_TEMP run=s4_k1 die=A max_slr0=58.7 max_slr1=55.8 slr_from=fabric(4) vrm_max=55 vrm_a_max=10.50 vccint_min=0.848 sysmon_vccint_min=0.852 hbm_a_max=0.62 samples=4 missing=0 span_s=16 fab=4 fab_max_slr0=61.4 fab_max_slr1=59.5 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[k1] JCLOOP_TEMP run=s4_k1 die=B max_slr0=76.7 max_slr1=75.6 slr_from=fabric(4) vrm_max=69 vrm_a_max=13.25 vccint_min=0.848 sysmon_vccint_min=0.846 hbm_a_max=1.25 samples=4 missing=0 span_s=16 fab=4 fab_max_slr0=81.4 fab_max_slr1=78.4 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[k1] JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok
+S4_ROW k1 ids=1 die0==die1 ref=EQUAL (/mnt/storage/fk33_builds/jccard_tp1b/silicon/k1_token.ids) first=8678 
+TEMPS s4 after 2026-12-07T19:03:37-07:00
+TEMP die=A ts=2026-12-07T21:03:36.082-05:00 slr0=56.8353 slr1=55.4053 vrm=54 vrm_a=10.5
+TEMP die=B ts=2026-12-07T21:03:36.082-05:00 slr0=75.8755 slr1=74.4922 vrm=68 vrm_a=13
+S4_PASS_PARTIAL 2026-12-07T19:03:37-07:00 5 rows clean (die 0 == die 1, no TP latch); 3 without a phase 1 reference

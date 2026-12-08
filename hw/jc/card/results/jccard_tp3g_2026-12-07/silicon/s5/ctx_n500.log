@@ -1,0 +1,16 @@
+context test (JC): mode pair, dies A B, N 500 (SHORT, not the full context), 2 repeats, 2026-12-07 19:04:20
+tp3: reference ids /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500 (input), row base 0,120960, lanes A->B 0x3 B->A 0x3
+link input_r1: tp3 lanes up on A and B
+CTXTEST_RUN input_r1 start 19:05:01: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r1 die=A max_slr0=60.1 max_slr1=57.6 slr_from=fabric(12) vrm_max=55 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=4.50 samples=12 missing=0 span_s=40 fab=12 fab_max_slr0=62.0 fab_max_slr1=59.8 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r1 die=B max_slr0=80.0 max_slr1=77.3 slr_from=fabric(12) vrm_max=70 vrm_a_max=20.75 vccint_min=0.848 sysmon_vccint_min=0.833 hbm_a_max=5.38 samples=12 missing=0 span_s=40 fab=12 fab_max_slr0=82.5 fab_max_slr1=79.5 fab_vccint_min=0.825 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r1 end 19:05:42: rc 0, 500 GOs, 41 s, seam error 0
+input_r1: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+link input_r2: tp3 lanes up on A and B
+CTXTEST_RUN input_r2 start 19:06:21: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r2 die=A max_slr0=60.9 max_slr1=58.6 slr_from=fabric(12) vrm_max=56 vrm_a_max=17.00 vccint_min=0.848 sysmon_vccint_min=0.852 hbm_a_max=4.88 samples=12 missing=0 span_s=40 fab=12 fab_max_slr0=63.3 fab_max_slr1=61.2 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r2 die=B max_slr0=82.6 max_slr1=80.1 slr_from=fabric(12) vrm_max=72 vrm_a_max=21.00 vccint_min=0.848 sysmon_vccint_min=0.839 hbm_a_max=5.38 samples=12 missing=0 span_s=40 fab=12 fab_max_slr0=84.8 fab_max_slr1=81.8 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r2 end 19:07:02: rc 0, 500 GOs, 41 s, seam error 0
+input_r2: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+input: all 2 runs produced identical ids (1 ids)
+CTXTEST_PASS mode pair dies A B N 500 SHORT repeats 2 tests 'input': every run reached 500 GOs with no die error, ids identical across runs and equal to the reference /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500 (tp3)

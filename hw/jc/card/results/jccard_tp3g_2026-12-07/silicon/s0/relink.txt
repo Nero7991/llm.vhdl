@@ -1,0 +1,1 @@
+JCTP3_RELINK_DONE all cores (LINK_RST|PMA_INIT) A=0xf0ff B=0xfff after=0.5

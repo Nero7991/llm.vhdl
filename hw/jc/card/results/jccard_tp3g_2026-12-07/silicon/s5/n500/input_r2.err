@@ -1,0 +1,6 @@
+[pl_backend] image lock OK: the card holds the image /mnt/storage/llama-models/qwen38-27b-tp3-die0-emb-r2/manifest.json
+  describes (record at 0x1FFA03E00, 501 of 501 objects)
+[pl_backend] KV base programmed: K 0x1D258C000 V 0x1DAD8C000 (C_MAXPOS 16384, 17408 B/token, extent ends 0x1E358C000 under hbm.kv_ceiling (the embedding table's lowest page) 0x1EF9E8000)
+[pl_backend] image lock OK: the card holds the image /mnt/storage/llama-models/qwen38-27b-tp3-die1-emb-r2/manifest.json
+  describes (record at 0x1FFA03E00, 501 of 501 objects)
+[pl_backend] KV base programmed: K 0x1D258C000 V 0x1DAD8C000 (C_MAXPOS 16384, 17408 B/token, extent ends 0x1E358C000 under hbm.kv_ceiling (the embedding table's lowest page) 0x1EF9E7000)

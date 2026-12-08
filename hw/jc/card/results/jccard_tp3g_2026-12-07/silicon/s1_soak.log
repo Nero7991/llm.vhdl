@@ -1,0 +1,69 @@
+S1 start 2026-12-07T18:25:19-07:00: soak 10 min per configuration
+TEMPS s1 before 2026-12-07T18:25:19-07:00
+S1 1x1 start 2026-12-07T18:25:19-07:00 masks AB 0x1 BA 0x1
+[1x1] JCTP3_SOAK_RX die=A lane=0 ch=12 core=6 commit=37120000 crc=21582 crc_per_commit=0.000581 ber_est=3.55e-08 falls=7549 dup=8917280 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:1759,lt10000us:6406,lt100000us:0,ge100000us:1
+[1x1] JCTP3_SOAK_RX die=A lane=1 ch=14 core=7 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[1x1] JCTP3_SOAK_RX die=A lane=2 ch=8 core=4 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[1x1] JCTP3_SOAK_RX die=A lane=3 ch=10 core=5 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[1x1] JCTP3_SOAK_TX die=A lane=0 ch=0 core=0 frames=236636566 data=37120000 resent=10279803 acks=190496061 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_TX die=A lane=1 ch=2 core=1 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_TX die=A lane=2 ch=4 core=2 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_TX die=A lane=3 ch=6 core=3 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_EXHIST die=A lt1us=40879 lt4us=15017 lt16us=479191 lt64us=6884008 lt256us=21 lt1024us=993 lt10000us=3891 ge10000us=0 max_us=3391.736
+[1x1] JCTP3_SOAK_RX die=B lane=0 ch=0 core=0 commit=37120000 crc=938 crc_per_commit=2.53e-05 ber_est=1.54e-09 falls=742 dup=10188229 stale=1008850 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:162,lt10000us:616,lt100000us:0,ge100000us:1
+[1x1] JCTP3_SOAK_RX die=B lane=1 ch=2 core=1 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[1x1] JCTP3_SOAK_RX die=B lane=2 ch=4 core=2 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[1x1] JCTP3_SOAK_RX die=B lane=3 ch=6 core=3 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[1x1] JCTP3_SOAK_TX die=B lane=0 ch=12 core=6 frames=312681792 data=37120000 resent=9484043 acks=267219543 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_TX die=B lane=1 ch=14 core=7 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_TX die=B lane=2 ch=8 core=4 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_TX die=B lane=3 ch=10 core=5 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[1x1] JCTP3_SOAK_EXHIST die=B lt1us=89320 lt4us=30746 lt16us=375555 lt64us=6923373 lt256us=61 lt1024us=1000 lt10000us=3887 ge10000us=58 max_us=68240.736
+[1x1] JCTP3_SOAK_PASS runs=58 positions=1000 ab_mask=0x1 ba_mask=0x1 wrong=0 fatal=0 wall_s=607.4
+S1 1x1 JCTP3_SOAK_PASS runs=58 positions=1000 ab_mask=0x1 ba_mask=0x1 wrong=0 fatal=0 wall_s=607.4
+TEMPS s1 after 1x1 2026-12-07T18:35:28-07:00
+S1 2x2 start 2026-12-07T18:35:28-07:00 masks AB 0x3 BA 0x3
+[2x2] JCTP3_SOAK_RX die=A lane=0 ch=12 core=6 commit=21249390 crc=17063 crc_per_commit=0.000803 ber_est=4.9e-08 falls=6716 dup=8638043 stale=0 dn_coinc=5358 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:1519,lt10000us:5622,lt100000us:0,ge100000us:0
+[2x2] JCTP3_SOAK_RX die=A lane=1 ch=14 core=7 commit=14590610 crc=18231 crc_per_commit=0.00125 ber_est=7.63e-08 falls=9731 dup=11407695 stale=0 dn_coinc=5429 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:2346,lt10000us:8639,lt100000us:0,ge100000us:1
+[2x2] JCTP3_SOAK_RX die=A lane=2 ch=8 core=4 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[2x2] JCTP3_SOAK_RX die=A lane=3 ch=10 core=5 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[2x2] JCTP3_SOAK_TX die=A lane=0 ch=0 core=0 frames=206650834 data=21378296 resent=9430452 acks=177412131 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_TX die=A lane=1 ch=2 core=1 frames=205956230 data=14461704 resent=12835515 acks=179869850 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_TX die=A lane=2 ch=4 core=2 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_TX die=A lane=3 ch=6 core=3 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_EXHIST die=A lt1us=37882 lt4us=24445 lt16us=1441687 lt64us=5660637 lt256us=7 lt1024us=698 lt10000us=2644 ge10000us=0 max_us=3926.96
+[2x2] JCTP3_SOAK_RX die=B lane=0 ch=0 core=0 commit=21127510 crc=813 crc_per_commit=3.85e-05 ber_est=2.35e-09 falls=694 dup=9605073 stale=1026959 dn_coinc=468 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:173,lt10000us:599,lt100000us:0,ge100000us:0
+[2x2] JCTP3_SOAK_RX die=B lane=1 ch=2 core=1 commit=14712490 crc=775 crc_per_commit=5.27e-05 ber_est=3.22e-09 falls=659 dup=12509784 stale=1010772 dn_coinc=474 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:168,lt10000us:565,lt100000us:0,ge100000us:1
+[2x2] JCTP3_SOAK_RX die=B lane=2 ch=4 core=2 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[2x2] JCTP3_SOAK_RX die=B lane=3 ch=6 core=3 commit=0 crc=0 crc_per_commit=na ber_est=na falls=0 dup=0 stale=0 dn_coinc=0 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:0,lt10000us:0,lt100000us:0,ge100000us:0
+[2x2] JCTP3_SOAK_TX die=B lane=0 ch=12 core=6 frames=281868721 data=21494595 resent=8684711 acks=252924506 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_TX die=B lane=1 ch=14 core=7 frames=280561262 data=14345405 resent=11943365 acks=255484253 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_TX die=B lane=2 ch=8 core=4 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_TX die=B lane=3 ch=10 core=5 frames=0 data=0 resent=0 acks=0 falls=0 dn_coinc=0
+[2x2] JCTP3_SOAK_EXHIST die=B lt1us=93264 lt4us=40506 lt16us=1347595 lt64us=5683225 lt256us=6 lt1024us=703 lt10000us=2645 ge10000us=56 max_us=61319.872
+[2x2] JCTP3_SOAK_PASS runs=56 positions=1000 ab_mask=0x3 ba_mask=0x3 wrong=0 fatal=0 wall_s=603.0
+S1 2x2 JCTP3_SOAK_PASS runs=56 positions=1000 ab_mask=0x3 ba_mask=0x3 wrong=0 fatal=0 wall_s=603.0
+TEMPS s1 after 2x2 2026-12-07T18:45:31-07:00
+S1 4x4 start 2026-12-07T18:45:31-07:00 masks AB 0xF BA 0xF
+[4x4] JCTP3_SOAK_RX die=A lane=0 ch=12 core=6 commit=17229290 crc=13963 crc_per_commit=0.00081 ber_est=4.95e-08 falls=5632 dup=8713128 stale=0 dn_coinc=4512 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:1342,lt10000us:5067,lt100000us:0,ge100000us:0
+[4x4] JCTP3_SOAK_RX die=A lane=1 ch=14 core=7 commit=10749931 crc=15099 crc_per_commit=0.0014 ber_est=8.57e-08 falls=8111 dup=11614212 stale=0 dn_coinc=4581 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:1929,lt10000us:7322,lt100000us:0,ge100000us:0
+[4x4] JCTP3_SOAK_RX die=A lane=2 ch=8 core=4 commit=4547014 crc=767 crc_per_commit=0.000169 ber_est=1.03e-08 falls=688 dup=15251318 stale=0 dn_coinc=720 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:176,lt10000us:614,lt100000us:0,ge100000us:1
+[4x4] JCTP3_SOAK_RX die=A lane=3 ch=10 core=5 commit=3953765 crc=644 crc_per_commit=0.000163 ber_est=9.94e-09 falls=586 dup=15580415 stale=0 dn_coinc=578 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:145,lt10000us:493,lt100000us:0,ge100000us:1
+[4x4] JCTP3_SOAK_TX die=A lane=0 ch=0 core=0 frames=184488916 data=17879512 resent=8583469 acks=159331721 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_TX die=A lane=1 ch=2 core=1 frames=183468198 data=10933784 resent=12071928 acks=161732187 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_TX die=A lane=2 ch=4 core=2 frames=182746168 data=3921068 resent=15661815 acks=164434701 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_TX die=A lane=3 ch=6 core=3 frames=182849011 data=3745636 resent=15711193 acks=164669990 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_EXHIST die=A lt1us=37338 lt4us=22972 lt16us=2718874 lt64us=4516651 lt256us=0 lt1024us=23 lt10000us=142 ge10000us=0 max_us=1854.44
+[4x4] JCTP3_SOAK_RX die=B lane=0 ch=0 core=0 commit=17538220 crc=654 crc_per_commit=3.73e-05 ber_est=2.28e-09 falls=598 dup=8894753 stale=1009674 dn_coinc=455 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:128,lt10000us:503,lt100000us:0,ge100000us:0
+[4x4] JCTP3_SOAK_RX die=B lane=1 ch=2 core=1 commit=11038401 crc=626 crc_per_commit=5.67e-05 ber_est=3.46e-09 falls=583 dup=11935804 stale=1009833 dn_coinc=461 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:137,lt10000us:473,lt100000us:0,ge100000us:0
+[4x4] JCTP3_SOAK_RX die=B lane=2 ch=4 core=2 commit=4142300 crc=453 crc_per_commit=0.000109 ber_est=6.67e-09 falls=396 dup=15413506 stale=990224 dn_coinc=355 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:85,lt10000us:326,lt100000us:0,ge100000us:1
+[4x4] JCTP3_SOAK_RX die=B lane=3 ch=6 core=3 commit=3761079 crc=384 crc_per_commit=0.000102 ber_est=6.23e-09 falls=343 dup=15672728 stale=990223 dn_coinc=322 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:76,lt10000us:283,lt100000us:0,ge100000us:1
+[4x4] JCTP3_SOAK_TX die=B lane=0 ch=12 core=6 frames=276544644 data=17545264 resent=8614044 acks=251586964 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_TX die=B lane=1 ch=14 core=7 frames=274948697 data=10695914 resent=11882223 acks=253609992 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_TX die=B lane=2 ch=8 core=4 frames=275532415 data=4319466 resent=15548887 acks=256860636 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_TX die=B lane=3 ch=10 core=5 frames=275223888 data=3919356 resent=15684843 acks=256834803 falls=0 dn_coinc=0
+[4x4] JCTP3_SOAK_EXHIST die=B lt1us=117041 lt4us=41364 lt16us=2630494 lt64us=4506879 lt256us=0 lt1024us=22 lt10000us=143 ge10000us=57 max_us=56047.256
+[4x4] JCTP3_SOAK_PASS runs=57 positions=1000 ab_mask=0xf ba_mask=0xf wrong=0 fatal=0 wall_s=603.2
+S1 4x4 JCTP3_SOAK_PASS runs=57 positions=1000 ab_mask=0xf ba_mask=0xf wrong=0 fatal=0 wall_s=603.2
+TEMPS s1 after 4x4 2026-12-07T18:55:35-07:00
+S1_PASS 2026-12-07T18:55:35-07:00 1x1 2x2 4x4: set T_RTO from the exchange histograms (/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/s1/soak_*.json) before S4

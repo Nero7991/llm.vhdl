@@ -1,0 +1,53 @@
+JCTP3_LANES_FILE tag=input_r1 file=s5/n500/input_r1.tp3.json verdict_clean=1 ids=1 prompt_len=500 ab=0x3 ba=0x3 duration_s=41 duration_src=ctxtest_wall_upper_bound verdict='JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok'
+JCTP3_LANES_LANE scope=input_r1 dir=AB lane=0 tx=A:ch0:core0 rx=B:ch0:core0 downs=577 downs_per_s=14.07 tx_falls=0 tx_falls_per_s=0 open=0 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=439 coinc_frac_rx=0.761 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r1 dir=AB lane=0 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=134 lt10000us=443 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=input_r1 dir=AB lane=1 tx=A:ch2:core1 rx=B:ch2:core1 downs=546 downs_per_s=13.32 tx_falls=0 tx_falls_per_s=0 open=0 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=439 coinc_frac_rx=0.804 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r1 dir=AB lane=1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=127 lt10000us=419 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=input_r1 dir=BA lane=0 tx=B:ch12:core6 rx=A:ch12:core6 downs=2250 downs_per_s=54.88 tx_falls=0 tx_falls_per_s=0 open=-8 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=1797 coinc_frac_rx=0.799 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r1 dir=BA lane=0 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=466 lt10000us=1792 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=input_r1 dir=BA lane=1 tx=B:ch14:core7 rx=A:ch14:core7 downs=2826 downs_per_s=68.93 tx_falls=0 tx_falls_per_s=0 open=-11 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=1798 coinc_frac_rx=0.636 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r1 dir=BA lane=1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=598 lt10000us=2239 lt100000us=0 ge100000us=0
+JCTP3_LANES_HIST scope=input_r1 dir=AB lane=sum downs=1123 downs_per_s=27.39 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=261 lt10000us=862 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r1 dir=BA lane=sum downs=5076 downs_per_s=123.8 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=1064 lt10000us=4031 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r1 dir=all lane=sum downs=6199 downs_per_s=151.2 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=1325 lt10000us=4893 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_COINC scope=input_r1 die=A dn_coinc=3595 falls=5076 coinc_frac=0.708
+JCTP3_LANES_COINC scope=input_r1 die=B dn_coinc=878 falls=1123 coinc_frac=0.782
+JCTP3_LANES_FILE tag=input_r2 file=s5/n500/input_r2.tp3.json verdict_clean=1 ids=1 prompt_len=500 ab=0x3 ba=0x3 duration_s=41 duration_src=ctxtest_wall_upper_bound verdict='JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok'
+JCTP3_LANES_LANE scope=input_r2 dir=AB lane=0 tx=A:ch0:core0 rx=B:ch0:core0 downs=612 downs_per_s=14.93 tx_falls=0 tx_falls_per_s=0 open=0 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=461 coinc_frac_rx=0.753 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r2 dir=AB lane=0 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=142 lt10000us=470 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=input_r2 dir=AB lane=1 tx=A:ch2:core1 rx=B:ch2:core1 downs=581 downs_per_s=14.17 tx_falls=0 tx_falls_per_s=0 open=0 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=461 coinc_frac_rx=0.793 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r2 dir=AB lane=1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=140 lt10000us=441 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=input_r2 dir=BA lane=0 tx=B:ch12:core6 rx=A:ch12:core6 downs=2605 downs_per_s=63.54 tx_falls=0 tx_falls_per_s=0 open=-5 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=2087 coinc_frac_rx=0.801 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r2 dir=BA lane=0 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=578 lt10000us=2032 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=input_r2 dir=BA lane=1 tx=B:ch14:core7 rx=A:ch14:core7 downs=3274 downs_per_s=79.85 tx_falls=0 tx_falls_per_s=0 open=-11 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=2089 coinc_frac_rx=0.638 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r2 dir=BA lane=1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=686 lt10000us=2599 lt100000us=0 ge100000us=0
+JCTP3_LANES_HIST scope=input_r2 dir=AB lane=sum downs=1193 downs_per_s=29.1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=282 lt10000us=911 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r2 dir=BA lane=sum downs=5879 downs_per_s=143.4 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=1264 lt10000us=4631 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_HIST scope=input_r2 dir=all lane=sum downs=7072 downs_per_s=172.5 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=1546 lt10000us=5542 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_COINC scope=input_r2 die=A dn_coinc=4176 falls=5879 coinc_frac=0.710
+JCTP3_LANES_COINC scope=input_r2 die=B dn_coinc=922 falls=1193 coinc_frac=0.773
+JCTP3_LANES_LANE scope=ALL dir=AB lane=0 tx=A:ch0:core0 rx=B:ch0:core0 downs=1189 downs_per_s=14.5 tx_falls=0 tx_falls_per_s=0 open=0 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=900 coinc_frac_rx=0.757 tail=lt10000us
+JCTP3_LANES_HIST scope=ALL dir=AB lane=0 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=276 lt10000us=913 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=ALL dir=AB lane=1 tx=A:ch2:core1 rx=B:ch2:core1 downs=1127 downs_per_s=13.74 tx_falls=0 tx_falls_per_s=0 open=0 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=900 coinc_frac_rx=0.799 tail=lt10000us
+JCTP3_LANES_HIST scope=ALL dir=AB lane=1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=267 lt10000us=860 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=ALL dir=BA lane=0 tx=B:ch12:core6 rx=A:ch12:core6 downs=4855 downs_per_s=59.21 tx_falls=0 tx_falls_per_s=0 open=-13 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=3884 coinc_frac_rx=0.800 tail=lt10000us
+JCTP3_LANES_HIST scope=ALL dir=BA lane=0 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=1044 lt10000us=3824 lt100000us=0 ge100000us=0
+JCTP3_LANES_LANE scope=ALL dir=BA lane=1 tx=B:ch14:core7 rx=A:ch14:core7 downs=6100 downs_per_s=74.39 tx_falls=0 tx_falls_per_s=0 open=-22 dn_coinc_tx=0 coinc_frac_tx=NA dn_coinc_rx=3887 coinc_frac_rx=0.637 tail=lt10000us
+JCTP3_LANES_HIST scope=ALL dir=BA lane=1 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=1284 lt10000us=4838 lt100000us=0 ge100000us=0
+JCTP3_LANES_HIST scope=ALL dir=AB lane=sum downs=2316 downs_per_s=28.24 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=543 lt10000us=1773 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_HIST scope=ALL dir=BA lane=sum downs=10955 downs_per_s=133.6 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=2328 lt10000us=8662 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_HIST scope=ALL dir=all lane=sum downs=13271 downs_per_s=161.8 lt1us=0 lt4us=0 lt16us=0 lt100us=0 lt1000us=2871 lt10000us=10435 lt100000us=0 ge100000us=0 tail=lt10000us
+JCTP3_LANES_COINC scope=ALL die=A dn_coinc=7771 falls=10955 coinc_frac=0.709
+JCTP3_LANES_COINC scope=ALL die=B dn_coinc=1800 falls=2316 coinc_frac=0.777
+JCTP3_LANES_MISSING run_duration: the record has no start/end time or cycle count; downs/s uses --duration-s or --ctxtest-log (wall span incl. run_prompt --open-only: downs/s a LOWER bound)
+JCTP3_LANES_MISSING down_durations: only the RX lane's 8-bin histogram (edges 1,4,16,100,1000,10000,100000 us, binned when the down ends); no individual durations, no maximum, nothing resolved beyond 100000 us
+JCTP3_LANES_MISSING tx_down_histogram: TX lanes record falls and dn_coinc only
+JCTP3_LANES_MISSING down_times: no timestamps per down: no rate over the run and no cross-die coincidence (dn_coinc compares the lanes of one die)
+JCTP3_LANES_MISSING dn_coinc_window: not in the record; DN_WIN_US default 10 us read from rtl/tp_card_link.vhd on disk, not from the card
+JCTP3_LANES_WARN scope=input_r1 dir=BA lane=0 downs 2250 but 2258 binned (open -8; at most one down can be open at the snapshot)
+JCTP3_LANES_WARN scope=input_r1 dir=BA lane=1 downs 2826 but 2837 binned (open -11; at most one down can be open at the snapshot)
+JCTP3_LANES_WARN scope=input_r2 dir=BA lane=0 downs 2605 but 2610 binned (open -5; at most one down can be open at the snapshot)
+JCTP3_LANES_WARN scope=input_r2 dir=BA lane=1 downs 3274 but 3285 binned (open -11; at most one down can be open at the snapshot)
+JCTP3_LANES_WARN scope=ALL dir=BA lane=0 downs 4855 but 4868 binned (open -13; at most one down can be open at the snapshot)
+JCTP3_LANES_WARN scope=ALL dir=BA lane=1 downs 6100 but 6122 binned (open -22; at most one down can be open at the snapshot)
+JCTP3_LANES_DONE files=2 lanes=4 duration=all warnings=6

@@ -1,0 +1,16 @@
+S1 start 2026-12-07T18:25:19-07:00: soak 10 min per configuration
+TEMPS s1 before 2026-12-07T18:25:19-07:00
+/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/env_tp3.sh: line 126: BC: unbound variable
+S1 1x1 start 2026-12-07T18:25:19-07:00 masks AB 0x1 BA 0x1
+S1 1x1 JCTP3_SOAK_PASS runs=58 positions=1000 ab_mask=0x1 ba_mask=0x1 wrong=0 fatal=0 wall_s=607.4
+TEMPS s1 after 1x1 2026-12-07T18:35:28-07:00
+/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/env_tp3.sh: line 126: BC: unbound variable
+S1 2x2 start 2026-12-07T18:35:28-07:00 masks AB 0x3 BA 0x3
+S1 2x2 JCTP3_SOAK_PASS runs=56 positions=1000 ab_mask=0x3 ba_mask=0x3 wrong=0 fatal=0 wall_s=603.0
+TEMPS s1 after 2x2 2026-12-07T18:45:31-07:00
+/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/env_tp3.sh: line 126: BC: unbound variable
+S1 4x4 start 2026-12-07T18:45:31-07:00 masks AB 0xF BA 0xF
+S1 4x4 JCTP3_SOAK_PASS runs=57 positions=1000 ab_mask=0xf ba_mask=0xf wrong=0 fatal=0 wall_s=603.2
+TEMPS s1 after 4x4 2026-12-07T18:55:35-07:00
+/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/env_tp3.sh: line 126: BC: unbound variable
+S1_PASS 2026-12-07T18:55:35-07:00 1x1 2x2 4x4: set T_RTO from the exchange histograms (/mnt/storage/fk33_builds/jccard_tp3_silicon_prep/s1/soak_*.json) before S4

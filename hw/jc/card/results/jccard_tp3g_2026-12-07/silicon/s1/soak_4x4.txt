@@ -1,0 +1,78 @@
+jc_tp3: soak run 1 epoch 249 started (positions 1000)
+jc_tp3: soak run 2 epoch 132 started (positions 1000)
+jc_tp3: soak run 3 epoch 208 started (positions 1000)
+jc_tp3: soak run 4 epoch 226 started (positions 1000)
+jc_tp3: soak run 5 epoch 125 started (positions 1000)
+jc_tp3: soak run 6 epoch 88 started (positions 1000)
+jc_tp3: soak run 7 epoch 195 started (positions 1000)
+jc_tp3: soak run 8 epoch 87 started (positions 1000)
+jc_tp3: soak run 9 epoch 236 started (positions 1000)
+jc_tp3: soak run 10 epoch 83 started (positions 1000)
+jc_tp3: soak run 11 epoch 185 started (positions 1000)
+jc_tp3: soak run 12 epoch 101 started (positions 1000)
+jc_tp3: soak run 13 epoch 75 started (positions 1000)
+jc_tp3: soak run 14 epoch 227 started (positions 1000)
+jc_tp3: soak run 15 epoch 129 started (positions 1000)
+jc_tp3: soak run 16 epoch 182 started (positions 1000)
+jc_tp3: soak run 17 epoch 50 started (positions 1000)
+jc_tp3: soak run 18 epoch 151 started (positions 1000)
+jc_tp3: soak run 19 epoch 178 started (positions 1000)
+jc_tp3: soak run 20 epoch 100 started (positions 1000)
+jc_tp3: soak run 21 epoch 53 started (positions 1000)
+jc_tp3: soak run 22 epoch 6 started (positions 1000)
+jc_tp3: soak run 23 epoch 65 started (positions 1000)
+jc_tp3: soak run 24 epoch 255 started (positions 1000)
+jc_tp3: soak run 25 epoch 78 started (positions 1000)
+jc_tp3: soak run 26 epoch 162 started (positions 1000)
+jc_tp3: soak run 27 epoch 159 started (positions 1000)
+jc_tp3: soak run 28 epoch 101 started (positions 1000)
+jc_tp3: soak run 29 epoch 40 started (positions 1000)
+jc_tp3: soak run 30 epoch 222 started (positions 1000)
+jc_tp3: soak run 31 epoch 71 started (positions 1000)
+jc_tp3: soak run 32 epoch 152 started (positions 1000)
+jc_tp3: soak run 33 epoch 35 started (positions 1000)
+jc_tp3: soak run 34 epoch 214 started (positions 1000)
+jc_tp3: soak run 35 epoch 176 started (positions 1000)
+jc_tp3: soak run 36 epoch 219 started (positions 1000)
+jc_tp3: soak run 37 epoch 9 started (positions 1000)
+jc_tp3: soak run 38 epoch 89 started (positions 1000)
+jc_tp3: soak run 39 epoch 241 started (positions 1000)
+jc_tp3: soak run 40 epoch 122 started (positions 1000)
+jc_tp3: soak run 41 epoch 119 started (positions 1000)
+jc_tp3: soak run 42 epoch 241 started (positions 1000)
+jc_tp3: soak run 43 epoch 91 started (positions 1000)
+jc_tp3: soak run 44 epoch 171 started (positions 1000)
+jc_tp3: soak run 45 epoch 226 started (positions 1000)
+jc_tp3: soak run 46 epoch 176 started (positions 1000)
+jc_tp3: soak run 47 epoch 186 started (positions 1000)
+jc_tp3: soak run 48 epoch 40 started (positions 1000)
+jc_tp3: soak run 49 epoch 73 started (positions 1000)
+jc_tp3: soak run 50 epoch 104 started (positions 1000)
+jc_tp3: soak run 51 epoch 190 started (positions 1000)
+jc_tp3: soak run 52 epoch 94 started (positions 1000)
+jc_tp3: soak run 53 epoch 132 started (positions 1000)
+jc_tp3: soak run 54 epoch 127 started (positions 1000)
+jc_tp3: soak run 55 epoch 113 started (positions 1000)
+jc_tp3: soak run 56 epoch 21 started (positions 1000)
+jc_tp3: soak run 57 epoch 78 started (positions 1000)
+JCTP3_SOAK_RX die=A lane=0 ch=12 core=6 commit=17229290 crc=13963 crc_per_commit=0.00081 ber_est=4.95e-08 falls=5632 dup=8713128 stale=0 dn_coinc=4512 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:1342,lt10000us:5067,lt100000us:0,ge100000us:0
+JCTP3_SOAK_RX die=A lane=1 ch=14 core=7 commit=10749931 crc=15099 crc_per_commit=0.0014 ber_est=8.57e-08 falls=8111 dup=11614212 stale=0 dn_coinc=4581 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:1929,lt10000us:7322,lt100000us:0,ge100000us:0
+JCTP3_SOAK_RX die=A lane=2 ch=8 core=4 commit=4547014 crc=767 crc_per_commit=0.000169 ber_est=1.03e-08 falls=688 dup=15251318 stale=0 dn_coinc=720 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:176,lt10000us:614,lt100000us:0,ge100000us:1
+JCTP3_SOAK_RX die=A lane=3 ch=10 core=5 commit=3953765 crc=644 crc_per_commit=0.000163 ber_est=9.94e-09 falls=586 dup=15580415 stale=0 dn_coinc=578 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:145,lt10000us:493,lt100000us:0,ge100000us:1
+JCTP3_SOAK_TX die=A lane=0 ch=0 core=0 frames=184488916 data=17879512 resent=8583469 acks=159331721 falls=0 dn_coinc=0
+JCTP3_SOAK_TX die=A lane=1 ch=2 core=1 frames=183468198 data=10933784 resent=12071928 acks=161732187 falls=0 dn_coinc=0
+JCTP3_SOAK_TX die=A lane=2 ch=4 core=2 frames=182746168 data=3921068 resent=15661815 acks=164434701 falls=0 dn_coinc=0
+JCTP3_SOAK_TX die=A lane=3 ch=6 core=3 frames=182849011 data=3745636 resent=15711193 acks=164669990 falls=0 dn_coinc=0
+JCTP3_SOAK_EXHIST die=A lt1us=37338 lt4us=22972 lt16us=2718874 lt64us=4516651 lt256us=0 lt1024us=23 lt10000us=142 ge10000us=0 max_us=1854.44
+JCTP3_SOAK_RX die=B lane=0 ch=0 core=0 commit=17538220 crc=654 crc_per_commit=3.73e-05 ber_est=2.28e-09 falls=598 dup=8894753 stale=1009674 dn_coinc=455 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:128,lt10000us:503,lt100000us:0,ge100000us:0
+JCTP3_SOAK_RX die=B lane=1 ch=2 core=1 commit=11038401 crc=626 crc_per_commit=5.67e-05 ber_est=3.46e-09 falls=583 dup=11935804 stale=1009833 dn_coinc=461 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:137,lt10000us:473,lt100000us:0,ge100000us:0
+JCTP3_SOAK_RX die=B lane=2 ch=4 core=2 commit=4142300 crc=453 crc_per_commit=0.000109 ber_est=6.67e-09 falls=396 dup=15413506 stale=990224 dn_coinc=355 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:85,lt10000us:326,lt100000us:0,ge100000us:1
+JCTP3_SOAK_RX die=B lane=3 ch=6 core=3 commit=3761079 crc=384 crc_per_commit=0.000102 ber_est=6.23e-09 falls=343 dup=15672728 stale=990223 dn_coinc=322 dn_hist=lt1us:0,lt4us:0,lt16us:0,lt100us:0,lt1000us:76,lt10000us:283,lt100000us:0,ge100000us:1
+JCTP3_SOAK_TX die=B lane=0 ch=12 core=6 frames=276544644 data=17545264 resent=8614044 acks=251586964 falls=0 dn_coinc=0
+JCTP3_SOAK_TX die=B lane=1 ch=14 core=7 frames=274948697 data=10695914 resent=11882223 acks=253609992 falls=0 dn_coinc=0
+JCTP3_SOAK_TX die=B lane=2 ch=8 core=4 frames=275532415 data=4319466 resent=15548887 acks=256860636 falls=0 dn_coinc=0
+JCTP3_SOAK_TX die=B lane=3 ch=10 core=5 frames=275223888 data=3919356 resent=15684843 acks=256834803 falls=0 dn_coinc=0
+JCTP3_SOAK_EXHIST die=B lt1us=117041 lt4us=41364 lt16us=2630494 lt64us=4506879 lt256us=0 lt1024us=22 lt10000us=143 ge10000us=57 max_us=56047.256
+JCTP3_TEMP run=soak die=A max_slr0=56.4 max_slr1=54.9 slr_from=fabric(95) vrm_max=53 vrm_a_max=11.50 vccint_min=0.848 sysmon_vccint_min=0.851 hbm_a_max=0.75 samples=95 missing=0 span_s=603 fab=95 fab_max_slr0=58.3 fab_max_slr1=56.8 fab_vccint_min=0.844 fab_ot=0 fab_alarm=0
+JCTP3_TEMP run=soak die=B max_slr0=74.0 max_slr1=73.1 slr_from=fabric(95) vrm_max=67 vrm_a_max=14.25 vccint_min=0.848 sysmon_vccint_min=0.844 hbm_a_max=1.25 samples=95 missing=0 span_s=603 fab=95 fab_max_slr0=76.6 fab_max_slr1=75.3 fab_vccint_min=0.836 fab_ot=0 fab_alarm=0
+JCTP3_SOAK_PASS runs=57 positions=1000 ab_mask=0xf ba_mask=0xf wrong=0 fatal=0 wall_s=603.2

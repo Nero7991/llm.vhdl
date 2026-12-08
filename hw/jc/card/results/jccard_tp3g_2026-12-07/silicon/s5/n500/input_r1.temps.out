@@ -1,0 +1,2 @@
+CTXTEST_TEMP run=input_r1 die=A max_slr0=60.1 max_slr1=57.6 slr_from=fabric(12) vrm_max=55 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=4.50 samples=12 missing=0 span_s=40 fab=12 fab_max_slr0=62.0 fab_max_slr1=59.8 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r1 die=B max_slr0=80.0 max_slr1=77.3 slr_from=fabric(12) vrm_max=70 vrm_a_max=20.75 vccint_min=0.848 sysmon_vccint_min=0.833 hbm_a_max=5.38 samples=12 missing=0 span_s=40 fab=12 fab_max_slr0=82.5 fab_max_slr1=79.5 fab_vccint_min=0.825 fab_ot=0 fab_alarm=0

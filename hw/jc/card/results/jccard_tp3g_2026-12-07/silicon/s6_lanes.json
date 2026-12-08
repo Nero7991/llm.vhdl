@@ -1,0 +1,481 @@
+{
+ "bins": [
+  "lt1us",
+  "lt4us",
+  "lt16us",
+  "lt100us",
+  "lt1000us",
+  "lt10000us",
+  "lt100000us",
+  "ge100000us"
+ ],
+ "dn_win_us_rtl": 10,
+ "files": [
+  {
+   "ab": 3,
+   "ba": 3,
+   "clean": true,
+   "duration_s": 41.0,
+   "duration_src": "ctxtest_wall_upper_bound",
+   "file": "s5/n500/input_r1.tp3.json",
+   "tag": "input_r1",
+   "verdict": "JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok"
+  },
+  {
+   "ab": 3,
+   "ba": 3,
+   "clean": true,
+   "duration_s": 41.0,
+   "duration_src": "ctxtest_wall_upper_bound",
+   "file": "s5/n500/input_r2.tp3.json",
+   "tag": "input_r2",
+   "verdict": "JCLOOP_DONE ids=1 reason=MAX_NEW tp3=ok"
+  }
+ ],
+ "scopes": [
+  {
+   "coinc": {
+    "A": {
+     "dn_coinc": 3595,
+     "falls": 5076
+    },
+    "B": {
+     "dn_coinc": 878,
+     "falls": 1123
+    }
+   },
+   "duration_s": 41.0,
+   "hist_sum": {
+    "AB": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 862,
+     "lt1000us": 261,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    },
+    "BA": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 4031,
+     "lt1000us": 1064,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    },
+    "all": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 4893,
+     "lt1000us": 1325,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    }
+   },
+   "lanes": [
+    {
+     "dir": "AB",
+     "dn_coinc_rx": 439,
+     "dn_coinc_tx": 0,
+     "downs": 577,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 443,
+      "lt1000us": 134,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 0,
+     "rx_ch": 0,
+     "rx_core": 0,
+     "rx_die": "B",
+     "tx_ch": 0,
+     "tx_core": 0,
+     "tx_die": "A",
+     "tx_falls": 0
+    },
+    {
+     "dir": "AB",
+     "dn_coinc_rx": 439,
+     "dn_coinc_tx": 0,
+     "downs": 546,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 419,
+      "lt1000us": 127,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 1,
+     "rx_ch": 2,
+     "rx_core": 1,
+     "rx_die": "B",
+     "tx_ch": 2,
+     "tx_core": 1,
+     "tx_die": "A",
+     "tx_falls": 0
+    },
+    {
+     "dir": "BA",
+     "dn_coinc_rx": 1797,
+     "dn_coinc_tx": 0,
+     "downs": 2250,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 1792,
+      "lt1000us": 466,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 0,
+     "rx_ch": 12,
+     "rx_core": 6,
+     "rx_die": "A",
+     "tx_ch": 12,
+     "tx_core": 6,
+     "tx_die": "B",
+     "tx_falls": 0
+    },
+    {
+     "dir": "BA",
+     "dn_coinc_rx": 1798,
+     "dn_coinc_tx": 0,
+     "downs": 2826,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 2239,
+      "lt1000us": 598,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 1,
+     "rx_ch": 14,
+     "rx_core": 7,
+     "rx_die": "A",
+     "tx_ch": 14,
+     "tx_core": 7,
+     "tx_die": "B",
+     "tx_falls": 0
+    }
+   ],
+   "scope": "input_r1"
+  },
+  {
+   "coinc": {
+    "A": {
+     "dn_coinc": 4176,
+     "falls": 5879
+    },
+    "B": {
+     "dn_coinc": 922,
+     "falls": 1193
+    }
+   },
+   "duration_s": 41.0,
+   "hist_sum": {
+    "AB": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 911,
+     "lt1000us": 282,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    },
+    "BA": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 4631,
+     "lt1000us": 1264,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    },
+    "all": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 5542,
+     "lt1000us": 1546,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    }
+   },
+   "lanes": [
+    {
+     "dir": "AB",
+     "dn_coinc_rx": 461,
+     "dn_coinc_tx": 0,
+     "downs": 612,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 470,
+      "lt1000us": 142,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 0,
+     "rx_ch": 0,
+     "rx_core": 0,
+     "rx_die": "B",
+     "tx_ch": 0,
+     "tx_core": 0,
+     "tx_die": "A",
+     "tx_falls": 0
+    },
+    {
+     "dir": "AB",
+     "dn_coinc_rx": 461,
+     "dn_coinc_tx": 0,
+     "downs": 581,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 441,
+      "lt1000us": 140,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 1,
+     "rx_ch": 2,
+     "rx_core": 1,
+     "rx_die": "B",
+     "tx_ch": 2,
+     "tx_core": 1,
+     "tx_die": "A",
+     "tx_falls": 0
+    },
+    {
+     "dir": "BA",
+     "dn_coinc_rx": 2087,
+     "dn_coinc_tx": 0,
+     "downs": 2605,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 2032,
+      "lt1000us": 578,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 0,
+     "rx_ch": 12,
+     "rx_core": 6,
+     "rx_die": "A",
+     "tx_ch": 12,
+     "tx_core": 6,
+     "tx_die": "B",
+     "tx_falls": 0
+    },
+    {
+     "dir": "BA",
+     "dn_coinc_rx": 2089,
+     "dn_coinc_tx": 0,
+     "downs": 3274,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 2599,
+      "lt1000us": 686,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 1,
+     "rx_ch": 14,
+     "rx_core": 7,
+     "rx_die": "A",
+     "tx_ch": 14,
+     "tx_core": 7,
+     "tx_die": "B",
+     "tx_falls": 0
+    }
+   ],
+   "scope": "input_r2"
+  },
+  {
+   "coinc": {
+    "A": {
+     "dn_coinc": 7771,
+     "falls": 10955
+    },
+    "B": {
+     "dn_coinc": 1800,
+     "falls": 2316
+    }
+   },
+   "duration_s": 82.0,
+   "hist_sum": {
+    "AB": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 1773,
+     "lt1000us": 543,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    },
+    "BA": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 8662,
+     "lt1000us": 2328,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    },
+    "all": {
+     "ge100000us": 0,
+     "lt100000us": 0,
+     "lt10000us": 10435,
+     "lt1000us": 2871,
+     "lt100us": 0,
+     "lt16us": 0,
+     "lt1us": 0,
+     "lt4us": 0
+    }
+   },
+   "lanes": [
+    {
+     "dir": "AB",
+     "dn_coinc_rx": 900,
+     "dn_coinc_tx": 0,
+     "downs": 1189,
+     "files": 2,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 913,
+      "lt1000us": 276,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 0,
+     "rx_ch": 0,
+     "rx_core": 0,
+     "rx_die": "B",
+     "tx_ch": 0,
+     "tx_core": 0,
+     "tx_die": "A",
+     "tx_falls": 0
+    },
+    {
+     "dir": "AB",
+     "dn_coinc_rx": 900,
+     "dn_coinc_tx": 0,
+     "downs": 1127,
+     "files": 2,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 860,
+      "lt1000us": 267,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 1,
+     "rx_ch": 2,
+     "rx_core": 1,
+     "rx_die": "B",
+     "tx_ch": 2,
+     "tx_core": 1,
+     "tx_die": "A",
+     "tx_falls": 0
+    },
+    {
+     "dir": "BA",
+     "dn_coinc_rx": 3884,
+     "dn_coinc_tx": 0,
+     "downs": 4855,
+     "files": 2,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 3824,
+      "lt1000us": 1044,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 0,
+     "rx_ch": 12,
+     "rx_core": 6,
+     "rx_die": "A",
+     "tx_ch": 12,
+     "tx_core": 6,
+     "tx_die": "B",
+     "tx_falls": 0
+    },
+    {
+     "dir": "BA",
+     "dn_coinc_rx": 3887,
+     "dn_coinc_tx": 0,
+     "downs": 6100,
+     "files": 2,
+     "hist": {
+      "ge100000us": 0,
+      "lt100000us": 0,
+      "lt10000us": 4838,
+      "lt1000us": 1284,
+      "lt100us": 0,
+      "lt16us": 0,
+      "lt1us": 0,
+      "lt4us": 0
+     },
+     "lane": 1,
+     "rx_ch": 14,
+     "rx_core": 7,
+     "rx_die": "A",
+     "tx_ch": 14,
+     "tx_core": 7,
+     "tx_die": "B",
+     "tx_falls": 0
+    }
+   ],
+   "scope": "ALL"
+  }
+ ],
+ "warnings": [
+  "scope=input_r1 dir=BA lane=0 downs 2250 but 2258 binned (open -8; at most one down can be open at the snapshot)",
+  "scope=input_r1 dir=BA lane=1 downs 2826 but 2837 binned (open -11; at most one down can be open at the snapshot)",
+  "scope=input_r2 dir=BA lane=0 downs 2605 but 2610 binned (open -5; at most one down can be open at the snapshot)",
+  "scope=input_r2 dir=BA lane=1 downs 3274 but 3285 binned (open -11; at most one down can be open at the snapshot)",
+  "scope=ALL dir=BA lane=0 downs 4855 but 4868 binned (open -13; at most one down can be open at the snapshot)",
+  "scope=ALL dir=BA lane=1 downs 6100 but 6122 binned (open -22; at most one down can be open at the snapshot)"
+ ]
+}

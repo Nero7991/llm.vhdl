@@ -1,0 +1,9 @@
+broker: pid 238511 stopped
+JCLANE_NOTE no JC_BC_BRIDGE: no die temperature scan
+JCLOAD_DONE last=19845 committed=4497096 crc_fail=9 resyncs=0 pieces=1 matched, wall 16 s (planning 0 s), connections=1 reconnects=0, this run sent 39370752 data bytes in 16 s at 2.54 MB/s
+JCVERIFY_PASS 1 pieces, 0 bad
+JCLOAD_DONE last=19845 committed=4506465 crc_fail=10 resyncs=0 pieces=1 matched, wall 16 s (planning 0 s), connections=1 reconnects=0, this run sent 39370752 data bytes in 15 s at 2.55 MB/s
+JCVERIFY_PASS 1 pieces, 0 bad
+JCBROKER_READY /home/labuser/jctp3/broker.sock
+JCLANE_SEQRESET A=0/0 B=0/0
+JCLANE_DONE rezero

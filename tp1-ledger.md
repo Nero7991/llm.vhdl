@@ -1913,3 +1913,49 @@ unexpected endpoint's source named.
   non-r2 -emb manifests); env_tp3.sh names r2, so a fresh dry-run will differ.
 - Pytest: tools/jc + hw/jc/host + server/tests/test_run_prompt_jc.py + test_llmvhdl_server_gather.py
   1081 passed.
+
+## TP phase 3 silicon, jccard_tp3g (2026-12-07, main session)
+
+- Load: bc_load_all_tp3.sh LA_ALL_DONE 20:22 ET; both dies JCVERIFY_PASS 13946 / 3 / 28 pieces, 0 bad.
+- S0_PASS (--relink): after programming, A missing rx1,rx3 and B missing rx0,rx1,rx3 (the bridge-session
+  PLL drop); one relink brought all eight cores up on both dies; seams clean (err=0, faults 0).
+- S1_PASS, 10 min each, T_RTO 20 us (reset value): 1x1 58 runs, 2x2 56, 4x4 57, wrong=0 fatal=0.
+  Per RX lane in 4x4: CRC fails per committed chunk 4e-5 to 1.4e-3 (worst: die A RX ch12/ch14,
+  ber_est 5e-8 / 9e-8); falls 343..8111 per lane in 10 min, each down 0.1-10 ms, all recovered.
+  Resends 0.5x-4x the data chunks, dup counts 9-16M per lane. Exchange histogram: ~99.99% under
+  64 us; die B 56-57 exchanges per config over 10 ms (max 61 ms, under T_FATAL 100 ms).
+  Temps (tempwatch, fabric window max): A SLR 58.3 C / VRM 53 C, B SLR 76.6 C / VRM 67 C.
+- Ruling: T_RTO is a runtime register and only a performance knob (dups are dropped by sequence),
+  so S4/S5 run at the 20 us reset value and S7 sweeps T_RTO (20 / 64 / 256 us) to choose it by
+  throughput. The fall rate (~1/s/lane) is an open item: it may be the heartbeat timeout, not the
+  PHY; read falls vs hb counters before tuning T_HB.
+- env_tp3.sh: tp3_temps called jc_temps.py with no subcommand (usage error); now reads the broker's
+  telemetry_broker.csv by header and resolves BC itself (old copy env_tp3.sh.r2).
+- S4_PASS_PARTIAL (2x2, max-new 8): ctxin, ctxout16, dcdc, readme, k1 all clean, die 0 == die 1,
+  no TP latch. Phase 1 refs EQUAL where they exist: ctxin 3575, k1 8678. ctxout16 first 8 ids
+  EQUAL to the PP capture jccard_n2a (info only). No phase 1 ref for ctxout16 / dcdc / readme
+  (tp1b capture never taken). Die B peak SLR 81.4 C (fabric window) / VRM 69 C / 23.25 A on the
+  500-id readme prefill; die A 61.4 C / 55 C.
+- S5_PASS (pair, N 500, input x2, 2x2): both runs 500 GOs, seam err 0, ids equal to phase 1's
+  jccard_tp1b/ctxtest/n500. Output test not run: no phase 1 output_r1 exists (S5_REF_INCOMPLETE by design).
+  Temps: die B fabric SLR max 82.5 -> 84.8 C across the two runs, VRM 70 -> 72 C; die A 62-63 C.
+- S6 (jc_tp3_lanes.py over S5's pages): RX channel_up falls while computing, per lane: B->A (die A
+  RX ch12 / ch14) 59 / 74 per s, A->B (die B RX ch0 / ch2) ~14 per s (lower bounds: wall span);
+  TX falls 0; downs 0.1-10 ms; same-die coincidence 0.64-0.80. Offline analysis
+  (silicon/s6_linkdown_analysis.md): leading hypothesis is refclk jitter from the fabric GTGREFCLK
+  path (gtg ECO; UG578 "internal testing only") modulated by fabric switching, plus low margin on
+  quad-3 lanes ch12/ch14; rejected CC/ppm, TX CC starvation, MMCM/reset_pb, sync, hot-plug.
+  bins > falls is a host read skew in jc_tp3.py page() (falls read before the dn_hist words).
+- S7 (fabric-bound, 125 MHz / max(cyc_A, cyc_B) of the last GO, all ids EQUAL phase 1):
+  1x1 p0 12.05 p500 12.18; 2x2 13.75 / 13.33; 4x4 12.74 / 13.88 tok/s. p500 is the clean figure
+  (p0's die B count includes the START skew). vs PP N2 11.08 derived: +25% at 4x4. Throughput
+  still rises with lanes while A jobs are ~2.76M of ~9.0M cycles per die: the link (and its
+  downs) is a large part of the token.
+- Power at 4x4 p500 (broker 5 s samples, 6 computing samples): VCCINT A 16.8 A / 14.3 W, B 20.9 A /
+  17.7 W (idle 8.9 / 12.7 W); HBM peak 6.2 / 7.2 W. Measured rails ~45 W, ~3.2 J/token; VCCAUX,
+  GT rails, board, BMC and fan are not measured.
+- Ruling (main session): next card build = GT refclk from the shared board clock (clock site 2,
+  bank 126) instead of the fabric GTGREFCLK ECO, plus Aurora rx hard_err / soft_err / lane_up
+  counters on the counter page; host-only discriminating probes first (per-lane 1x1, T_HB/T_RTO x10
+  null control, read-skew fix). Fable consulted before the build.
+- Results copied: hw/jc/card/results/jccard_tp3g_2026-12-07/silicon/.

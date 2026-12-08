@@ -1,0 +1,15 @@
+JCTP3_STATUS die=A role=0 epoch=19 clk_mhz=125 n_tx=4 n_rx=4 ncore=8 tx_en=0x3 rx_en=0x3 core_rst=0x0 t_hb_us=2.0 t_rto_us=20.0 t_fatal_us=100000.0 row_base=0 running=1 ready=1 soak=0 soak_done=0 gtg_locked=1 latched=none
+JCTP3_COUNTERS die=A magic_ok=1 epoch=19 rto=875 hb=87698516 failover=329 proto=0 msg_tx=64000 msg_rx=64000 argx_tx=504 argx_rx=500 copies=64000 ex_max_us=3081.576 soak_ok=0 soak_bad=0 soak_tx=0 werr=0x0
+JCTP3_RX die=A lane=0 ch=12 core=6 falls=2880 crc=4021 commit=189725 dup=95598 stale=0 dn_coinc=2298
+JCTP3_RX die=A lane=1 ch=14 core=7 falls=3750 crc=4936 commit=130275 dup=117390 stale=0 dn_coinc=2299
+JCTP3_RX die=A lane=2 ch=8 core=4 falls=1 crc=0 commit=0 dup=0 stale=0 dn_coinc=0
+JCTP3_RX die=A lane=3 ch=10 core=5 falls=1 crc=0 commit=0 dup=0 stale=0 dn_coinc=0
+JCTP3_LINK_OK die=A link=0xf0ff lanes_from=intent
+JCTP3_STATUS die=B role=1 epoch=19 clk_mhz=125 n_tx=4 n_rx=4 ncore=8 tx_en=0x3 rx_en=0x3 core_rst=0x0 t_hb_us=2.0 t_rto_us=20.0 t_fatal_us=100000.0 row_base=120960 running=1 ready=1 soak=0 soak_done=0 gtg_locked=1 latched=none
+JCTP3_COUNTERS die=B magic_ok=1 epoch=19 rto=577 hb=89481135 failover=268 proto=0 msg_tx=64000 msg_rx=64000 argx_tx=504 argx_rx=500 copies=64000 ex_max_us=20303.52 soak_ok=0 soak_bad=0 soak_tx=0 werr=0x0
+JCTP3_RX die=B lane=0 ch=0 core=0 falls=596 crc=771 commit=187851 dup=366361 stale=19281 dn_coinc=444
+JCTP3_RX die=B lane=1 ch=2 core=1 falls=566 crc=710 commit=132149 dup=396974 stale=19281 dn_coinc=444
+JCTP3_RX die=B lane=2 ch=4 core=2 falls=1 crc=0 commit=0 dup=0 stale=0 dn_coinc=0
+JCTP3_RX die=B lane=3 ch=6 core=3 falls=1 crc=0 commit=0 dup=0 stale=0 dn_coinc=0
+JCTP3_LINK_OK die=B link=0xfff lanes_from=intent
+JCTP3_STATUS_OK dies=A,B
