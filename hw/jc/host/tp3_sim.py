@@ -182,6 +182,7 @@ class TpPage:
         s.qpll_lvl, s.qpll_fell, s.gtg_fell = 0xF, 0, 0   # jccard_tp3h counter page word 23
         s.tx_up = s.rx_up = (1 << s.ncore) - 1   # per-core up flags of the cores themselves
         s.dead = 0                                # cores down until an Aurora reset
+        s.blip, s.blip_reads = 0, 0               # cores down for the next blip_reads LINK reads only
         s.ovf = 0                                 # sticky per-core RX overflow (clears on rst only)
         s.sched = []                              # [(n_ids, {status bits}, werr, div_key)]
         s.ids_seen = 0
@@ -213,6 +214,9 @@ class TpPage:
     def link(s):
         hold = 0xFF if (s.lrst or s.pma) else 0
         down = s.core_rst | hold | s.dead
+        if s.blip_reads > 0:                      # a transient fall (silicon: ~15-20/s on die A quad 3)
+            down |= s.blip
+            s.blip_reads -= 1
         lk = s.m["link"]
         v = (s.tx_up & ~down & 0xFF) << lk["tx_up"][1]
         v |= (s.rx_up & ~down & 0xFF) << lk["rx_up"][1]

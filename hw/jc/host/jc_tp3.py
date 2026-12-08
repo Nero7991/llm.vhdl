@@ -372,6 +372,9 @@ def refusals(snap):
     return why
 
 
+LINK_SAMPLES, LINK_GAP_S = 10, 0.02    # preflight: a lane must stay down ~180 ms to refuse
+
+
 def preflight(tp, role, tx_en, rx_en, shape=None):
     """Read-only, before anything is written: the page exists (ID), GEN has a shape that fits the
     masks (and equals `shape` when given), gtg is locked, no RX overflow flag is latched (it
@@ -395,11 +398,19 @@ def preflight(tp, role, tx_en, rx_en, shape=None):
     if ovf:
         return g, ("die %s RX lane FIFO overflow latched on cores %#x (clears only on the card's reset; a "
                    "START now goes fatal at once)" % (tp.name, ovf))
-    miss = link_missing(role, g["n_tx"], g["n_rx"], tx_en, rx_en, tp.rd("LINK"))
-    if miss:
-        return g, ("die %s lanes not up: %s (LINK %#x); run jc_tp3.py relink"
-                   % (tp.name, " ".join(miss), tp.rd("LINK")))
-    return g, None
+    # A lane that is down at one read may be inside a transient fall (silicon 2026-12-08: die A
+    # ch12/ch14 fall 15-20 times a second at idle, each down 0.1-10 ms; a one-shot check refused S5
+    # input_r2). Refuse only when the lanes stay down across LINK_SAMPLES reads LINK_GAP_S apart, and
+    # report the value the decision was made on.
+    for k in range(LINK_SAMPLES):
+        lv = tp.rd("LINK")
+        miss = link_missing(role, g["n_tx"], g["n_rx"], tx_en, rx_en, lv)
+        if not miss:
+            return g, None
+        if k + 1 < LINK_SAMPLES:
+            time.sleep(LINK_GAP_S)
+    return g, ("die %s lanes not up: %s (LINK %#x, %d reads over %.0f ms); run jc_tp3.py relink"
+               % (tp.name, " ".join(miss), lv, LINK_SAMPLES, 1e3 * LINK_GAP_S * (LINK_SAMPLES - 1)))
 
 
 def pick_epoch(tps, want=None):

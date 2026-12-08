@@ -187,6 +187,16 @@ def test_a_dead_lane_refuses_before_any_write():
     assert not re.search(r"loop wr32", o.log)
 
 
+def test_a_transient_lane_fall_at_preflight_runs(ref):
+    # silicon 2026-12-08 S5 input_r2: die A ch12/ch14 were down at the one LINK read and up again
+    # at the next; the run must ride out a fall that clears within the preflight's sample window
+    def setup(pages, px):
+        pages["A"].blip, pages["A"].blip_reads = (1 << 6) | (1 << 7), 3   # role 0 RX lanes 0/1
+    o = tp3_run(setup=setup)
+    assert o.rc == 0, o.stdout
+    assert "lanes not up" not in o.stdout
+
+
 def test_a_dead_but_masked_lane_runs(ref):
     def setup(pages, px):
         pages["B"].dead = 1 << 1
