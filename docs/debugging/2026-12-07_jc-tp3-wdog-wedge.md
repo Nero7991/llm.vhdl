@@ -82,6 +82,19 @@ seam A, B (after 0xF/0xF FAIL): ERR_INFO=0x00000004 D's own code 4 (WDOG) at ste
 
 ## Open, not yet answered
 
-- The actual START skew was never measured directly (inferred from ex_max). Read die B's first-exchange
-  ex_max after start_pair on the reloaded tp3g.
+- ANSWERED 2026-12-08 (see below): die B ex_max under start_pair.
+- The skew is still inferred from ex_max, not timed directly.
 - The TP flush has no bench that aborts during a TP exchange.
+
+## Addendum 2026-12-08: start_pair on the reloaded tp3g
+
+MEASURED (tp3 counter page, s7_throughput.sh 4x4c at position 500, masks 0xF/0xF, same bitstream):
+
+```
+before (s7b, start(B); start(A)):  B ex_max_us=29685.016  A ex_max_us=1847.632  tok_s=13.413
+after  (s7e, start_pair):          B ex_max_us=11814.392  A ex_max_us=1817.448  tok_s=13.732
+```
+
+Die B's worst wait went from 92% of the 32.43 ms WDOG to 36%. The residual is one broker round
+trip between the two CTRL writes; only the RTL fix (TP-wait watchdog 8.59 s in jccard_tp3h)
+removes the risk.
