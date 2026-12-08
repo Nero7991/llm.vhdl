@@ -98,3 +98,24 @@ after  (s7e, start_pair):          B ex_max_us=11814.392  A ex_max_us=1817.448  
 Die B's worst wait went from 92% of the 32.43 ms WDOG to 36%. The residual is one broker round
 trip between the two CTRL writes; only the RTL fix (TP-wait watchdog 8.59 s in jccard_tp3h)
 removes the risk.
+
+## CORRECTION 2026-12-08 00:45 ET: start_pair is not sufficient
+
+The addendum above read start_pair's 11.81 ms as margin. The next row on the same load (s7e r5, T_RTO
+5 us, masks 0xF/0xF) wedged with the identical signature:
+
+```
+seam/status: die B ENGINE_ERR; A msg_tx=2 msg_rx=1; B msg_tx=1 msg_rx=1; rto=0 failover=0 both dies
+B ex_max_us=36812.104   A ex_max_us=5.408
+```
+
+So the host START gap still reaches past 32.43 ms on some runs (CoE round-trip jitter; one broker round
+trip separates the two writes). The host change lowers the rate; it cannot remove the failure. Only the
+RTL TP-wait watchdog in jccard_tp3h does. Withdrawn: "margin went from 8% to 64%" as a statement of
+safety (the single-run number stands as a measurement).
+
+Trap: die B's per-lane `stale` counters (17-97k) look like a failure signature next to the FAIL rows but
+are equally present on passing rows (cumulative across runs). Not a discriminator.
+
+Next: s7_throughput.sh now passes `--phase-log`, so the gap between the two START writes is recorded per
+run instead of inferred from ex_max.
