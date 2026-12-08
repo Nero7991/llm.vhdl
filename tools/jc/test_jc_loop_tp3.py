@@ -118,6 +118,10 @@ def test_tp3_pair_ids_equal_run_prompt_on_both_dies(ref):
     seq = [(c[0], "tp" if c[2] == TP + 8 else "tok") for c in o.calls
            if c[1] == "wr32" and c[2] in (TP + 8, 0x2000C) and c[3] & 1]
     assert seq == [("B", "tp"), ("A", "tp"), ("B", "tok"), ("A", "tok")], seq
+    # the two tok_loop STARTs are adjacent broker calls (start_pair: one round trip between them,
+    # 2026-12-07 START-skew wedge); with start(B); start(A) die A's STATUS read sat in between
+    toks = [i for i, c in enumerate(o.calls) if c[1] == "wr32" and c[2] == 0x2000C and c[3] & 1]
+    assert len(toks) == 2 and toks[1] == toks[0] + 1, [o.calls[i] for i in range(toks[0], toks[-1] + 1)]
     # the counter dump
     j = o.json
     assert j["verdict"].startswith("JCLOOP_DONE") and j["epoch"] == o.pages["A"].ep_l

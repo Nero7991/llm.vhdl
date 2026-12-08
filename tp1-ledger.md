@@ -1959,3 +1959,52 @@ unexpected endpoint's source named.
   counters on the counter page; host-only discriminating probes first (per-lane 1x1, T_HB/T_RTO x10
   null control, read-skew fix). Fable consulted before the build.
 - Results copied: hw/jc/card/results/jccard_tp3g_2026-12-07/silicon/.
+- P1 link probes (soak, engine idle, ~120 s each, p1_lane_probes.sh; results p1/): falls/s on the RX
+  lane: die A ch12 10.0 / 9.2 (T_HB 20, T_RTO 200: x10) / 8.4 -> the timers do not move it: the falls
+  are physical. Die A ch14 11.5, ch8 1.0, ch10 0.8; die B ch0 0.8-1.2, ch2 0.8, ch4 0.5, ch6 0.5.
+  So two effects: (1) at idle, die A RX quad 3 (ch12/ch14) is ~10x worse than its quad 2 although all
+  four quads share the one gtg refclk: lane/quad margin, not the refclk; (2) under compute all lanes
+  rise (die B ch0 ~1 -> ~14/s): activity coupling (refclk jitter or supply), not separable yet.
+- Fable review of the next build (2026-12-07): do NOT hard-wire the site-2 board refclk (its die-1
+  branch read 0 counts on 11-03/11-04 and pin-fed QPLL locks failed warm; no later record of a fix).
+  Build ONE image with: Aurora rx hard_err / soft_err / lane_up counters; sticky QPLL1 lock-fall and
+  gtg_locked-fall flags; sticky rxbufstatus; rxup_d cleared at run start; a per-quad runtime
+  QPLL1REFCLKSEL (reset = today's GTGREFCLK, switch with pma_init); runtime txdiffctrl / pre / post
+  cursor and rxlpmen registers. Defer DRP/eye scan. Ruling: adopt; dispatch the RTL to a subagent.
+- s7b sweep (S7 with S7_CONFIGS/S7_POS/S7_OUT overrides, p500 only): 4x4c control 13.41 tok/s (S7 had
+  13.88 an hour earlier: ~3.5% run-to-run). 4x2g (A->B 0xF, B->A 0xC) FAILED: die B ENGINE_ERR, seam
+  DESC with D's own code WDOG at step 9 (the first TP exchange; ex_max 32.4 ms on B; A msg_tx 2, B
+  msg_rx 1). Asymmetric masks hang the exchange; every passing config so far is symmetric. Moved to
+  s7b_fail1/. FINDING / open: whether tp_link requires lane i enabled both ways (ack path) is to be read
+  from rtl/tp_link.vhd; jc_loop should refuse asymmetric masks if so.
+- s7c/s7d: after FAIL 1, 2x2s (0xC/0xC) and then 4x4c (0xF/0xF) also failed: both dies now WDOG at
+  step 0 ("steps issued 0"), cycles 4000037 (B) / 8000037 (A). Root cause (agent read, DERIVED
+  counter matches; notes /mnt/storage/fk33_builds/scratch/tp3_mask_bug/NOTES.md): the WDOG path in
+  rtl/seq_desc_fetch.vhd (S_WAIT -> S_ABORT -> S_TOKDONE, :866-919) never u_acks the in-flight unit
+  nor clears armed/done_seen (only S_COMPLETE, :707-712, :1060); seq_vec_issue holds done until u_ack;
+  VEC_RES3 under TP_LINK waits on rx_valid, cleared only by rst (llama_top.vhd:2946/3086/3233). Step 0
+  (VEC_NORM) shares that unit, so every later token stalls. No host register reaches the engine rst
+  on tp3g (MMCM lock only); recovery = reprogram + reload (HBM does not survive, plan A6).
+- FAIL 1 trigger: NOT the masks (tb_tp_card_link C3 already covers masks without lane 0 and an
+  asymmetric pair; FAIL 1's counters show a healthy link). Most likely CoE START skew: jc_loop starts
+  die B before die A (jc_loop.py:1000-1005); passing runs' first exchange on B waits 20-25 ms, FAIL 1
+  waited 32.43 ms = the 4.05M-cycle WDOG. Every TP run carries this tail risk until tp3h.
+- Ruling: reprogram + reload tp3g on the BC-250 now (run 2; run-1 files in ~/jctp3/run1/), while tp3h
+  RTL (counters, analog knobs, refclk select, abort recovery, TP-wait watchdog margin) proceeds.
+
+## Run 2 (tp3g reprogram + reload, 2026-12-08 00:40 ET)
+
+- Reload: LA_ALL_DONE 00:38:59 ET, JCVERIFY_PASS 13946 / 3 / 28 on both dies. s0 --relink: S0_PASS
+  (before relink A rx1 ch14 and B rx1 ch2, rx3 ch6 were down; LINK_RST|PMA_INIT brought all up in 0.6 s).
+- start_pair measured (s7e 4x4c p500, MEASURED from the tp3 counter page): die B ex_max 11.81 ms, was
+  29.69 ms in s7b's 4x4c under start(B); start(A). WDOG is 32.43 ms: margin went from 8% to 64%. Die A
+  ex_max 1.82 ms (was 1.85). The 11.8 ms left is one broker round trip between the two STARTs.
+- 4x4c control: 13.732 tok/s, ref EQUAL (s7b 13.413, S7 13.88): run-to-run about 3.5%.
+- s7e r5 (T_RTO 5 us, masks 0xF/0xF) FAILED the same way, second row after the reload: die B ENGINE_ERR,
+  B ex_max 36.81 ms (> WDOG 32.43), A msg_tx 2 / B msg_rx 1, rto 0 and failover 0 on both dies (link
+  healthy). start_pair narrows the START skew but does not bound it: CoE round-trip jitter alone can
+  exceed the WDOG. B's per-lane stale counts (17-97k) are NOT a failure signature: passing runs show
+  them too (cumulative counter). tp3g is wedged again.
+- Ruling: do NOT reload tp3g (2 h, discarded when tp3h is programmed). Wait for jccard_tp3h (TP-wait
+  watchdog 8.59 s + orphan ack) and run the sweep there. s7_throughput.sh now passes --phase-log so the
+  START gap is measured per run (<cfg>.phase.jsonl), not inferred from ex_max.

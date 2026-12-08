@@ -359,6 +359,23 @@ def start(d, cont=False):
     d.ctrl("START_CONT" if cont else "START", landed)
 
 
+def start_pair(first, second):
+    """START two dies with the least host gap between the two CTRL writes (TP phase 3): both
+    STATUS pre-reads first, then the two writes back to back, so the gap is ONE broker round trip
+    (the first write's reply) instead of two.  2026-12-07: with start(B); start(A) die B's first TP
+    exchange waited 20-25 ms for A in passing runs and 32.43 ms in one failing run, which crossed the
+    sequencer watchdog (4.05M cycles at 125 MHz) and wedged both engines (tp1-ledger.md)."""
+    before = {d.name: d.rd("STATUS") for d in (first, second)}
+
+    def landed_of(d):
+        def landed():
+            st = d.rd("STATUS")
+            return st & 3 == S_RUN or (st & 3 == S_STOPPED and st != before[d.name])
+        return landed
+    first.ctrl("START", landed_of(first))
+    second.ctrl("START", landed_of(second))
+
+
 def abort_and_wait(d, wait_s=5.0):
     d.ctrl("ABORT", lambda: d.rd("STATUS") & 3 != S_RUN)
     t0 = time.time()
@@ -1002,7 +1019,7 @@ def decode_tp3(a, A, B, prompt, tps, gens, rec, stream=None):
         T.start(tp, epoch)
     print("jc_loop: tp3 link started on %s and %s, epoch %d, A->B %#x B->A %#x"
           % (B.name, A.name, epoch, a.tp_ab_mask, a.tp_ba_mask))
-    start(B); start(A)
+    start_pair(B, A)
     ids = {A.name: [], B.name: []}
     t0 = time.time()
     while True:
