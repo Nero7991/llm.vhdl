@@ -925,6 +925,24 @@ entity llama_top is
     B_GRP_WIDE    : boolean  := false;
     C_GRP_WIDE    : boolean  := false;
 
+    -- ---- C's sweep levers, as generics (2026-12-08, the Jungle Cat's JC_C_LEVERS) -----------
+    -- Before this the u_attn generic map below carried the literals SWEEP_PIPE => true,
+    -- SCORE_EARLY => true, and hw/jc/card/levers_off.patch rewrote the literals.  Now the map
+    -- reads these, the DEFAULTS are those literals (so no bench of this file changes), and the
+    -- patch turns the two boolean defaults to false; JC_C_LEVERS=1 binds C_SWEEP_PIPE => true,
+    -- C_SCORE_EARLY => false, C_SCORE_HDR_TREE => 1 on the card top (hw/fk33/gen_fk33_card.py
+    -- FK33_C_LEVERS).  MEASURED by sim/tb_csweep_rate.vhd at the TP shape, cycles per position
+    -- per job: off 273.79, SWEEP_PIPE + SCORE_EARLY 163.77, SWEEP_PIPE + SCORE_HDR_TREE=1
+    -- 149.77.  SCORE_EARLY stays off on the card: its header hand-over is the one lever-
+    -- specific wedge mechanism found (docs/debugging/2026-12-02_c-pos32-hang.md).
+    C_SWEEP_PIPE     : boolean  := true;
+    C_SCORE_EARLY    : boolean  := true;
+    C_SCORE_HDR_TREE : natural  := 0;
+    -- C_DBG_WIN (2026-12-08): the C hang word, rtl/attn_block.vhd (entity c_hang_tap), answers the host region
+    -- window at R_X addresses SHAPE.hidden .. SHAPE.hidden + 9 (never data: R_X holds
+    -- SHAPE.hidden elements).  FALSE instantiates nothing and the window is what it was.
+    C_DBG_WIN        : boolean  := false;
+
     -- ---- N2 (plan 2026-12-02-jc-n2-b-movers; addendum
     -- docs/superpowers/specs/2026-12-02-jc-n2-b-movers-design.md; spec 2026-12-02-jc-next-
     -- fabric-lever-design section 3.1, lever 1): unit B's state SAVE and the NEXT layer's
@@ -1533,6 +1551,13 @@ architecture rtl of llama_top is
   -- `err_lost_beat` already uses.  NOT cleared on `rst`: `rst` is asserted
   -- once per run and clearing it would erase run 0's fault when run 1 starts.
   signal kv_seam_bad : std_logic := '0';
+  -- C_DBG_WIN: the C hang word's two sources (rtl/attn_block.vhd (entity c_hang_tap) words A and K), zero where
+  -- the unit is not built, and the tap's answer to the host region window.
+  signal c_dbg_a, c_dbg_k : std_logic_vector(63 downto 0) := (others => '0');
+  signal c_dbg_hit  : std_logic := '0';
+  signal c_dbg_on   : std_logic;
+  signal c_dbg_data : signed(15 downto 0) := (others => '0');
+  signal hr_data_w  : signed(MANT_W-1 downto 0);
   signal d_ren_i    : std_logic;
   signal job_valid, job_issue, job_cmp : std_logic;
   signal job_epoch  : unsigned(EPOCH_W-1 downto 0);
@@ -2741,7 +2766,22 @@ begin
     end if;
   end process;
 
-  hr_data <= mem(hr_reg*REGMAX + hr_addr);
+  hr_data_w <= mem(hr_reg*REGMAX + hr_addr);
+
+  -- THE C HANG WORD (C_DBG_WIN, rtl/attn_block.vhd (entity c_hang_tap)): ten R_X addresses past the residual
+  -- stream answer from the tap.  R_X holds SHAPE.hidden elements, so they are never data;
+  -- bad_c_dbg_win refuses a shape where they would not fit in REGMAX.
+  g_cdbg : if C_DBG_WIN generate
+    constant bad_c_dbg_win : natural := REGMAX - (SHAPE.hidden + 10);
+  begin
+    c_dbg_on <= '1' when hr_reg = R_X else '0';
+    u_chang : entity work.c_hang_tap
+      generic map(BASE => SHAPE.hidden)
+      port map(clk => clk, a_in => c_dbg_a, k_in => c_dbg_k,
+               win_on => c_dbg_on, addr => hr_addr,
+               hit => c_dbg_hit, data => c_dbg_data);
+  end generate;
+  hr_data <= resize(c_dbg_data, MANT_W) when C_DBG_WIN and c_dbg_hit = '1' else hr_data_w;
 
   -- ======================================================================
   -- SUBSYSTEM D.  Three real units.  This port map is lifted from
@@ -8732,7 +8772,8 @@ begin
           w_awburst => kv_awburst, w_wvalid => kv_wvalid,
           w_wready => kv_wready, w_wdata => kv_wdata, w_wstrb => kv_wstrb,
           w_wlast => kv_wlast, w_bvalid => kv_bvalid, w_bready => kv_bready,
-          w_bresp => kv_bresp);
+          w_bresp => kv_bresp,
+          dbg_kv => c_dbg_k);
 
       -- The three handshakes, as properties.  A beat offered while its gate
       -- is low is a SILENT WRONG ANSWER on the read side -- the cache does
@@ -8827,7 +8868,9 @@ begin
         -- it overlaps SCORE_EARLY (SWEEP_PIPE + SCORE_HDR_TREE=1 is 231.11,
         -- indistinguishable) and buys nothing here while its area and
         -- routed-timing cost is unmeasured.
-        SWEEP_PIPE => true, SCORE_EARLY => true)
+        -- 2026-12-08: the three are this entity's C_* generics (see their declaration).
+        SWEEP_PIPE => C_SWEEP_PIPE, SCORE_EARLY => C_SCORE_EARLY,
+        SCORE_HDR_TREE => C_SCORE_HDR_TREE)
       port map(
         clk => clk, rst => rst,
         start => c_start, layer => c_layer, cur_pos => c_cpos,
@@ -8857,7 +8900,8 @@ begin
         y_hdr_valid => y_hdrv,
         done => c_done, done_ack => c_dack,
         err => c_err, rope_sat => c_ropes, kv_sat => c_kvs, y_sat => c_ys,
-        z_sat => c_zs, rescale_max => c_rsmax, dbg_ep_lost => c_eplost);
+        z_sat => c_zs, rescale_max => c_rsmax, dbg_ep_lost => c_eplost,
+        dbg_hang => c_dbg_a);
 
     -- C_GRP_WIDE's y buffer: written on the y stream's own cycle (the edge the narrow
     -- arm's `yb` variable takes it), read a word at a time by S_WDRAIN.  Not built otherwise.

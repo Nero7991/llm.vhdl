@@ -479,7 +479,19 @@ entity attn_block is
     --   (1) ar_scv   -- a score partial block was issued this cycle
     --   (2) sq_busy  -- some score unit is not idle
     --   (3) ar_pvv   -- a PV block was issued this cycle
-    dbg_sw_aux : out std_logic_vector(3 downto 0)
+    dbg_sw_aux : out std_logic_vector(3 downto 0);
+
+    -- ---- HANG OBSERVABILITY (2026-12-08, c-levers) ----------------------
+    -- The sweep's own state for the host's C hang word: the full phase, the
+    -- SWEEP_PIPE fetch flags, SCORE_EARLY's hand-over flags, the score
+    -- handshake, the residency answers and the sweep position
+    -- (docs/debugging/2026-12-02_c-pos32-hang.md, "What the main session
+    -- must build", item 2).  THE FIELD LAYOUT IS DEFINED ONCE, in
+    -- rtl/attn_block.vhd (entity c_hang_tap)'s header (word A); this is only its source.  Same
+    -- cost argument as dbg_sw_ph: a decode of registers and inputs that
+    -- already exist, nothing new drives C, and an unassociated port is
+    -- trimmed (every instance but rtl/llama_top.vhd's under C_DBG_WIN).
+    dbg_hang : out std_logic_vector(63 downto 0)
   );
 end entity;
 
@@ -958,6 +970,48 @@ begin
   dbg_sw_aux(1) <= ar_scv;
   dbg_sw_aux(2) <= '0' when all_zero(sq_busy) else '1';
   dbg_sw_aux(3) <= ar_pvv;
+
+  -- word A (rtl/attn_block.vhd (entity c_hang_tap)).  `ph` by its enumeration position: a hang
+  -- can sit outside the ten sweep states, where dbg_sw_ph reads SWPH_NONE.
+  -- The host decodes the position against ph_t above (hw/jc/host/jc_seam.py
+  -- C_PH_NAMES, which hw/jc/host/test_jc_seam.py checks against this file).
+  dbg_hang(4)            <= is_byp;
+  dbg_hang(3 downto 0)   <=
+      SWPH_RECK   when ph = P_RECK   else
+      SWPH_HDR    when ph = P_HDR    else
+      SWPH_SCORE  when ph = P_SCORE  else
+      SWPH_SCW    when ph = P_SCW    else
+      SWPH_EPW    when ph = P_EPW    else
+      SWPH_RSPASS when ph = P_RSPASS else
+      SWPH_RSACK  when ph = P_RSACK  else
+      SWPH_RECV   when ph = P_RECV   else
+      SWPH_PV     when ph = P_PV     else
+      SWPH_POSN   when ph = P_POSN   else
+      SWPH_NONE;
+  dbg_hang(5)            <= ar_prdy;
+  dbg_hang(6)            <= ar_scv;
+  dbg_hang(7)            <= '0' when all_zero(sq_busy) else '1';
+  dbg_hang(8)            <= ar_pvv;
+  dbg_hang(14 downto 9)  <= std_logic_vector(to_unsigned(ph_t'pos(ph), 6));
+  dbg_hang(15)           <= sq_hdrv;
+  dbg_hang(16)           <= pk_en;
+  dbg_hang(17)           <= pk_got;
+  dbg_hang(18)           <= pk_pend;
+  dbg_hang(19)           <= pk_act;
+  dbg_hang(20)           <= pv_en;
+  dbg_hang(21)           <= pv_got;
+  dbg_hang(22)           <= se_rdy;
+  dbg_hang(23)           <= se_sent;
+  dbg_hang(24)           <= last_p;
+  dbg_hang(25)           <= kr_rdy;
+  dbg_hang(26)           <= vr_rdy;
+  dbg_hang(27)           <= kv_wr_idle;
+  dbg_hang(30 downto 28) <= std_logic_vector(to_unsigned(kvh mod 8, 3));
+  dbg_hang(31)           <= '0';
+  dbg_hang(47 downto 32) <= std_logic_vector(resize(pos_i, 16));
+  dbg_hang(52 downto 48) <= std_logic_vector(to_unsigned(pk_cnt mod 32, 5));
+  dbg_hang(57 downto 53) <= std_logic_vector(to_unsigned(pv_cnt mod 32, 5));
+  dbg_hang(63 downto 58) <= (others => '0');
 
   kv_layer    <= to_unsigned(lay_r, clog2(LAYERS));
   sm_last     <= last_p;
@@ -2359,4 +2413,167 @@ begin
   -- is complete on the record's first beat and the header pass touches no
   -- multiplier, so it can be hoisted on its own.  The rest is open work.
 
+end architecture;
+
+-- ======================================================================================
+-- ENTITY c_hang_tap -- THE C HANG WORD: subsystem C's sweep and KV read state, sampled
+-- every cycle and readable by the host after a sequencer watchdog (2026-12-08, c-levers).
+--
+-- WHY IT IS IN THIS FILE: the card's source list (hw/fk33/gen_pcieep.py CARD_SRCS) is
+-- generated text in every block design, and a new file would move it on every card,
+-- levers on or off.  This file is in that list already.
+--
+-- WHY (docs/debugging/2026-12-02_c-pos32-hang.md, "What the main session must build or run
+-- on silicon", item 2): SWEEP_PIPE + SCORE_EARLY hung 5/90 at position 32 on the FK33 and
+-- simulation could not reproduce it.  The stuck state decides between a request/residency
+-- wedge (P_RECK, pk_en 1, kr_rdy 0), the SCORE_EARLY hand-over wedge (P_HDR with sq_busy),
+-- HBM owing a burst (outst /= 0 with no R beats, H2) and a state no correct circuit reaches
+-- (a mis-sampled register, H1).  This word names it.
+--
+-- THE ROUTE (the cheapest one that exists): the seam's region read window.  fk33_seam's
+-- window 3 (W_XOUT) reads R_X through llama_top's hr_reg / hr_addr / hr_data at any time, a
+-- token in flight or not.  R_X holds SHAPE.hidden elements (the seam's CAPS_EMBD) of REGMAX,
+-- so the addresses BASE = SHAPE.hidden .. BASE + N_HW - 1 of R_X are never data.  Under
+-- llama_top's C_DBG_WIN this entity answers those addresses instead of the region; with the
+-- generic false (every build before JC_C_LEVERS=1) nothing is instantiated and the window is
+-- byte-identical.  No new block-design pin, no new seam register, no clock crossing: C, the
+-- region file's host port and the seam are all on clk.
+--
+-- READING IT (hw/jc/host/jc_seam.py `chang`): WIN_SEL 3, WIN_ADDR BASE, then N_HW reads of
+-- WIN_DATA (the window auto-increments).  Each read returns one 16-bit halfword, sign-
+-- extended by the seam (mask with 0xFFFF).  While the host addresses halfword 0 the shadow
+-- copy follows the live sample every cycle; once the address moves on it holds, so
+-- halfwords 1..N_HW-1 are ONE snapshot, taken when halfword 0 was read.
+--
+-- ===================================== THE LAYOUT =====================================
+-- THIS TABLE IS THE ONE DEFINITION.  attn_block above (word A) and rtl/attn_kv_axi.vhd
+-- (word K) only drive it; hw/jc/host/jc_seam.py C_HANG_FIELDS decodes it and
+-- hw/jc/host/test_jc_seam.py parses THIS TABLE and refuses a decoder that differs.
+--
+--   halfword 0   magic 0xC0DB (constant; a reader that does not see it has the wrong BASE)
+--   halfword 1   quiet: clk cycles since word A or word K last changed, saturating 0xFFFF
+--   halfwords 2..5   word A, bits 15:0, 31:16, 47:32, 63:48
+--   halfwords 6..9   word K, bits 15:0, 31:16, 47:32, 63:48
+--
+-- @layout begin (word bit_hi bit_lo name)
+--   A  3  0 sw_code     dbg_sw_ph(3:0): SWPH_* code of the sweep state, 0 outside the sweep
+--   A  4  4 is_byp      the bypass position (the current token; reads no record)
+--   A  5  5 ar_prdy     every score unit's p_ready
+--   A  6  6 ar_scv      a score partial block issued this cycle
+--   A  7  7 sq_busy     some attn_score_q12 is not idle
+--   A  8  8 ar_pvv      a PV block issued this cycle
+--   A 14  9 ph          ph_t'pos(ph): the FULL phase (P_IDLE = 0 .. P_DONE = 36)
+--   A 15 15 sq_hdrv     the header hand-over to the score units is being offered
+--   A 16 16 pk_en       SWEEP_PIPE: K beats still to issue
+--   A 17 17 pk_got      SWEEP_PIPE: krec holds this position's record
+--   A 18 18 pk_pend     SWEEP_PIPE: a K request is outstanding
+--   A 19 19 pk_act      SWEEP_PIPE: the held K request leads pos_i by one
+--   A 20 20 pv_en       SWEEP_PIPE: V beats still to issue
+--   A 21 21 pv_got      SWEEP_PIPE: vrec holds this position's record
+--   A 22 22 se_rdy      SCORE_EARLY: a captured K header awaits hand-over
+--   A 23 23 se_sent     SCORE_EARLY: every score unit took it
+--   A 24 24 last_p      the sweep is on its last position
+--   A 25 25 kr_rdy      the KV cache's K residency answer (input)
+--   A 26 26 vr_rdy      the KV cache's V residency answer (input)
+--   A 27 27 kv_wr_idle  every KV write retired, BRESP in (input)
+--   A 30 28 kvh         the KV head being swept
+--   A 47 32 pos_i       the sweep position (kr_pos = pos_i + pk_act under SWEEP_PIPE)
+--   A 52 48 pk_cnt      SWEEP_PIPE: K beats captured
+--   A 57 53 pv_cnt      SWEEP_PIPE: V beats captured
+--   K  0  0 flushing    attn_kv_axi busy (drain/flush at start)
+--   K  1  1 err_cfg     sticky: bad configuration
+--   K  2  2 err_w       sticky: write-side error
+--   K  8  3 w_outst     write bursts issued, B not returned
+--   K 13 10 k_outst     K read engine: bursts in flight (saturates at 15)
+--   K 14 14 k_arv       K: ARVALID held
+--   K 15 15 k_run_v     K: a read run is open
+--   K 16 16 k_halted    K: the run is halted
+--   K 17 17 k_arready   K: the slave's ARREADY as the engine sees it
+--   K 18 18 k_rvalid    K: the slave's RVALID as the engine sees it
+--   K 19 19 k_err       K: sticky read error
+--   K 20 20 k_hit       K: the held request is resident
+--   K 36 21 k_c_max     K: highest record index the consumer took (low 16 bits)
+--   K 40 37 v_outst     V read engine: the same eleven fields at bit + 27
+--   K 41 41 v_arv
+--   K 42 42 v_run_v
+--   K 43 43 v_halted
+--   K 44 44 v_arready
+--   K 45 45 v_rvalid
+--   K 46 46 v_err
+--   K 47 47 v_hit
+--   K 63 48 v_c_max
+-- @layout end
+-- Bits not listed read 0.
+--
+-- NOT IN THE WORD, and why: bc_port_grant's `own` and `rd_out` live in the grant cell (aclk_a
+-- under the split, a separate block-design cell); reaching them needs a new BD pin and a
+-- clock crossing.  k_arready / k_rvalid / v_* above are the grant's answers as C sees them,
+-- which is what decides whether C is being served.
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity c_hang_tap is
+  generic(
+    BASE : natural := 0                  -- R_X address of halfword 0 (SHAPE.hidden)
+  );
+  port(
+    clk    : in  std_logic;
+    a_in   : in  std_logic_vector(63 downto 0);   -- attn_block dbg_hang (word A)
+    k_in   : in  std_logic_vector(63 downto 0);   -- attn_kv_axi dbg_kv (word K)
+    win_on : in  std_logic;                       -- the host window addresses R_X
+    addr   : in  natural;                         -- the host window's element address
+    hit    : out std_logic;                       -- addr is inside the hang window
+    data   : out signed(15 downto 0)
+  );
+end entity;
+
+architecture rtl of c_hang_tap is
+  constant MAGIC : std_logic_vector(15 downto 0) := x"C0DB";
+  constant N_HW  : positive := 10;     -- halfwords in the window (the layout above)
+  signal a_q, k_q : std_logic_vector(63 downto 0) := (others => '0');
+  signal quiet    : unsigned(15 downto 0) := (others => '0');
+  signal a_s, k_s : std_logic_vector(63 downto 0) := (others => '0');
+  signal quiet_s  : unsigned(15 downto 0) := (others => '0');
+  signal hit_i    : std_logic;
+  signal idx      : natural range 0 to N_HW - 1;
+begin
+  hit_i <= '1' when win_on = '1' and addr >= BASE and addr < BASE + N_HW else '0';
+  -- the same condition again, not hit_i: hit_i lags addr by one delta, and GHDL stops on idx's
+  -- range in that delta (MEASURED 2026-12-08, tb_c_hang_tap)
+  idx   <= addr - BASE when addr >= BASE and addr < BASE + N_HW else 0;
+  hit   <= hit_i;
+
+  p : process(clk)
+  begin
+    if rising_edge(clk) then
+      -- THE SAMPLE: registered, so the taps add one load to each source and no path.
+      a_q <= a_in;
+      k_q <= k_in;
+      if a_in /= a_q or k_in /= k_q then
+        quiet <= (others => '0');
+      elsif quiet /= x"FFFF" then
+        quiet <= quiet + 1;
+      end if;
+      -- THE SHADOW follows while halfword 0 is addressed (or nothing in the window is).
+      if hit_i = '0' or idx = 0 then
+        a_s <= a_q;
+        k_s <= k_q;
+        quiet_s <= quiet;
+      end if;
+    end if;
+  end process;
+
+  with idx select data <=
+    signed(MAGIC)                    when 0,
+    signed(quiet_s)                  when 1,
+    signed(a_s(15 downto 0))         when 2,
+    signed(a_s(31 downto 16))        when 3,
+    signed(a_s(47 downto 32))        when 4,
+    signed(a_s(63 downto 48))        when 5,
+    signed(k_s(15 downto 0))         when 6,
+    signed(k_s(31 downto 16))        when 7,
+    signed(k_s(47 downto 32))        when 8,
+    signed(k_s(63 downto 48))        when 9,
+    (others => '0')                  when others;
 end architecture;

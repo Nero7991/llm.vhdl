@@ -111,6 +111,11 @@ TPCARD="$TPCARD B_GRP_WIDE=true C_GRP_WIDE=true B_BG_MOVE=true REGMAX=8704"
 CGEN="HEAD_DIM=256 N_QH=16 N_KVH=4 KV_BLOCK=32 N_ROT=64 LAYERS=8 POS_W=17"
 CGEN="$CGEN MANT_W=16 CM_W=8 EXP_W=8 NORM_LANES=1 STRICT_PRODUCER=true"
 
+# Subsystem C at the Jungle Cat TP card's geometry (jccard_tp3h jcc_card_0.vds, attn_block's
+# bind lines), for c_tree_tp.
+CGEN_TP="HEAD_DIM=256 N_QH=12 N_KVH=2 KV_BLOCK=16 N_ROT=64 LAYERS=16 POS_W=15"
+CGEN_TP="$CGEN_TP MANT_W=16 CM_W=8 EXP_W=8 NORM_LANES=1 STRICT_PRODUCER=true"
+
 # D's SwiGLU width at 9B.  `swiglu_mem` is drawn standalone as well as through
 # the top, because a leaf draw isolates the unit from the adapter around it.
 SWGN=12288
@@ -128,10 +133,10 @@ AGEN="$AGEN DESC_MAXB=16 FAST_POP=true DUAL_CLK=true"
 # project's batch 2 used.
 row_top() {
   case "$1" in
-    teeth|c_base|c_tree) echo attn_block;;
+    teeth|c_base|c_tree|c_tree_tp) echo attn_block;;
     v_res3) echo seq_vec_res;;
     s_tpwin|s_tpoff) echo fk33_seam;;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg|d_tp612|d_tp3|d_tp3_emu) echo fk33_llama_top;;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp_wrongpkg|d_tp612|d_tp3|d_tp3_emu|d_tp3c) echo fk33_llama_top;;
     l_tpcl|l_tpcl_rxshort) echo tp_card_link;;
     j_tptop) echo jc_tp_top;;
     q_endhold) echo seq_desc_fetch;;
@@ -164,7 +169,7 @@ row_extra() {
   # carry it), read AFTER rtl/ so it replaces the 9B binding.  d_tp_wrongpkg omits it on purpose.
   # j_sm*: the real SYSMONE4 wrapper is not in rtl/ (GHDL has no UNISIM; sim/ holds its model)
   case "$1" in teeth) echo "$ROOT/mutant";; b_x27|b_x27w|b_x27bg) echo "$ROOT/sim/elab_x27";;
-    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612|d_tp3|d_tp3_emu) echo "$ROOT/sim/elab_tp2";;
+    d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612|d_tp3|d_tp3_emu|d_tp3c) echo "$ROOT/sim/elab_tp2";;
     j_sm|j_smoff|j_sm250|j_smslow|t_tc1|t_tcsm) echo "$ROOT/hw/jc/sysmon/rtl";;
     t_pwr|t_pwrtc) echo "$ROOT/hw/jc/sysmon/rtl";; *) echo "";; esac
 }
@@ -172,13 +177,18 @@ row_extra() {
 # rtl/'s copy (sim/elab_check.tcl).  The TP rows swap the package itself: read after rtl/, an
 # overriding package drops every unit analysed against the first one (MEASURED 2026-12-03).
 row_replace() {
-  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612|d_tp3|d_tp3_emu) echo "model_cfg_pkg.vhd";; *) echo "";; esac
+  case "$1" in d_tpoff|d_tp|d_tp_nores3|d_tp_qkn|d_tp612|d_tp3|d_tp3_emu|d_tp3c) echo "model_cfg_pkg.vhd";; *) echo "";; esac
 }
 row_gen() {
   case "$1" in
     teeth)    echo "$CGEN SWEEP_PIPE=true SCORE_HDR_TREE=1";;
     c_base)   echo "$CGEN SWEEP_PIPE=true SCORE_HDR_TREE=0";;
     c_tree)   echo "$CGEN SWEEP_PIPE=true SCORE_HDR_TREE=1";;
+    # 2026-12-08 (c-levers, JC_C_LEVERS=1): the Jungle Cat TP card's C, jccard_tp3h's attn_block
+    # bind lines (HEAD_DIM 256, N_QH 12, N_KVH 2, KV_BLOCK 16 so NBLK 16, LAYERS 16, POS_W 15),
+    # with the lever set the next card build binds.  c_tree is NBLK 8; the 2026-09-20 defect was
+    # an index folded against NBLK, so the JC geometry is its own draw.
+    c_tree_tp) echo "$CGEN_TP SWEEP_PIPE=true SCORE_EARLY=false SCORE_HDR_TREE=1";;
     swg_base) echo "N=$SWGN Q=12 LANES=1 WIDE_IO=false";;
     swg_w1)   echo "N=$SWGN Q=12 LANES=1 WIDE_IO=true";;
     swg_w8)   echo "N=$SWGN Q=12 LANES=8 WIDE_IO=true";;
@@ -299,6 +309,14 @@ row_gen() {
     # row_refusal); d_tp3 is its attribution control (the same generics without TP_EMU).
     d_tp3)    echo "$TPCARD TP_RES3=true TP_LINK=true A_N_JOBS=612 C_QKN_IMAGE=$ROOT/gen/qkn_27b.hex";;
     d_tp3_emu) echo "$TPCARD TP_RES3=true TP_LINK=true TP_EMU=true A_N_JOBS=612 C_QKN_IMAGE=$ROOT/gen/qkn_27b.hex";;
+    # 2026-12-08 (c-levers): d_tp3 with JC_C_LEVERS=1's four card-top generics (fk33_card.vhd's
+    # FK33_C_LEVERS=1 bind lines).  SCHEDULED, NOT RUN on the branch that added it: a card-top row
+    # is a ~33 GB DERIVED footprint (d_card, 2026-09-20), past the 16 GB cap a branch check may
+    # take.  The card build synthesises the same tree and build_card.tcl refuses it unless every
+    # attn_block / attn_score_q12 / c_hang_tap bind line agrees (jccard_c_lever_checks).  The
+    # C_SWEEP_PIPE / C_SCORE_EARLY FALSE arm is levers_off.patch's default, synthesised on every
+    # JC card since build 20 (jccard_tp3h jcc_card_0.vds: attn_block SWEEP_PIPE 0, SCORE_EARLY 0).
+    d_tp3c)   echo "$TPCARD TP_RES3=true TP_LINK=true A_N_JOBS=612 C_QKN_IMAGE=$ROOT/gen/qkn_27b.hex C_SWEEP_PIPE=true C_SCORE_EARLY=false C_SCORE_HDR_TREE=1 C_DBG_WIN=true";;
     # tp_card_link at 4x4 with the card's values: jc_tp_top's map (CLK_MHZ 125 = CYC_PER_US and
     # GADDR_W 11 from the BD's tpl CONFIG; TPNG 640, CHUNK_BEATS 256, N_EXCH 128, LFIFO_DEPTH 64 at
     # jc_tp_top's defaults, NCORE 8 / N_TX 4 / N_RX 4 its constants) and tp_card_link's own
@@ -357,7 +375,7 @@ row_refusal() {
   esac
 }
 
-ROWS="${EC_ROWS:-teeth c_base c_tree swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg j_smoff j_sm j_sm250 j_smslow tl_c0 tl_c1 t_tc1 t_tcsm p_pwr p_pwrgt t_pwr t_pwrtc}"
+ROWS="${EC_ROWS:-teeth c_base c_tree c_tree_tp swg_base swg_w1 swg_w8 a_base a_chkjob d_card d_hostwin d_adw d_swgw1 d_swgw8 d_normanchor a_tiled a_tsplit a_xw a_xw_untiled y_ha c_rl3 d_aio d_blv d_bnw0 d_bl32 s_nw27 d_bh2 d_bh4 g_h27 s_h27 x_rl s_x27 s_xr27 d_bsx d_bsxnw0 b_x27 d_nhbm d_normw8 d_normw_nohbm d_n1off d_n1bw d_n1cw d_n1bc d_n1bw_nosplit d_n1cw_nocreal a_shf b_x27w d_n2off d_n2bg d_n2bg_nosplit b_x27bg j_bg j_smoff j_sm j_sm250 j_smslow tl_c0 tl_c1 t_tc1 t_tcsm p_pwr p_pwrgt t_pwr t_pwrtc}"
 
 vivado_present() {
   local p e

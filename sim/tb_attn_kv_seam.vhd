@@ -531,6 +531,11 @@ architecture sim of tb_attn_kv_seam is
   -- the sweep phase, published by attn_block for exactly this kind of look
   signal dbg_ph  : std_logic_vector(4 downto 0);
   signal dbg_aux : std_logic_vector(3 downto 0);
+  -- the C hang word's two sources (rtl/attn_block.vhd entity c_hang_tap, words A and K),
+  -- connected so sim/chang/run_chang.sh can check them against the units' own signals in a
+  -- VCD; nothing in this bench reads them.
+  signal dbg_hang_s : std_logic_vector(63 downto 0);
+  signal dbg_kv_s   : std_logic_vector(63 downto 0);
 
 begin
 
@@ -583,7 +588,8 @@ begin
                err => blk_err, rope_sat => rope_sat, kv_sat => kv_sat,
                y_sat => y_sat, z_sat => z_sat,
                rescale_max => rescale_max, dbg_ep_lost => dbg_ep_lost,
-               dbg_sw_ph => dbg_ph, dbg_sw_aux => dbg_aux );
+               dbg_sw_ph => dbg_ph, dbg_sw_aux => dbg_aux,
+               dbg_hang => dbg_hang_s );
 
   u_kv : entity work.attn_kv_axi
     generic map ( HEAD_DIM => HEAD_DIM, KV_BLOCK => KV_BLOCK, N_KVH => N_KVH,
@@ -617,7 +623,7 @@ begin
                w_awburst => w_awburst, w_wvalid => w_wvalid,
                w_wready => w_wready, w_wdata => w_wdata, w_wstrb => w_wstrb,
                w_wlast => w_wlast, w_bvalid => w_bvalid, w_bready => w_bready,
-               w_bresp => w_bresp );
+               w_bresp => w_bresp, dbg_kv => dbg_kv_s );
 
   -- ======================= the mutation hooks ===========================
   -- MUT_EARLY_BEAT forces the block's view of kr_rdy high: exactly the

@@ -354,7 +354,17 @@ entity attn_kv_axi is
     w_wlast   : out std_logic;
     w_bvalid  : in  std_logic;
     w_bready  : out std_logic;
-    w_bresp   : in  std_logic_vector(1 downto 0)
+    w_bresp   : in  std_logic_vector(1 downto 0);
+
+    -- ---- HANG OBSERVABILITY (2026-12-08, c-levers) ----------------------
+    -- A read-only snapshot of the two read engines and the write side, for
+    -- the host's C hang word (docs/debugging/2026-12-02_c-pos32-hang.md,
+    -- "What the main session must build", item 2).  THE FIELD LAYOUT IS
+    -- DEFINED ONCE, in rtl/attn_block.vhd (entity c_hang_tap)'s header (word K); this is only
+    -- its source.  A decode of signals that already exist: no state, no
+    -- path into the engines, and trimmed wherever the port is unassociated
+    -- (every instance but rtl/llama_top.vhd's under C_DBG_WIN).
+    dbg_kv    : out std_logic_vector(63 downto 0)
   );
 end entity;
 
@@ -481,6 +491,10 @@ architecture rtl of attn_kv_axi is
 
   -- drain acknowledgements from the three engines
   signal rd_quiet : std_logic_vector(1 downto 0);
+  -- dbg_kv's per-stream fields (rtl/attn_block.vhd (entity c_hang_tap), word K), one element per
+  -- read engine, driven inside GEN_RD where the engine's signals live.
+  type dbs_arr is array (0 to 1) of std_logic_vector(26 downto 0);
+  signal dbg_s : dbs_arr;
   signal wr_quiet : std_logic := '1';
 
   -- ---- write engine ------------------------------------------------------
@@ -561,6 +575,16 @@ begin
   wr_idle   <= '1' when (w_outst = 0 and wb_full = '0' and wb_hgot = '0'
                          and wseq_idle = '1') else '0';
   kw_rdy    <= '1' when (wb_full = '0' and flushing = '0') else '0';
+
+  -- word K (rtl/attn_block.vhd (entity c_hang_tap)): flushing (= busy), the two non-read sticky
+  -- errors, the write side's outstanding AW count, then the two engines.
+  dbg_kv(0)            <= flushing;
+  dbg_kv(1)            <= err_cfg;
+  dbg_kv(2)            <= err_w;
+  dbg_kv(8 downto 3)   <= std_logic_vector(to_unsigned(w_outst, 6));
+  dbg_kv(9)            <= '0';
+  dbg_kv(36 downto 10) <= dbg_s(0);
+  dbg_kv(63 downto 37) <= dbg_s(1);
 
   -- SECTION 7: rready and bready are tied high for the life of the design.
   -- They are deliberately NOT a function of any state.  An accepted burst
@@ -748,6 +772,20 @@ begin
     r_araddr((s+1)*ADDR_W-1 downto s*ADDR_W) <= std_logic_vector(ar_addr);
     r_arlen((s+1)*8-1 downto s*8) <= std_logic_vector(to_unsigned(alen-1, 8));
     rd_quiet(s) <= '1' when (outst = 0 and arv = '0') else '0';
+
+    -- word K, stream s (rtl/attn_block.vhd (entity c_hang_tap)): outst saturated to 4 bits, arv,
+    -- run_v, halted, the slave's ARREADY / RVALID as this engine sees them,
+    -- its sticky error, the residency hit, and c_max (low 16 bits).
+    dbg_s(s)(3 downto 0)   <= std_logic_vector(to_unsigned(outst, 4)) when outst < 15
+                              else "1111";
+    dbg_s(s)(4)            <= arv;
+    dbg_s(s)(5)            <= run_v;
+    dbg_s(s)(6)            <= halted;
+    dbg_s(s)(7)            <= r_arready(s);
+    dbg_s(s)(8)            <= r_rvalid(s);
+    dbg_s(s)(9)            <= err_rd(s);
+    dbg_s(s)(10)           <= hit;
+    dbg_s(s)(26 downto 11) <= std_logic_vector(to_unsigned(c_max mod 65536, 16));
 
     P_RD : process(clk)
       variable rr, mm, slot : integer;

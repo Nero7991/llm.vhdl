@@ -2114,6 +2114,19 @@ printf 'c4stale\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 printf 'engxg\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 
 # ---------------------------------------------------------------------------
+# chang -- THE C HANG WORD'S SOURCES, FIELD BY FIELD (2026-12-08, c-levers).
+# ---------------------------------------------------------------------------
+# attn_block's dbg_hang and attn_kv_axi's dbg_kv publish C's sweep and KV read state to the
+# host (entity c_hang_tap in rtl/attn_block.vhd; the layout is its `@layout` table).  No bench
+# can name the internal signals they copy (GHDL 1.0 has no external names), so
+# sim/chang/run_chang.sh runs sim/tb_attn_kv_seam three ways (levers off, SWEEP_PIPE +
+# SCORE_EARLY, the JC_C_LEVERS set) with a VCD of the words and of every source signal, and
+# sim/chang/check_chang_vcd.py compares them at every timestamp (about 90 s).  Teeth (MEASURED
+# 2026-12-08, all KILLED): a swapped pk_got/pv_got, kr_rdy wired from vr_rdy, the K and V
+# engines swapped, the layout table moved one bit, and ph off by one.
+printf 'chang\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
+
+# ---------------------------------------------------------------------------
 # elabrows -- a BOOLEAN GENERIC ARM THAT NO SYNTHESISER HAS EVER BEEN GIVEN.
 # ---------------------------------------------------------------------------
 # MEASURED 2026-09-20 by TRACK HDRCOST: `SCORE_HDR_TREE=1` had passed a
@@ -3044,6 +3057,7 @@ declare -A SELFCHECK_CMD=(
   [srvstories]="make -s -C $REPO/server test-stories"
   [c4stale]="python3 $REPO/hw/fk33/gen_compose4_top.py --check"
   [engxg]="bash $REPO/sim/engxg/run_engxg.sh"
+  [chang]="bash $REPO/sim/chang/run_chang.sh"
   [elabrows]="python3 $REPO/sim/check_elab_rows.py"
   [gdnstale]="python3 $REPO/sim/ooc_gdnadapt_extract.py --check $REPO/rtl/llama_top.vhd"
   [shapechk]="python3 $REPO/sim/check_model_shape.py"
@@ -3184,7 +3198,7 @@ run_one() {   # run_one <suite:name> <top-entity> <vectors-csv> <files...>
   case "${key#*:}" in
     seamgate_*) run_seam "$key"; return ;;
     graygate)   run_graygate "$key"; return ;;
-    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|engxg|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
+    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|engxg|chang|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
   esac
   [ "$vecs" = "-" ] && vecs=""
   local tb="${key#*:}" suite="${key%%:*}"

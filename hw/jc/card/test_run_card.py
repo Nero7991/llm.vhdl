@@ -814,7 +814,15 @@ def test_levers_patch_turns_every_lever_off_on_head(tmp_path):
     for top in ("rtl/fk33_llama_top.vhd", "rtl/llama_top.vhd"):
         t = (tmp_path / top).read_text()
         assert re.search(r"^\s*B_NWIDE\s*:\s*boolean\s*:=\s*false;", t, re.M), top
-        assert "SWEEP_PIPE => false, SCORE_EARLY => false)" in t, top
+        # 2026-12-08 (c-levers): the u_attn map reads C_SWEEP_PIPE / C_SCORE_EARLY /
+        # C_SCORE_HDR_TREE, and the patch turns the two boolean defaults false
+        assert re.search(r"^\s*C_SWEEP_PIPE\s*:\s*boolean\s*:=\s*false;", t, re.M), top
+        assert re.search(r"^\s*C_SCORE_EARLY\s*:\s*boolean\s*:=\s*false;", t, re.M), top
+        assert re.search(r"^\s*C_SCORE_HDR_TREE\s*:\s*natural\s*:=\s*0;", t, re.M), top
+        assert t.count("SWEEP_PIPE => C_SWEEP_PIPE, SCORE_EARLY => C_SCORE_EARLY,") == 1, top
+        assert t.count("SCORE_HDR_TREE => C_SCORE_HDR_TREE)") == 1, top
+        code = "\n".join(l.split("--")[0] for l in t.splitlines())
+        assert "SWEEP_PIPE => true" not in code and "SCORE_EARLY => true" not in code, top
         assert t.count("NWIDE        => B_NWIDE,") == 1, top
         for keep in ("MAXOUT       => 8,", "PIPE         => true,", "WIDE         => true)"):
             assert keep in t, (top, keep)
