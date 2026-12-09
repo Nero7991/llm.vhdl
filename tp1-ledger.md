@@ -2046,3 +2046,6 @@ unexpected endpoint's source named.
   and TX equalisation both REJECTED; see docs/debugging/2026-12-08_jc-tp3-link-falls.md. LPM mixed,
   one window. Ruling: no per-quad refclk build; the link is not the tok/s limit, so the link-fall work
   drops to background (RX-side, needs DRP).
+- CORRECTION 2026-12-08: "TP overhead ~3.4M cycles" (WORKLOG draft) compared TP at position 500 with PP
+  at position ~1. PP N2 at 500 is 15.65M per token (n2a ctxtest seams), TP3 1.72x faster; real TP
+  overhead over perfect halving 1.26M (range 1.09-1.50M). Attribution: docs/2026-12-08_tp3-overhead-attribution.md.
