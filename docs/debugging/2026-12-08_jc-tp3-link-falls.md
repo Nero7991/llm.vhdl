@@ -66,7 +66,19 @@ Step 5 (gt_pin_trace.txt): every GT pin is driven by `tpl/inst/gana[k].ana_s2_re
 
 ## Open, not yet answered
 
-- RXLPMEN=1 (LPM): ch14 11.9/s vs 17.6-20.7 baseline, ch12 worse (15.9). One window each: repeat
-  before reading anything into it.
+- ANSWERED below (p2c): LPM helps ch14 and hurts ch12, consistently.
 - RX CDR / jitter tolerance and crosstalk need DRP access (not in tp3h).
 - Whether falls under compute scale with die B's activity (crosstalk / supply) vs die A's.
+
+## Addendum 2026-12-08 20:10 ET: LPM vs DFE repeated (p2c_lpm.sh)
+
+Die A RX cores 6/7 RXLPMEN alternated 0/1 three times, relink each, 66-82 s windows (falls/s):
+
+```
+DFE  A12=15.57 A14=20.48 | 15.31 19.19 | 13.15 16.67
+LPM  A12=19.27 A14=14.65 | 16.68 12.71 | 16.13 12.29
+```
+
+LPM: ch14 about -30%, ch12 about +15%, every pair. The sum changes little. The receiver mode is a
+per-lane lever, not a fix; it argues for an RX-side cause on those two lanes. Default left at DFE
+(link falls are ~1% of the token).
