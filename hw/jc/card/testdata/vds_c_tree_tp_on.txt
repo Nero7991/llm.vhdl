@@ -1,0 +1,30 @@
+# REAL excerpt (MEASURED 2026-12-08): /mnt/storage/fk33_builds/scratch/clev_elab/out/vivado_c_tree_tp.log
+# lines 90-105 (attn_block's bind lines), 148-158 (attn_score_q12's); sim/elab_check_run.sh row c_tree_tp,
+# synth_design -rtl of attn_block alone at the JC TP geometry with the JC_C_LEVERS=1 set (no card top, no c_hang_tap)
+INFO: [Synth 8-638] synthesizing module 'attn_block' [/mnt/storage/fk33_builds/scratch/clev_elab/tree/rtl/attn_block.vhd:498]
+	Parameter HEAD_DIM bound to: 256 - type: integer 
+	Parameter N_QH bound to: 12 - type: integer 
+	Parameter N_KVH bound to: 2 - type: integer 
+	Parameter KV_BLOCK bound to: 16 - type: integer 
+	Parameter N_ROT bound to: 64 - type: integer 
+	Parameter LAYERS bound to: 16 - type: integer 
+	Parameter POS_W bound to: 15 - type: integer 
+	Parameter MANT_W bound to: 16 - type: integer 
+	Parameter CM_W bound to: 8 - type: integer 
+	Parameter EXP_W bound to: 8 - type: integer 
+	Parameter NORM_LANES bound to: 1 - type: integer 
+	Parameter STRICT_PRODUCER bound to: 1 - type: bool 
+	Parameter SWEEP_PIPE bound to: 1 - type: bool 
+	Parameter SCORE_EARLY bound to: 0 - type: bool 
+	Parameter SCORE_HDR_TREE bound to: 1 - type: integer 
+INFO: [Synth 8-638] synthesizing module 'attn_score_q12' [/mnt/storage/fk33_builds/scratch/clev_elab/tree/rtl/attn_score_q12.vhd:244]
+	Parameter NBLK bound to: 16 - type: integer 
+	Parameter P_W bound to: 32 - type: integer 
+	Parameter EXP_W bound to: 8 - type: integer 
+	Parameter KQ_SHIFT bound to: 4 - type: integer 
+	Parameter QOUT bound to: 12 - type: integer 
+	Parameter LSH_CLAMP bound to: 32 - type: integer 
+	Parameter RSH_CLAMP bound to: 32 - type: integer 
+	Parameter HDR_TREE bound to: 1 - type: integer 
+	Parameter STRICT_PRODUCER bound to: 1 - type: bool 
+INFO: [Synth 8-256] done synthesizing module 'attn_score_q12' (0#1) [/mnt/storage/fk33_builds/scratch/clev_elab/tree/rtl/attn_score_q12.vhd:244]

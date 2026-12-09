@@ -889,3 +889,104 @@ def test_gt_loc_tp_card_eight_measured_channels_and_four_commons():
     assert not _gt(1, _TP_CH, _TP_CM + ["GTYE4_COMMON_X0Y4"])          # a fifth COMMON
     assert not _gt(1, _TP_CH, _TP_CM[:3])                                # a quad without one
     assert not _gt(1, _TP_CH + ["GTYE4_CHANNEL_X0Y1"], _TP_CM)          # nine channels
+
+
+# ---- 2026-12-08 (c-levers): JC_C_LEVERS -----------------------------------------------------
+# Two REAL traces: jccard_tp3h's (C levers off; the tree before u_attn named SCORE_HDR_TREE and
+# before c_hang_tap) and sim/elab_check_run.sh's c_tree_tp row (attn_block alone at the JC TP
+# geometry with the lever set, MEASURED 2026-12-08).  The second has no card top and no
+# c_hang_tap, so the full lever-on trace is that real excerpt plus the two lines a card with
+# C_DBG_WIN prints (CONSTRUCTED below, in the format of the real fk33_llama_top lines).
+_C_NAMES = ("attn_block.SWEEP_PIPE", "attn_block.SCORE_EARLY", "attn_block.SCORE_HDR_TREE",
+            "attn_score_q12.HDR_TREE", "fk33_llama_top.C_DBG_WIN", "c_hang_tap.count")
+_REAL_C_OFF = os.path.join(DATA, "vds_jccard_tp3h_c_off.txt")
+_REAL_C_ON = os.path.join(DATA, "vds_c_tree_tp_on.txt")
+
+
+def _c(tmp_path, c, text, tcl=None):
+    f = tmp_path / "c.txt"
+    f.write_text(text)
+    r = subprocess.run(["tclsh", tcl or TCL, "c_checks", str(c), str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_C_NAMES), out
+    return out
+
+
+def _c_on_card():
+    """The real c_tree_tp excerpt plus what a JC_C_LEVERS=1 card adds around it: the card top's
+    C_DBG_WIN bind line (the wrapper binds it explicitly) and the c_hang_tap elaboration."""
+    return ("INFO: [Synth 8-638] synthesizing module 'fk33_llama_top' [x/rtl/fk33_llama_top.vhd:1]\n"
+            "\tParameter C_GRP_WIDE bound to: 1 - type: bool \n"
+            "\tParameter C_DBG_WIN bound to: 1 - type: bool \n"
+            + open(_REAL_C_ON).read() +
+            "INFO: [Synth 8-638] synthesizing module 'c_hang_tap' [x/rtl/attn_block.vhd (entity c_hang_tap):94]\n"
+            "\tParameter BASE bound to: 5120 - type: integer \n"
+            "INFO: [Synth 8-256] done synthesizing module 'c_hang_tap' (0#1) [x/rtl/attn_block.vhd (entity c_hang_tap):94]\n")
+
+
+def test_c_real_off_trace_passes_off_and_the_unit_rows_refuse_it_on(tmp_path):
+    text = open(_REAL_C_OFF).read()
+    c = _c(tmp_path, 0, text)
+    assert all(v[1] for v in c.values()), c
+    c = _c(tmp_path, 1, text)
+    for n in ("attn_block.SWEEP_PIPE", "attn_block.SCORE_HDR_TREE", "attn_score_q12.HDR_TREE",
+              "fk33_llama_top.C_DBG_WIN", "c_hang_tap.count"):
+        assert not c[n][1], (n, c)
+    assert c["attn_block.SCORE_EARLY"][1], c          # off on every JC card, both ways
+
+
+def test_c_real_on_trace_passes_its_unit_rows_on_and_is_refused_off(tmp_path):
+    text = open(_REAL_C_ON).read()
+    c = _c(tmp_path, 1, text)
+    for n in ("attn_block.SWEEP_PIPE", "attn_block.SCORE_EARLY", "attn_block.SCORE_HDR_TREE",
+              "attn_score_q12.HDR_TREE"):
+        assert c[n][1], (n, c)
+    # no card top and no hang word in a unit-only elaboration: refused, never assumed
+    assert not c["fk33_llama_top.C_DBG_WIN"][1] and not c["c_hang_tap.count"][1], c
+    c = _c(tmp_path, 0, text)
+    assert not c["attn_block.SWEEP_PIPE"][1] and not c["attn_score_q12.HDR_TREE"][1], c
+    assert not c["attn_block.SCORE_HDR_TREE"][1], c
+
+
+def test_c_card_trace_passes_on_and_every_lever_row_refuses_it_off(tmp_path):
+    on = _c_on_card()
+    c = _c(tmp_path, 1, on)
+    assert all(v[1] for v in c.values()), c
+    c = _c(tmp_path, 0, on)
+    for n in _C_NAMES:
+        if n != "attn_block.SCORE_EARLY":
+            assert not c[n][1], (n, c)
+
+
+@pytest.mark.parametrize("old,new,row", [
+    ("Parameter SWEEP_PIPE bound to: 1", "Parameter SWEEP_PIPE bound to: 0", "attn_block.SWEEP_PIPE"),
+    ("Parameter SCORE_EARLY bound to: 0", "Parameter SCORE_EARLY bound to: 1", "attn_block.SCORE_EARLY"),
+    ("Parameter SCORE_HDR_TREE bound to: 1", "Parameter SCORE_HDR_TREE bound to: 0",
+     "attn_block.SCORE_HDR_TREE"),
+    ("Parameter SCORE_HDR_TREE bound to: 1 - type: integer \n", "", "attn_block.SCORE_HDR_TREE"),
+    ("Parameter HDR_TREE bound to: 1", "Parameter HDR_TREE bound to: 0", "attn_score_q12.HDR_TREE"),
+    ("Parameter C_DBG_WIN bound to: 1", "Parameter C_DBG_WIN bound to: 0", "fk33_llama_top.C_DBG_WIN"),
+    ("] synthesizing module 'c_hang_tap'", "] synthesizing module 'c_hang_tab'", "c_hang_tap.count"),
+], ids=["sweep_off", "early_on", "tree_0", "tree_missing", "q12_tree_0", "dbg_off", "no_tap"])
+def test_c_teeth_one_wrong_generic_refuses_exactly_its_row(tmp_path, old, new, row):
+    on = _c_on_card()
+    assert on.count(old) == 1, old
+    c = _c(tmp_path, 1, on.replace(old, new))
+    assert not c[row][1], (row, c)
+    assert all(v[1] for n, v in c.items() if n != row), c
+
+
+def test_c_build_card_reads_the_stamp_and_refuses_on_a_bad_row():
+    t = open(os.path.join(HERE, "build_card.tcl")).read()
+    assert 'regexp -line "^#\\\\s+env\\\\s+JC_C_LEVERS\\\\s*=\\\\s*(\\\\S+)" $_bdlev' in t
+    assert "set sp_want [expr {$_c ? \"on\" : \"off\"}]" in t
+    assert "foreach {lv want} [list NWIDE $nw_want SWEEP_PIPE $sp_want SCORE_EARLY off]" in t
+    i = t.index("foreach chk [jccard_c_lever_checks $_c $logtxt]")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers:', i)
+    assert 'lappend lever_bad "$g: want $v ($det)"' in t[i:j]
+    assert 'puts "JCCARD_C_LEVERS_OK JC_C_LEVERS=$_c [join $c_ok { }]"' in t

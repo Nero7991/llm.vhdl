@@ -403,6 +403,56 @@ proc jccard_tp_link_checks {tpl mhz text} {
   return $out
 }
 
+# ---- 2026-12-08 (c-levers): JC_C_LEVERS ------------------------------------------------------
+# jccard_mod_bool <modre> <gen> <want 0|1> <text>: {name want ok detail}: at least one elaboration of
+# the module and EVERY one bound to boolean `want` (a missing bind line is refused in BOTH
+# directions: an absence proves nothing, and llama_top's u_attn map names the generic either way).
+proc jccard_mod_bool {modre gen want text} {
+  set mods [jccard_module_params $modre $text]
+  set vals {}
+  set bad [expr {[llength $mods] == 0}]
+  foreach d $mods {
+    set v [expr {[dict exists $d $gen] ? [lindex [dict get $d $gen] 0] : "(missing)"}]
+    lappend vals $v
+    if {[jccard_lever_bool $v] != $want} { set bad 1 }
+  }
+  set name [lindex [split $modre "("] 0]
+  return [list "$name.$gen" $want [expr {!$bad}] "$name x[llength $mods]: {[join $vals { }]}"]
+}
+
+# jccard_c_lever_checks <c 0|1> <text>: JC_C_LEVERS.  The unit's own bind lines, every elaboration:
+#   attn_block.SWEEP_PIPE      c          (strict: >= 1 elaboration, every one bound)
+#   attn_block.SCORE_EARLY     0          (strict; the card never binds it on)
+#   attn_block.SCORE_HDR_TREE  c          (under the lever strict; off, 0 or absent: a tree before
+#                                          the map named it, jccard_tp3h, has no line)
+#   attn_score_q12.HDR_TREE    c          (strict integer: the tree the score units were BUILT with)
+#   fk33_llama_top.C_DBG_WIN   c          (jccard_n1_mod_check: under the lever the wrapper's bind
+#                                          line must say 1; off, 0 or absent)
+#   c_hang_tap.count           c ? >=1 : 0  (the hang word is elaborated exactly when asked for)
+proc jccard_c_lever_checks {c text} {
+  set ab {attn_block(?:__parameterized[0-9]+)?}
+  set out [list [jccard_mod_bool $ab SWEEP_PIPE $c $text] [jccard_mod_bool $ab SCORE_EARLY 0 $text]]
+  if {$c} {
+    lappend out [jccard_mod_int $ab SCORE_HDR_TREE 1 $text]
+  } else {
+    set mods [jccard_module_params $ab $text]
+    set vals {}
+    set bad 0
+    foreach d $mods {
+      set v [expr {[dict exists $d SCORE_HDR_TREE] ? [lindex [dict get $d SCORE_HDR_TREE] 0] : "(missing)"}]
+      lappend vals $v
+      if {$v ne "(missing)" && $v ne "0"} { set bad 1 }
+    }
+    lappend out [list "attn_block.SCORE_HDR_TREE" 0 [expr {!$bad}] "attn_block x[llength $mods]: {[join $vals { }]}"]
+  }
+  lappend out [jccard_mod_int {attn_score_q12(?:__parameterized[0-9]+)?} HDR_TREE $c $text]
+  lappend out [jccard_n1_mod_check {fk33_llama_top(?:__parameterized[0-9]+)?} C_DBG_WIN $c $text]
+  set n [llength [jccard_module_params {c_hang_tap(?:__parameterized[0-9]+)?} $text]]
+  lappend out [list "c_hang_tap.count" [expr {$c ? ">=1" : 0}] \
+                 [expr {$c ? $n >= 1 : $n == 0}] "c_hang_tap x$n"]
+  return $out
+}
+
 # jccard_gt_loc_verdict <tpl> <channel LOCs> <COMMON LOCs>: {ok detail}.  Without the TP link: one
 # GTYE4_CHANNEL at GTYE4_CHANNEL_X0Y0 (the PP lane, spec 1b.2).  Under it: exactly the eight measured
 # channels GTYE4_CHANNEL_X0Y0, Y2, .., Y14 and one GTYE4_COMMON per quad, X0Y0..X0Y3 (the four
@@ -469,6 +519,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     lassign $argv - bg f
     set fh [open $f]; set text [read $fh]; close $fh
     foreach c [jccard_n2_lever_checks $bg $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
+  # `tclsh jccard_levers.tcl c_checks <c 0|1> <file>`: one CHECK line per check (2026-12-08)
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "c_checks"} {
+    lassign $argv - c f
+    set fh [open $f]; set text [read $fh]; close $fh
+    foreach chk [jccard_c_lever_checks $c $text] { puts "CHECK [join $chk { }]" }
     exit 0
   }
   if {[llength $argv] == 5 && [lindex $argv 0] eq "n1_checks"} {

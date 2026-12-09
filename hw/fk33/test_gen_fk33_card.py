@@ -606,3 +606,71 @@ def test_omit_out_refusals(tmp_path, port, why):
                         "--omit-out", port], cwd=REPO, capture_output=True, text=True)
     assert r.returncode != 0 and "GEN_BD_WRAPPER_FAIL --omit-out %s" % port in r.stdout + r.stderr
     assert why in r.stdout + r.stderr
+
+
+# ---- 2026-12-08 (c-levers): FK33_C_LEVERS ---------------------------------------------------
+# C's own generics, independent of every other lever.  Identity pins: every TP_LINK-off render
+# above plus the TP phase 3 card itself (jccard_tp3h's FK33_* set), hashed from the generator
+# BEFORE this change (HEAD 971c9d4e's gen_fk33_card.py through the same helper; MEASURED
+# 2026-12-08: jc27_tpl 10e5add91cab2c72, and it is unchanged after).
+_C_OFF_SHA = dict(_TPL_OFF_SHA, jc27_tpl=("10e5add91cab2c72", _JC27_TPL))
+_C_GENS = [("C_SWEEP_PIPE", "true"), ("C_SCORE_EARLY", "false"), ("C_SCORE_HDR_TREE", "1"),
+           ("C_DBG_WIN", "true")]
+
+
+@pytest.mark.parametrize("name", sorted(_C_OFF_SHA))
+def test_c_levers_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _C_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "FK33_C_LEVERS" not in text
+    for g, _ in _C_GENS:
+        assert not re.search(r"^\s+%s\s+=>" % g, text, re.M), g
+
+
+def test_c_levers_off_identity_teeth_one_planted_generic_moves_the_hash(tmp_path):
+    # attribution control: the tp3 render with ONE of the four planted fails the jc27_tpl pin
+    got, text = _stamped_at(tmp_path, "C_REAL=true", extra=["--generic", "C_SCORE_HDR_TREE=1"],
+                            **_JC27_TPL)
+    assert got != _C_OFF_SHA["jc27_tpl"][0]
+    assert re.search(r"^\s+C_SCORE_HDR_TREE\s+=> 1,$", text, re.M)
+
+
+@pytest.mark.parametrize("base", ["jc27_tpl", "plain"])
+def test_c_levers_on_bind_the_four_generics_and_stamp_only_then(tmp_path, base):
+    kv = _C_OFF_SHA[base][1]
+    (tmp_path / "on").mkdir()
+    got, on = _stamped_at(tmp_path / "on", "SWG_REAL=true", **dict(kv, FK33_C_LEVERS="1"))
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got != _C_OFF_SHA[base][0]
+    for g, v in _C_GENS:
+        assert re.search(r"^\s+%s\s+=> %s,$" % (g, v), on, re.M), g
+    assert re.search(r"^--\s+env\s+FK33_C_LEVERS\s*=\s*1$", on, re.M)
+    a, b = off.split("\n"), on.split("\n")
+    removed = [l for l in a if l not in b and not l.startswith("--")]
+    code_added = [l for l in b if l not in a and not l.startswith("--")]
+    assert removed == [], removed
+    assert sorted(code_added) == sorted(
+        l for l in code_added if any(re.search(r"^\s+%s\s+=> " % g, l) for g, _ in _C_GENS)), code_added
+    assert len(code_added) == 4, code_added
+
+
+def test_c_levers_follow_c_grp_wide_when_bound(tmp_path):
+    # with C_GRP_WIDE bound (the N1 card and every card on it) the four follow it, else C_REAL
+    _, on = _stamped_at(tmp_path, "SWG_REAL=true", **dict(_JC27_TPL, FK33_C_LEVERS="1"))
+    i = on.index("C_GRP_WIDE")
+    assert i < on.index("C_SWEEP_PIPE") < on.index("C_SCORE_EARLY") < on.index("C_DBG_WIN")
+
+
+@pytest.mark.parametrize("v", ["0", "yes", "2"])
+def test_c_levers_refusals(v):
+    r = _gen("--check", **dict(_JC27_TPL, FK33_C_LEVERS=v))
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and "FK33_C_LEVERS must be unset or 1" in out, out
+    assert "FK33_CARD_CHECK" not in out, out
+
+
+def test_c_levers_attribution_control_renders():
+    r = _gen("--check", **dict(_JC27_TPL, FK33_C_LEVERS="1"))
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out

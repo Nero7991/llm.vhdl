@@ -161,6 +161,8 @@ def stamp_inputs(env=None):
     swg += [("env", TP_LEVERS_ENV, "1")] if tp_levers(env) else []
     # the TP phase 3 knob the same way (plan 2026-12-05-jc-tp-phase3 Task 7)
     swg += [("env", TP_LINK_ENV, "1")] if tp_link(env) else []
+    # C's levers the same way (2026-12-08, c-levers)
+    swg += [("env", C_LEVERS_ENV, "1")] if c_levers(env) else []
     # the token loop's CONTINUE mode the same way (2026-12-03, prompt cache)
     swg += [("env", TOK_CONT_ENV, "1")] if tok_cont(env) else []
     # the fabric SYSMON readout the same way (2026-12-03): stamped only when set
@@ -552,6 +554,19 @@ def ah_levers(env=None):
     """JC_AH_LEVERS=1: A's descriptor shape check by bit-serial search (the engine cell's
     CONFIG.SHAPE_FAST, rtl/matvec_int4_desc_axi.vhd); nothing in the card top changes."""
     return _n1_flag(env, AH_LEVERS_ENV)
+
+
+C_LEVERS_ENV = "JC_C_LEVERS"
+
+
+def c_levers(env=None):
+    """JC_C_LEVERS=1 (2026-12-08, c-levers): unit C's sweep levers and the C hang word
+    (FK33_C_LEVERS=1 for gen_fk33_card.py: C_SWEEP_PIPE=true, C_SCORE_EARLY=false,
+    C_SCORE_HDR_TREE=1 and C_DBG_WIN=true on the card top; rtl/attn_block.vhd,
+    rtl/attn_block.vhd (entity c_hang_tap)).  0/1, independent of every other lever (C's own generics, which the
+    card top has in every build); nothing in the block design changes but the stamp."""
+    env = os.environ if env is None else env
+    return _flag(env, C_LEVERS_ENV)
 
 
 BG_LEVERS_ENV = "JC_BG_LEVERS"
@@ -1077,6 +1092,8 @@ def jc_card_env(env=None):
         want["FK33_MODEL"] = model_name(env)
     if tp_link(env):
         want["FK33_TP_LINK"] = "1"
+    if c_levers(env):
+        want["FK33_C_LEVERS"] = "1"
     return want
 
 
@@ -2527,7 +2544,7 @@ def load_pcieep(mhz):
                      ("FK33_NORM_LEVERS", norm_levers()),
                      ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers()),
                      ("FK33_BG_LEVERS", bg_levers()), ("FK33_TP_LEVERS", tp_levers()),
-                     ("FK33_TP_LINK", tp_link())):
+                     ("FK33_TP_LINK", tp_link()), ("FK33_C_LEVERS", c_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

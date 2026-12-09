@@ -972,8 +972,8 @@ def test_21_build_card_checks_nb_eng_and_clk_split_by_inner_name():
     assert "jccard_b_nb_eng_want $::jcc_b_levers $_bnb" in t
     assert "jccard_b_lever_checks $::jcc_b_levers $nb_want $logtxt" in t
     i = t.index("jccard_b_lever_checks $::jcc_b_levers")
-    assert i < t.index('puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off '
-                       'SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"')
+    assert i < t.index('puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=$sp_want '
+                       'SCORE_EARLY=off SCORE_HDR_TREE=$ht_want NB_ENG=$nb_want CLK_SPLIT=$cs_want"')
 
 
 def test_21_build_card_clock_periods_b_bounds_ip12_and_wns_per_clock():
@@ -1662,3 +1662,67 @@ def test_tp_link_build_card_switches_every_link_timing_step_and_prints_its_verdi
     assert i < t.index('puts "JCCARD_TP_LINK_OK cores=8')
     # the stamp regex is anchored at both ends of the line
     assert "regexp -line {^#\\s+env\\s+JC_TP_LINK\\s*=\\s*1\\s*$} $t" in t
+
+
+# ---- 2026-12-08 (c-levers): JC_C_LEVERS -----------------------------------------------------
+_TPL_ON = dict(_TP1_ON, JC_TP_LINK="1")
+
+
+def _dry_c(root, env, flags=("--clk-mhz", "125")):
+    e = dict(env)
+    e.setdefault("JC_C_LEVERS", "")
+    return _dry_tpl(root, e, flags)
+
+
+def test_c_levers_reach_gen_fk33_card_with_their_plan_line(tmp_path):
+    r = _dry_c(str(tmp_path / "a"), dict(_TPL_ON, JC_C_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_C_LEVERS JC_C_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_C_PLAN generics=C_SWEEP_PIPE:1,C_SCORE_EARLY:0,C_SCORE_HDR_TREE:1,"
+                     r"C_DBG_WIN:1 check=every_occurrence\(refuse\) attn_block=SWEEP_PIPE:1,"
+                     r"SCORE_EARLY:0,SCORE_HDR_TREE:1 attn_score_q12=HDR_TREE:1 "
+                     r"hang_word=R_X@CAPS_EMBD\(10 halfwords\)$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_TP_LEVERS=1 FK33_TP_LINK=1 FK33_C_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+    # the tp3h card's own line otherwise unchanged
+    assert "JCCARD_TP_LINK_PLAN " in r.stdout
+
+
+def test_c_levers_off_adds_nothing_but_the_knob_line(tmp_path):
+    for n, v in enumerate(("", "0")):
+        r = _dry_c(str(tmp_path / ("o%d" % n)), dict(_TPL_ON, JC_C_LEVERS=v))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "JCCARD_C_PLAN" not in r.stdout and "FK33_C_LEVERS=1" not in r.stdout
+    # independent of every other lever: the plain card takes it too
+    r = _dry_c(str(tmp_path / "plain"), {"JC_C_LEVERS": "1"}, flags=())
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"FK33_MODEL=QWEN38_27B FK33_C_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+
+
+def test_c_levers_refusals(tmp_path):
+    for n, v in enumerate(("2", "yes")):
+        r = _dry_c(str(tmp_path / ("r%d" % n)), dict(_TPL_ON, JC_C_LEVERS=v))
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_C_LEVERS=%s is 0 or 1" % v,
+                                               r.stdout, re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+
+
+def test_c_levers_unset_in_both_generator_commands_recorded_and_refused_on_resume(tmp_path):
+    r = _dry_c(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_C_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert re.search(r"-u FK33_C_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout)
+    t = _run_card_text()
+    assert 'echo "jc_c_levers=${JC_C_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_C_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t)
+
+
+def test_c_levers_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    i = t.index("foreach chk [jccard_c_lever_checks $_c $logtxt] {")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert t.index('puts "JCCARD_C_LEVERS_STAMP $_c"') < i < j < t.index('puts "JCCARD_C_LEVERS_OK')
+    # the stamp is read before the shared SWEEP_PIPE/SCORE_EARLY token check that uses it
+    assert t.index("set sp_want") < t.index("foreach {lv want} [list NWIDE $nw_want SWEEP_PIPE $sp_want")

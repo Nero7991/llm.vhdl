@@ -1,0 +1,69 @@
+# REAL excerpt (MEASURED): /mnt/storage/fk33_builds/jccard_tp3h/proj/jc_card.runs/jcc_card_0_synth_1/jcc_card_0.vds
+# lines 33-72 (fk33_llama_top's bind lines), 587-601 (attn_block's), 644-654 (attn_score_q12's)
+# jccard_tp3h, C levers off (levers_off.patch literals), the tree before SCORE_HDR_TREE was mapped and before c_hang_tap
+INFO: [Synth 8-638] synthesizing module 'fk33_llama_top' [/mnt/storage/fk33_builds/jccard_tp3h/src/rtl/fk33_llama_top.vhd:1484]
+	Parameter WDOG_LIMIT bound to: 4000000 - type: integer 
+	Parameter B_SRC_REAL bound to: 1 - type: bool 
+	Parameter NORM_REAL bound to: 1 - type: bool 
+	Parameter NORM_LANES bound to: 8 - type: integer 
+	Parameter NORM_WIDE bound to: 1 - type: bool 
+	Parameter NORM_HBM bound to: 1 - type: bool 
+	Parameter SWG_REAL bound to: 1 - type: bool 
+	Parameter SWG_LANES bound to: 8 - type: integer 
+	Parameter SWG_WIDE bound to: 1 - type: bool 
+	Parameter C_REAL bound to: 1 - type: bool 
+	Parameter C_KV_BLOCK bound to: 16 - type: integer 
+	Parameter C_N_ROT bound to: 64 - type: integer 
+	Parameter C_MAXPOS bound to: 16384 - type: integer 
+	Parameter C_KV_AXI bound to: 1 - type: bool 
+	Parameter C_CTXLEN bound to: 16384 - type: integer 
+	Parameter C_K_BASE_CH bound to: 282672640 - type: integer 
+	Parameter C_V_BASE_CH bound to: 318324224 - type: integer 
+	Parameter C_KV_ADDR_W bound to: 33 - type: integer 
+	Parameter C_QKN_IMAGE bound to: /mnt/storage/fk33_builds/jccard_tp3h/src/hw/fk33/gen/qkn_27b.hex - type: string 
+	Parameter SMP_EN bound to: 1 - type: bool 
+	Parameter A_ROWS_IF bound to: 48 - type: integer 
+	Parameter A_JOB_STRIDE bound to: 262144 - type: integer 
+	Parameter A_DRAIN_WIDE bound to: 1 - type: bool 
+	Parameter A_X_WIDE bound to: 1 - type: bool 
+	Parameter B_RECUR_LANES bound to: 16 - type: integer 
+	Parameter B_NWIDE bound to: 1 - type: bool 
+	Parameter B_NB_ENG bound to: 1 - type: integer 
+	Parameter B_CLK_SPLIT bound to: 1 - type: bool 
+	Parameter B_GRP_WIDE bound to: 1 - type: bool 
+	Parameter C_GRP_WIDE bound to: 1 - type: bool 
+	Parameter B_BG_MOVE bound to: 1 - type: bool 
+	Parameter TP_RES3 bound to: 1 - type: bool 
+	Parameter TP_LINK bound to: 1 - type: bool 
+	Parameter B_CONST_HBM bound to: 1 - type: bool 
+	Parameter B_STATE_AXI bound to: 1 - type: bool 
+	Parameter HOST_WINDOW bound to: 0 - type: bool 
+	Parameter A_DESC bound to: 1 - type: bool 
+	Parameter A_N_JOBS bound to: 612 - type: integer 
+	Parameter A_X_KEEP bound to: 1 - type: bool 
+INFO: [Synth 8-638] synthesizing module 'attn_block' [/mnt/storage/fk33_builds/jccard_tp3h/src/rtl/attn_block.vhd:486]
+	Parameter HEAD_DIM bound to: 256 - type: integer 
+	Parameter N_QH bound to: 12 - type: integer 
+	Parameter N_KVH bound to: 2 - type: integer 
+	Parameter KV_BLOCK bound to: 16 - type: integer 
+	Parameter N_ROT bound to: 64 - type: integer 
+	Parameter LAYERS bound to: 16 - type: integer 
+	Parameter POS_W bound to: 15 - type: integer 
+	Parameter MANT_W bound to: 16 - type: integer 
+	Parameter CM_W bound to: 8 - type: integer 
+	Parameter EXP_W bound to: 8 - type: integer 
+	Parameter NORM_LANES bound to: 1 - type: integer 
+	Parameter STRICT_PRODUCER bound to: 1 - type: bool 
+	Parameter SWEEP_PIPE bound to: 0 - type: bool 
+	Parameter SCORE_EARLY bound to: 0 - type: bool 
+INFO: [Synth 8-638] synthesizing module 'attn_score_q12' [/mnt/storage/fk33_builds/jccard_tp3h/src/rtl/attn_score_q12.vhd:244]
+	Parameter NBLK bound to: 16 - type: integer 
+	Parameter P_W bound to: 32 - type: integer 
+	Parameter EXP_W bound to: 8 - type: integer 
+	Parameter KQ_SHIFT bound to: 4 - type: integer 
+	Parameter QOUT bound to: 12 - type: integer 
+	Parameter LSH_CLAMP bound to: 32 - type: integer 
+	Parameter RSH_CLAMP bound to: 32 - type: integer 
+	Parameter HDR_TREE bound to: 0 - type: integer 
+	Parameter STRICT_PRODUCER bound to: 1 - type: bool 
+INFO: [Synth 8-256] done synthesizing module 'attn_score_q12' (0#1) [/mnt/storage/fk33_builds/jccard_tp3h/src/rtl/attn_score_q12.vhd:244]

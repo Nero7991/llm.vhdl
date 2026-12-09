@@ -683,6 +683,26 @@ if CW_LEVERS_ENV == "1":
     _i = ARGS.index("C_REAL=true")
     ARGS[_i + 1:_i + 1] = ["--generic", "C_GRP_WIDE=true"]
 
+# THE C LEVERS (2026-12-08, the Jungle Cat's JC_C_LEVERS=1; ruling: the main session after a
+# Fable consult, docs/WORKLOG.md): FK33_C_LEVERS=1 binds C_SWEEP_PIPE => true, C_SCORE_EARLY =>
+# false and C_SCORE_HDR_TREE => 1 on the card top (rtl/llama_top.vhd's u_attn map reads them;
+# hw/jc/card/levers_off.patch turns the first two defaults false on every card), and C_DBG_WIN =>
+# true, the C hang word (rtl/attn_block.vhd (entity c_hang_tap)) on the host region window.  MEASURED by
+# sim/tb_csweep_rate.vhd at the TP shape, cycles per position per job: off 273.79, this set
+# 149.77.  SCORE_EARLY stays off: its header hand-over is the one lever-specific wedge found
+# (docs/debugging/2026-12-02_c-pos32-hang.md).  Independent of every other lever (C's own
+# generics; the card top has them in every build).  Bound after C_GRP_WIDE when that is bound,
+# else after C_REAL.  STAMPED ONLY WHEN SET, for FK33_SWG_LEVERS's reason.
+C_LEVERS_ENV = os.environ.get("FK33_C_LEVERS") or None
+if C_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_C_LEVERS must be unset or 1, got %r" % C_LEVERS_ENV)
+if C_LEVERS_ENV == "1":
+    _i = ARGS.index("C_GRP_WIDE=true") if "C_GRP_WIDE=true" in ARGS else ARGS.index("C_REAL=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "C_SWEEP_PIPE=true",
+                           "--generic", "C_SCORE_EARLY=false",
+                           "--generic", "C_SCORE_HDR_TREE=1",
+                           "--generic", "C_DBG_WIN=true"]
+
 # THE N2 LEVER (plan docs/superpowers/plans/2026-12-02-jc-n2-b-movers.md; addendum
 # docs/superpowers/specs/2026-12-02-jc-n2-b-movers-design.md): FK33_BG_LEVERS=1 binds
 # B_BG_MOVE => true (unit B's state save and the next layer's load behind the sequencer,
@@ -806,6 +826,8 @@ if BW_LEVERS_ENV == "1":                      # stamped only when set: see the N
     STAMP_INPUTS.append(("env", "FK33_BW_LEVERS", BW_LEVERS_ENV))
 if CW_LEVERS_ENV == "1":
     STAMP_INPUTS.append(("env", "FK33_CW_LEVERS", CW_LEVERS_ENV))
+if C_LEVERS_ENV == "1":                       # stamped only when set: see the C levers
+    STAMP_INPUTS.append(("env", "FK33_C_LEVERS", C_LEVERS_ENV))
 if BG_LEVERS_ENV == "1":                      # stamped only when set: see the N2 lever
     STAMP_INPUTS.append(("env", "FK33_BG_LEVERS", BG_LEVERS_ENV))
 if TP_LEVERS_ENV == "1":                      # stamped only when set: see the TP lever

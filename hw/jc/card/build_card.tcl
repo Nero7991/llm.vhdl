@@ -557,8 +557,20 @@ if {$::jcc_b_levers && $bplace ne "slr0"} {
 puts "JCCARD_B_PLACE_LEVERS_OK $bplace"
 set nw_want [expr {$::jcc_b_levers ? "on" : "off"}]
 set rl_want [expr {$::jcc_b_levers ? 16 : 4}]
+# 2026-12-08 (c-levers): JC_C_LEVERS, read from the same GENSTAMP, stamped only when set (an
+# absent line is the lever off).  It decides SWEEP_PIPE's bind below (on under the lever; off is
+# levers_off.patch's default) and jccard_c_lever_checks' rows after the TP link's.  SCORE_EARLY
+# is off on every JC card.
+set _c 0
+if {[regexp -line "^#\\s+env\\s+JC_C_LEVERS\\s*=\\s*(\\S+)" $_bdlev -> _t]} {
+  if {$_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_C_LEVERS='$_t', not 0/1" }
+  set _c [expr {$_t eq "1"}]
+}
+puts "JCCARD_C_LEVERS_STAMP $_c"
+set sp_want [expr {$_c ? "on" : "off"}]
+set ht_want [expr {$_c ? 1 : 0}]
 set lever_bad {}
-foreach {lv want} [list NWIDE $nw_want SWEEP_PIPE off SCORE_EARLY off] {
+foreach {lv want} [list NWIDE $nw_want SWEEP_PIPE $sp_want SCORE_EARLY off] {
   set res [jccard_lever_status $lv $logtxt]
   set status [lindex $res 0]
   set detail [lindex $res 1]
@@ -753,8 +765,18 @@ foreach chk [jccard_tp_link_checks $_tpl $clk_mhz $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+set c_ok {}
+foreach chk [jccard_c_lever_checks $_c $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend c_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: want $v ($det)"
+  }
+}
 if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
-puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=off SCORE_EARLY=off NB_ENG=$nb_want CLK_SPLIT=$cs_want"
+puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=$sp_want SCORE_EARLY=off SCORE_HDR_TREE=$ht_want NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
@@ -762,6 +784,7 @@ puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
 puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp [join $tp_ok { }]"
 puts "JCCARD_TP_LINK_LOG_OK JC_TP_LINK=$_tpl [join $tpl_ok { }]"
 puts "JCCARD_TOK_CONT_OK JC_TOK_CONT=$_tc [join $tc_ok { }]"
+puts "JCCARD_C_LEVERS_OK JC_C_LEVERS=$_c [join $c_ok { }]"
 # the fabric SYSMON readout (JC_SYSMON, read from the same GENSTAMP): the netlist's SYSMONE4 census
 if {[catch {jccard_sysmon_stamp $_bdlev} _smw]} { jcc_fail $_smw }
 puts "JCCARD_SYSMON_STAMP $_smw"

@@ -2414,3 +2414,78 @@ def test_tp3h_gt_reset_constants_equal_the_tp3g_ties(tmp_path):
         with pytest.raises(SystemExit) as e:
             G.tp_gt_reset_check(str(p))
         assert "power-up would differ" in str(e.value)
+
+
+# ---- 2026-12-08 (c-levers): JC_C_LEVERS -----------------------------------------------------
+# sha256[:16] of every output of the TP phase 3 card (_TPLON) and of jccard_tp3h's own environment
+# (_TPLON + JC_SYSMON, the gtg refclk, 10.3125 Gb/s) with JC_C_LEVERS off, from the generator
+# BEFORE this change (HEAD 971c9d4e's gen_jc_card.py and gen_pcieep.py swapped into this tree,
+# the same _outputs(); MEASURED 2026-12-08, and unchanged after).  With every pin above they pin
+# each JC_C_LEVERS-off card this repo builds.
+_TP3H = dict(_TPLON, JC_SYSMON="1", JC_LINK_REFCLK="gtg", JC_LINK_RATE="10.3125")
+_C_OFF_SHA = {("tplon", "tcl"): "b763bc6c0d009126", ("tplon", "xdc"): "825a69196a587663",
+              ("tplon", "top"): "de9763bfe8fb2f94",
+              ("tp3h", "tcl"): "39c991ab129dadab", ("tp3h", "xdc"): "1272598f032c6730",
+              ("tp3h", "top"): "3bff91ed0cfe070e"}
+
+
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_c_levers_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + [("swgon", _SWGON), ("normon", _NORMON), ("n1on", _N1ON),
+            ("n2on", _N2ON), ("tp1on", _TP1ON), ("tplon", _TPLON), ("tp3h", _TP3H)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, JC_C_LEVERS=value)
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA.get((name, kind))
+                    or _N2_OFF_SHA.get((name, kind)) or _TP_OFF_SHA.get((name, kind))
+                    or _TPL_OFF_SHA.get((name, kind)) or _C_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_c_levers_off_identity_teeth_an_unset_stamp_row_moves_every_output(monkeypatch):
+    real = G.stamp_inputs
+    monkeypatch.setattr(G, "stamp_inputs",
+                        lambda env=None: real(env) + [("env", "JC_C_LEVERS", None)])
+    for kind, t in _outputs(_TP3H).items():
+        assert _sha16(t) != _C_OFF_SHA[("tp3h", kind)], kind
+
+
+@pytest.mark.parametrize("base", ["tp3h", "plain"])
+def test_c_levers_on_differs_only_in_the_stamp(base):
+    # the four generics reach the card top through gen_fk33_card.py (FK33_C_LEVERS); in
+    # gen_jc_card.py's own outputs the lever is a stamp row and nothing else
+    env = _TP3H if base == "tp3h" else {}
+    on, off = _outputs(dict(env, JC_C_LEVERS="1")), _outputs(env)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in added + removed), (kind, added, removed)
+        assert any(re.search(r"env\s+JC_C_LEVERS\s*=\s*1$", l) for l in added), (kind, added)
+
+
+def test_c_levers_reach_jc_card_env_and_the_stamp_and_need_nothing_else():
+    assert G.c_levers({}) is False and G.c_levers(_TP3H) is False
+    for env in ({}, _TP3H, _N2ON):
+        on_env = dict(env, JC_C_LEVERS="1")
+        assert G.c_levers(on_env) is True
+        on, off = G.jc_card_env(on_env), G.jc_card_env(env)
+        assert on.pop("FK33_C_LEVERS") == "1" and on == off
+        assert ("env", "JC_C_LEVERS", "1") in G.stamp_inputs(on_env)
+        assert all(n != "JC_C_LEVERS" for _, n, _ in G.stamp_inputs(env))
+    with pytest.raises(SystemExit) as e:
+        G.c_levers({"JC_C_LEVERS": "2"})
+    assert "JC_C_LEVERS='2'; it is 0 or 1" in str(e.value), e.value
+
+
+def test_c_levers_card_is_jc_compares_with_the_stamp_row_present_only_when_on(tmp_path):
+    import genstamp
+    on_env = dict(_TP3H, JC_C_LEVERS="1")
+    rows_on = [("env", k, v) for k, v in sorted(G.jc_card_env(on_env).items())]
+    rows_off = [("env", k, v) for k, v in sorted(G.jc_card_env(_TP3H).items())]
+    for rows, env, want in ((rows_on, on_env, True), (rows_off, _TP3H, True),
+                            (rows_off, on_env, False), (rows_on, _TP3H, False)):
+        f = tmp_path / "c.vhd"
+        f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
+        assert G.card_is_jc(str(f), env)[0] is want, (env, want)

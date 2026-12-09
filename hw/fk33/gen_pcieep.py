@@ -1383,7 +1383,9 @@ def _refuse_card_levers_mismatch(env=None):
                      # plan 2026-12-03-jc-tp-phase1 Task 12: the TP phase 1 lever the same way
                      ("FK33_TP_LEVERS", "TP phase 1, single-die emulation (TP_RES3, TP_EMU)"),
                      # plan 2026-12-05-jc-tp-phase3 Task 7: the TP phase 3 lever the same way
-                     ("FK33_TP_LINK", "TP phase 3, the card link (TP_LINK)")):
+                     ("FK33_TP_LINK", "TP phase 3, the card link (TP_LINK)"),
+                     # 2026-12-08 (c-levers): C's sweep levers and the C hang word the same way
+                     ("FK33_C_LEVERS", "C's levers (C_SWEEP_PIPE, C_SCORE_HDR_TREE, C_DBG_WIN)")):
         card_v = genstamp.value(rows, "env", lv, default=None)
         env_v = env.get(lv) or None
         if "1" in (card_v, env_v) and (env.get(JC_IMPORT_MARKER) or None) != "1":
