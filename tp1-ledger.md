@@ -2056,3 +2056,10 @@ unexpected endpoint's source named.
   4,384/pos; the ~0.1M excess at 500 closes most of its residual. Attention's position term is 25% of
   the token at 500 and grows linearly: 17,408 B of KV per position per die read in 4,578 cycles
   (~3.8 B/cycle), far below HBM: C is latency/issue-bound. Fable consulted on the next build lever.
+- Fable ruling (2026-12-08 20:30 ET), next build lever: (a) C levers SWEEP_PIPE + SCORE_EARLY on the JC
+  (off today only via hw/jc/card/levers_off.patch), with the pos-32 hang seam word (dbg_sw_ph,
+  dbg_sw_aux, kv_axi busy/outst, se_rdy/se_sent, sq_busy) in the same build. ESTIMATE (9B GHDL ratio
+  0.65 carried to TP): pos 500 13.75 -> ~15.1, pos 2000 7.9 -> ~9.8, pos 8000 2.9 -> ~4.1. Second:
+  exchange path (wins below ~pos 220). Gate first: tb_csweep_rate at the TP shape (N_QH 12, N_KVH 2,
+  HEAD_DIM 256, KV_BLOCK 16, RD_LAT 100), arms off / both / SWEEP_PIPE+SCORE_HDR_TREE=1; under ~15% slope
+  cut -> go to (b). Ruling: adopted.
