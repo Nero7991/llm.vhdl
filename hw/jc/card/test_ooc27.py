@@ -149,7 +149,8 @@ def test_sh_pre_vivado_lever_grep_is_fatal():
     own elaboration trace ever reaches this script's log."""
     text = _sh_text()
     for pat in ["FAST_POP : boolean := false", "B_NWIDE       : boolean  := false;",
-                "SWEEP_PIPE => false, SCORE_EARLY => false)",
+                "C_SWEEP_PIPE     : boolean  := false;", "C_SCORE_EARLY    : boolean  := false;",
+                "SWEEP_PIPE => C_SWEEP_PIPE, SCORE_EARLY => C_SCORE_EARLY,",
                 "PIPE         => true,", "WIDE         => true)",
                 "MAXOUT       => 8,"]:
         assert pat in text, "missing pre-Vivado lever pattern: %r" % pat

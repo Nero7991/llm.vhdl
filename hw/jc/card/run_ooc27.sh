@@ -294,7 +294,9 @@ fi
 LEVERS_PRE_CHECKS=(
   "hw/fk33/rtl/fk33_engine.vhd|FAST_POP : boolean := false|FAST_POP default false"
   "rtl/fk33_llama_top.vhd|B_NWIDE       : boolean  := false;|B_NWIDE default false"
-  "rtl/fk33_llama_top.vhd|SWEEP_PIPE => false, SCORE_EARLY => false)|SWEEP_PIPE/SCORE_EARLY => false"
+  "rtl/fk33_llama_top.vhd|C_SWEEP_PIPE     : boolean  := false;|C_SWEEP_PIPE default false (2026-12-08: u_attn reads it)"
+  "rtl/fk33_llama_top.vhd|C_SCORE_EARLY    : boolean  := false;|C_SCORE_EARLY default false (2026-12-08: u_attn reads it)"
+  "rtl/fk33_llama_top.vhd|SWEEP_PIPE => C_SWEEP_PIPE, SCORE_EARLY => C_SCORE_EARLY,|u_attn maps SWEEP_PIPE/SCORE_EARLY from the generics"
   "rtl/fk33_llama_top.vhd|PIPE         => true,|PIPE => true (unpatched, must stay on)"
   "rtl/fk33_llama_top.vhd|WIDE         => true)|WIDE => true (unpatched, must stay on)"
   "rtl/fk33_llama_top.vhd|MAXOUT       => 8,|MAXOUT => 8 (unpatched, must stay on)"
