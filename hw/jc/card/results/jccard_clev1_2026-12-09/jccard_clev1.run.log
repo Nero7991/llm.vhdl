@@ -1,0 +1,59 @@
+JCCARD_RUN root=/mnt/storage/fk33_builds/jccard_clev1 part=xcvu35p-fsvh2104-2L-e clk_core_mhz=125 mem_high=24G swap_kill_bytes=32212254720 allow_neg=no nonce=jccard_1796789742_1225489
+JCCARD_LINK_ENV JC_LINK_REFCLK=gtg JC_LINK_RATE=10.3125
+JCCARD_A_ENV JC_A_TILED=1 JC_A_CLK_SPLIT=1
+JCCARD_A_LEVERS JC_A_LEVERS=1
+JCCARD_B_LEVERS JC_B_LEVERS=1
+JCCARD_B_NB_ENG 1
+JCCARD_SWG_LEVERS JC_SWG_LEVERS=1
+JCCARD_SWG_PLAN generics=SWG_WIDE:1,SWG_LANES:8 check=every_occurrence(refuse) swiglu_mem=LANES:8,WIDE_IO:1
+JCCARD_NORM_LEVERS JC_NORM_LEVERS=1
+JCCARD_NORM_PLAN generics=NORM_WIDE:1,NORM_LANES:8 check=every_occurrence(refuse) rmsnorm_bf_mem=LANES:8,WIDE_IO:1
+JCCARD_BW_LEVERS JC_BW_LEVERS=1
+JCCARD_CW_LEVERS JC_CW_LEVERS=1
+JCCARD_AH_LEVERS JC_AH_LEVERS=1
+JCCARD_BG_LEVERS JC_BG_LEVERS=1
+JCCARD_TP_LEVERS JC_TP_LEVERS=1
+JCCARD_TP_LINK JC_TP_LINK=1
+JCCARD_TP_LINK_PLAN model=QWEN38_27B_TP2 generics=TP_RES3:1,TP_LINK:1,TP_EMU:absent,A_N_JOBS:612 seam=DESC_WORDS:8192,REL_ENT:1024,CAP_TP:1,CAP_TP3:1 aurora=8 channels=0,2,4,6,8,10,12,14 tok=HAS_LINK:false check=every_occurrence(refuse)
+JCCARD_C_LEVERS JC_C_LEVERS=1
+JCCARD_C_PLAN generics=C_SWEEP_PIPE:1,C_SCORE_EARLY:0,C_SCORE_HDR_TREE:1,C_DBG_WIN:1 check=every_occurrence(refuse) attn_block=SWEEP_PIPE:1,SCORE_EARLY:0,SCORE_HDR_TREE:1 attn_score_q12=HDR_TREE:1 hang_word=R_X@CAPS_EMBD(10 halfwords)
+JCCARD_TOK_CONT JC_TOK_CONT=(unset)
+JCCARD_SYSMON JC_SYSMON=1
+JCCARD_SYSMON_PLAN bd=HAS_SYSMON:true,SM_CLK_MHZ:125 xdc=u_sm0:SYSMONE4_X0Y0,u_sm1:SYSMONE4_X0Y1 check=census(SYSMONE4==2,refuse) page=0x2F000
+JCCARD_IDLEPWR_KNOB JC_IDLE_PWR=(unset)
+JCCARD_IDLEPWR_KNOB JC_GT_PD=(unset)
+JCCARD_IDLEPWR_KNOB JC_HBM_SR=(unset)
+JCCARD_BG_PLAN generics=B_BG_MOVE:1 check=every_occurrence(refuse) gdn_bsplit=BG_MOVE:1 gdn_job_seq=BG:1
+JCCARD_BW_PLAN generics=B_GRP_WIDE:1 check=every_occurrence(refuse) gdn_bsplit=GRP_WIDE:1
+JCCARD_CW_PLAN generics=C_GRP_WIDE:1 check=every_occurrence(refuse)
+JCCARD_AH_PLAN bd=SHAPE_FAST:true check=every_occurrence(refuse) matvec_int4_desc_axi=SHAPE_FAST:1
+JCCARD_CLOCKS aclk_a_mhz=400 bclk_mhz=200
+JCCARD_IMPL_DIRECTIVES impl=explore opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore
+JCCARD_OVERCONSTRAIN ns=2.15
+JCCARD_B_PLACE b_place=slr0
+JCCARD_A450_PLAN floorplan=a450_pblocks(24 tiles)+a450_ip_pblocks(a450_ip_chains_bsplit, 12 IP cells) verify=post_place(refuse) cdc=a450_cdc_rules+jccard_a450_rules+b225_cdc_rules(CDC-10 refused) uctr=job_cycles_only_on_clk_core dfetch=clk_core+d_cdc start_readback=a450_start_readback(refuse)
+JCCARD_B_PLAN generics=NWIDE:on,RECUR_LANES:16,NB_ENG:1,CLK_SPLIT:on clocks=aclk_a:2.500ns,bclk:5.000ns(refuse) b_cdc=b225_cdc+b225_cdc_readback+b225_cdc_rules(JCCARD_B_CDC_UNEXPECTED,refuse) wns=JCCARD_WNS_CLK(clk_core,aclk_a,bclk;refuse<0) b_place=slr0
+JCCARD_IP_HARD_PLAN ip_hard=x6,x7 (IS_SOFT 0 on pb_a450_x6 / pb_a450_ip_x7 after jcc_b_pblock; refused unless read back)
+JCCARD_MEMORY_BUDGET MemAvailable=18571440128 SwapFree=57710764032 requested_cap=24G swap_kill=32212254720 run_capped=/home/orencollaco/GitHub/llama.vhdl-clev/hw/jc/loader/run_capped.sh vivado=/tools/Xilinx/2023.2/Vivado/2023.2/bin/vivado
++ git -C /mnt/storage/fk33_builds/jccard_clev1/src apply --check /home/orencollaco/GitHub/llama.vhdl-clev/hw/jc/card/levers_off.patch
++ git -C /mnt/storage/fk33_builds/jccard_clev1/src apply /home/orencollaco/GitHub/llama.vhdl-clev/hw/jc/card/levers_off.patch
++ git -C /home/orencollaco/GitHub/llama.vhdl-clev rev-parse HEAD
++ sha256sum /home/orencollaco/GitHub/llama.vhdl-clev/hw/jc/card/levers_off.patch
++ ( cd /mnt/storage/fk33_builds/jccard_clev1/src && env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS -u FK33_TP_LEVERS -u FK33_TP_LINK -u FK33_C_LEVERS FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=QWEN38_27B_TP2 FK33_A_LEVERS=1 FK33_B_LEVERS=1 FK33_B_NB_ENG=1 FK33_SWG_LEVERS=1 FK33_NORM_LEVERS=1 FK33_BW_LEVERS=1 FK33_CW_LEVERS=1 FK33_BG_LEVERS=1 FK33_TP_LEVERS=1 FK33_TP_LINK=1 FK33_C_LEVERS=1 python3 hw/fk33/gen_fk33_card.py ) > /mnt/storage/fk33_builds/jccard_clev1/gen_fk33_card.log 2>&1
++ ( cd /mnt/storage/fk33_builds/jccard_clev1/src && env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS -u FK33_TP_LEVERS -u FK33_TP_LINK -u FK33_C_LEVERS JC_CLK_CORE_MHZ=125 python3 hw/jc/card/gen_jc_card.py ) > /mnt/storage/fk33_builds/jccard_clev1/gen_jc_card.log 2>&1
++ bash /home/orencollaco/GitHub/llama.vhdl-clev/hw/jc/loader/run_capped.sh jccard_1796789742_1225489 24G 32212254720 /mnt/storage/fk33_builds/jccard_clev1 /tools/Xilinx/2023.2/Vivado/2023.2/bin/vivado -mode batch -nojournal -log /mnt/storage/fk33_builds/jccard_clev1/build.log -source /mnt/storage/fk33_builds/jccard_clev1/src/hw/jc/card/build_card.tcl -tclargs /mnt/storage/fk33_builds/jccard_clev1/proj xcvu35p-fsvh2104-2L-e -clk_mhz 125 -impl explore -nonce jccard_1796789742_1225489 -overconstrain 2.15 -bplace slr0
+Running as unit: jccard_1796789742_1225489.service
+unit=jccard_1796789742_1225489.service cgroup=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/jccard_1796789742_1225489.service requested_cap=24G swap_kill=32212254720
+readback MemoryHigh=25769803776
+readback memory.high=25769803776
+Finished with result: success
+Main processes terminated with: code=exited/status=0
+Service runtime: 2h 48min 24.977s
+CPU time consumed: 7h 18min 47.859s
+sampled_peak_current=20463558656 sampled_peak_swap=4873637888 last_memory.peak=20505128960 sys_min_MemAvailable=724189184 sys_min_SwapFree=51415834624
+RC=0
+JCCARD_SYSMON_CHECKED JCCARD_SYSMON_OK stage=pre_write_bitstream want=1 n=2 u_sm0=SYSMONE4_X0Y0 u_sm1=SYSMONE4_X0Y1
+JCCARD_IDLEPWR_CHECKED JCCARD_IDLEPWR_OK stage=pre_write_bitstream want=0 n=0
+JCCARD_IDLEPWR_MON_CHECKED JCCARD_IDLEPWR_MON_OK want=0
+JCCARD_TOK_CONT_CHECKED JCCARD_TOK_CONT_OK JC_TOK_CONT=0 jc_tok_top.TOK_CONTINUE=0 tok_loop_fsm.CONTINUE=0 tok_loop_regs.CONTINUE=0
+JCCARD_DONE
