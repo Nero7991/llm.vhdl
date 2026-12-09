@@ -1,245 +1,72 @@
 # llm.vhdl
 
-Full-fabric VHDL LLM inference engine. Runs Qwen3.5-class transformer
-inference (9B on a single card, 27B targeted across two) entirely in FPGA
-fabric: INT4 streaming matvec, Gated DeltaNet, gated attention, and a
-transformer sequencer, with the weights resident in on-card HBM.
+LLM inference written in VHDL and run entirely in FPGA fabric: Qwen3.5-9B on the
+SQRL FK33 (one `xcvu33p`, 8 GiB HBM) and Qwen3.8-27B on the SQRL Jungle Cat (two
+`xcvu35p` dies, 8 GiB HBM each). INT4 weights live in HBM; the matvec engine, Gated
+DeltaNet, gated attention, norms, SwiGLU, sampler and token sequencer are all RTL.
+Outputs are checked against llama.cpp and a bit-accurate C model
+([tools/ref9b/README.md](tools/ref9b/README.md)).
 
-Outputs are validated against [llama.cpp](https://github.com/ggml-org/llama.cpp)
-running the BF16 GGUF. Its per-layer activations, captured through llama.cpp's
-eval callback, are compared with a bit-accurate C model of the INT4 /
-fixed-point datapath and with residuals read back from the card, and the
-tokenizer and chat template are bit-exact against llama.cpp.
-Details: `tools/ref9b/README.md`.
+## Status
 
-Target cards: SQRL FK33 (`xcvu33p-fsvh2104-2L-e`, 8 GiB HBM, PCIe Gen3 x4) and
-Jungle Cat (2x `xcvu35p` modules, 8 GiB HBM each, Ethernet only, no PCIe).
+The 27B runs on both Jungle Cat dies as two-way tensor parallel (`jccard_tp3h`,
+2026-12-08); its 500-token context test gives the same token ids as the earlier
+builds. The 9B runs on the FK33 (one card, or split across two). Throughput is now
+fabric-bound; the die-to-die link is not the limit.
 
-## Architecture
+## Highlights
 
-Qwen3.5 is a hybrid model: most layers are a **Gated DeltaNet** linear-attention
-token mixer, the rest are **gated full attention**, and every layer ends in a
-SwiGLU MLP. The design splits into five subsystems (A-E); which mixer a given
-layer uses is decided per token by the sequencer's descriptor program, not wired
-in. Every matmul (projections, MLP, LM head) is served by the one INT4 matvec
-engine (subsystem A), and all state (INT4 weights, the KV cache, the GDN
-recurrent state, activations) lives in HBM.
+Labels follow the records: MEASURED on silicon, DERIVED from measured cycle counts,
+ESTIMATE where stated.
 
-```mermaid
-flowchart TB
-  subgraph D["Subsystem D: transformer sequencer"]
-    seq["seq_desc_fetch + seq_opdec: per-token descriptor program"]
-  end
-  subgraph B["Subsystem B: Gated DeltaNet"]
-    gdn["gdn_block: causal conv, delta-rule recurrence, SiLU gate, QK L2-norm"]
-  end
-  subgraph C["Subsystem C: gated attention"]
-    attn["attn_block: RoPE, QK scores, softmax, score x V, output gate"]
-  end
+- **27B, tensor parallel on two dies:** 18.57 tok/s at position 1 and 13.75 tok/s at
+  position 500 (best sweep row 14.03), DERIVED from per-die cycles measured on
+  silicon at the 125 MHz core. That is 1.72x the pipeline-parallel N2 build at the
+  same position (7.99 tok/s).
+  [tp1-ledger.md](tp1-ledger.md),
+  [overhead attribution](docs/2026-12-08_tp3-overhead-attribution.md),
+  [results](hw/jc/card/results/jccard_tp3h_2026-12-08/).
+- **27B, pipeline parallel, pair tok/s DERIVED, one build at a time:**
 
-  host["Host: token ids in, argmax id out (PCIe Gen3 x4 / XDMA)"]
-  hbm[("HBM 8 GiB: INT4 weights, KV cache, GDN state, activations")]
-  n1["RMSNorm"]
-  mix{"layer type"}
-  r1["+ residual"]
-  n2["RMSNorm"]
-  mlp["SwiGLU MLP (swiglu_mem)"]
-  r2["+ residual"]
-  nf["final RMSNorm"]
-  lm["LM head"]
-  smp["sampler_stream: argmax"]
-  A["Subsystem A: INT4 streaming matvec (matvec_int4)"]
+  | build | date | tok/s | record |
+  |---|---|---|---|
+  | own-PC HBM layout | 2026-11-11 | 1.91 | [debugging](docs/debugging/2026-11-11_jc-a-hbm-lateral-switch.md) |
+  | A at 450 MHz | 2026-11-15 | 2.74 | [debugging](docs/debugging/2026-11-15_a450-silicon.md) |
+  | A job overhead | 2026-11-20 | 3.33 | [debugging](docs/debugging/2026-11-20_jc-a-job-overhead-silicon.md) |
+  | B at 16 lanes | 2026-12-01 | 6.03 | [debugging](docs/debugging/2026-12-01_jc-b-lanes-nwide-silicon.md) |
+  | SwiGLU wide | 2026-12-02 | 7.95 | [debugging](docs/debugging/2026-12-02_jc-swiglu-wide-silicon.md) |
+  | RMSNorm wide | 2026-12-02 | 8.73 | [debugging](docs/debugging/2026-12-02_jc-norm-wide-silicon.md) |
+  | N1: B and C adapters wide | 2026-12-03 | 9.64 | [debugging](docs/debugging/2026-12-03_jc-n1-levers-silicon.md) |
+  | N2: B background movers | 2026-12-03 | 11.08 | [debugging](docs/debugging/2026-12-03_jc-n2-b-movers-silicon.md) |
 
-  host --> seq
-  host <--> hbm
-  seq --> n1
-  n1 --> mix
-  mix -->|"linear-attn layers"| B
-  mix -->|"attention layers"| C
-  B --> r1
-  C --> r1
-  r1 --> n2
-  n2 --> mlp
-  mlp --> r2
-  r2 -->|"next layer"| n1
-  r2 -->|"after last layer"| nf
-  nf --> lm
-  lm --> smp
-  smp --> host
-  mlp -. matmuls .-> A
-  B -. matmuls .-> A
-  C -. matmuls .-> A
-  lm -. matmul .-> A
-  A <--> hbm
-```
+  Web UI on N2, end to end: 9.25 tok/s MEASURED.
+- **9B on one FK33:** 2.46 tok/s MEASURED (lane-striped HBM image, 2026-09-20,
+  [results](hw/fk33/results/card_kvreg_2026-09-20/)).
+- **Host path without PCIe:** the Jungle Cat is programmed and its HBM loaded over
+  Ethernet through the board's JTAG bridge, CRC-verified per die
+  ([board guide](docs/boards/jungle-cat/README.md)).
 
-Subsystem E (the tensor-parallel collective for multi-die inference) is still a
-skeleton; at `NCARDS = 1` it is unused.
+## Next steps
 
-### RTL file map
+1. **C attention levers** (`jccard_clev1`, built 2026-12-09, on silicon test now):
+   ESTIMATE about 15 tok/s at position 500, by cutting attention's per-position cost.
+2. **Exchange path and norm folding:** ESTIMATE +0.4 and +0.33 tok/s
+   ([attribution](docs/2026-12-08_tp3-overhead-attribution.md)).
+3. **Link falls:** root cause on the RX side; refclk and TX equalisation are ruled out
+   ([record](docs/debugging/2026-12-08_jc-tp3-link-falls.md)).
+4. **Deployment goal:** the 27B on four VU35P dies, four-way tensor parallel at a
+   200 MHz target, ESTIMATE about 25 tok/s
+   ([estimate](docs/2026-09-24_jungle-cat-performance-estimate.md)).
 
-The shipping Qwen3.5 path, grouped by subsystem. `rtl/` also contains
-legacy stories260k / llama2-era units and `*_skel.vhd` skeletons that are
-not part of this path, and several files are generated by `tools/gen_*.py`
-(check line 2 before editing). Model shape lives in one place:
-[`rtl/model_cfg_pkg.vhd`](rtl/model_cfg_pkg.vhd).
+## More detail
 
-| Subsystem | Top | Key units |
-|---|---|---|
-| **A** - INT4 streaming matvec (all matmuls) | [`rtl/matvec_int4.vhd`](rtl/matvec_int4.vhd) | `matvec_core` (datapath), `weight_streamer` (INT4 weight/scale front end), `act_mem_striped` (banked activations), `matvec_int4_desc_axi` + `matvec_int4_desc_pkg` (descriptor-in-memory control), `a_desc_adapter`, `a_job_counter` |
-| **B** - Gated DeltaNet (linear-attention layers) | [`rtl/gdn_block.vhd`](rtl/gdn_block.vhd) | `gdn_conv` (+`gdn_conv_w_mem`, `gdn_conv_tap_mem`) depthwise causal conv, `gdn_recur_pipe` delta-rule recurrence, `gdn_scalar` per-head scalar path, `gdn_silu` gate, `l2norm_rs` QK-norm, `gdn_state_store` (+`gdn_state_mem`/`_axi`, `gdn_exp_mem`/`_capture`) recurrent state in HBM, `gdn_job_seq`, `gdn_emit_chain`/`_head_emit`/`_y_emit` |
-| **C** - gated attention (attention layers) | [`rtl/attn_block.vhd`](rtl/attn_block.vhd) | `attn_rope` RoPE, `attn_score_q12` QK scores, `attn_softmax` (+`attn_recip`), `attn_mac_array` score x V, `attn_gate` output gate, `attn_kv_axi` (+`attn_kv_quant`) KV cache in HBM, `attn_emit`, `attn_twiddle`, `rmsnorm_rs` input/QK norm |
-| **D** - transformer sequencer | [`rtl/llama_top.vhd`](rtl/llama_top.vhd) | `seq_desc_fetch` (per-token program from HBM), `seq_opdec`, `seq_vec_issue`/`seq_vec_res`, `seq_region_lock` + `region_mem`/`region_drain` (activation regions), `rmsnorm_bf_mem` top-level RMSNorm, `swiglu_mem` SwiGLU MLP, `sampler_stream` argmax |
-| **E** - TP collective (future, multi-die) | [`rtl/tp_collective_skel.vhd`](rtl/tp_collective_skel.vhd) | skeleton only |
-| shared / HBM plumbing | - | `axi_rd_port` + `axi_rd_fsm` (HBM read masters), `async_fifo`, `stream_fifo`, `bc_port_grant` (B and C share one HBM read port) |
-| FK33 integration (`hw/fk33/rtl/`) | [`fk33_card.vhd`](hw/fk33/rtl/fk33_card.vhd) | `fk33_engine` (subsystem A as a block-design cell), `fk33_llama_top` (B/C/D wrapper, generated), `fk33_seam` (host seam in front of D), `fk33_eng_cdc` (A clock-domain crossing) |
-
-## Deploy FK33
-
-Several steps do direct DMA and MMIO to the card: reconfiguring the FPGA tears
-the PCIe bus down and rescans it, and the weight load writes into HBM. An
-interrupted or faulted transaction can hang the host, so run these steps
-interactively and watch them, not from cron, CI, or an unattended script. See
-`docs/2026-08-27_fk33-pcie-bringup-procedure.md` for the long form.
-
-Prerequisites: one or two FK33s in PCIe slots, Vivado 2023.2, a Linux host,
-and a Qwen3.5-9B INT4 weight image with its `MANIFEST.json` (layout in
-`docs/2026-08-27_hbm-residency-map.md`).
-
-Common to both modes, build the bitstream and set up the host driver:
-
-```bash
-# Build the endpoint bitstream (~1-1.5 h; or reuse hw/fk33/bit/*.bit).
-# FK33_CARD=1 adds the B/C/D subsystems; engine-only omits it.
-FK33_CARD=1 hw/fk33/pcieep_build.sh
-
-# XDMA driver (once), then group access to /dev/xdma* (once per boot).
-hw/fk33/host/build_xdma_driver.sh          # compiles, installs nothing
-sudo hw/fk33/host/setup-fk33-access.sh
-make -C server libqwen35chat.so            # tokenizer + chat template shim
-```
-
-There are two ways to deploy.
-
-### 1. Single card
-
-One FK33 holds the whole 9B: every block, the LM head, the KV cache and the
-GDN state in its 8 GiB of HBM.
-
-```bash
-# Program the card over JTAG (FK33_CARD=<JTAG serial> picks it).
-hw/fk33/host/fk33_reload.sh hw/fk33/bit/fk33_pcieep_eng.bit
-
-# Load the full 9B image and verify it (defaults to /dev/xdma0).
-hw/fk33/host/fk33_load_weights.py load MANIFEST.json --verify
-
-# Sanity check, gate on CTXTEST_PASS.
-hw/fk33/host/fk33_ctxtest.sh single <outdir> 256
-
-# Serve the web UI.
-python3 server/llmvhdl_server.py --mode single
-```
-
-### 2. Split card (2 FK33)
-
-The model is split as a pipeline: card 0 holds blocks `0..k-1` and ends with
-the residual, card 1 holds blocks `k..N-1` plus the LM head, and the host
-carries the residual between them each token. This roughly doubles decode
-throughput over one card (about 2.5 tokens/s measured). Each card gets its own
-image with its own block range; the split point is read off the manifests, not
-configured anywhere else.
-
-```bash
-# Program both cards with the same bitstream, one at a time.
-FK33_CARD=<serial A> hw/fk33/host/fk33_reload.sh hw/fk33/bit/fk33_pcieep_eng.bit
-FK33_CARD=<serial B> hw/fk33/host/fk33_reload.sh hw/fk33/bit/fk33_pcieep_eng.bit
-
-# Load each card's half of the image into its own node.
-FK33_H2C=/dev/xdma0_h2c_0 FK33_C2H=/dev/xdma0_c2h_0 \
-  hw/fk33/host/fk33_load_weights.py load MANIFEST.first.json --verify
-FK33_H2C=/dev/xdma1_h2c_0 FK33_C2H=/dev/xdma1_c2h_0 \
-  hw/fk33/host/fk33_load_weights.py load MANIFEST.second.json --verify
-
-# Sanity check the pair, gate on CTXTEST_PASS.
-hw/fk33/host/fk33_ctxtest.sh pair <outdir> 256
-
-# Serve the web UI (pair is the default mode).
-python3 server/llmvhdl_server.py
-```
-
-The `xdma0`/`xdma1` node numbers can swap on every reload, so the host assigns
-each card's role from the image it holds (the card with the LM head is card 1),
-not from the node number.
-
-The cards have been tested on silicon at 75 MHz only; nothing above 75 MHz, and
-nothing at the full 0.85 V VCCINT, has been run on hardware yet. Getting to
-higher clocks is ongoing work. The standalone per-block ratings below (each block
-placed and routed alone with `tools/rate/`, full table in `hw/targets/ratings/`)
-suggest there is headroom on both parts:
-
-| block | what it is | FK33 (`vu33p -2LV`, 0.72 V) | VU35P (`-2`, 0.85 V) |
-|---|---|---|---|
-| `c_attn` | attention MAC array | 150.4 | 204.5 |
-| `c_kv` | KV cache over HBM | 153.8 | 228.2 |
-| `v_swg` | SwiGLU | 183.5 | 242.9 |
-| `a_engine` | INT4 matvec | 185.5 | 264.0 |
-| `b_gdn` | Gated DeltaNet | 194.9 | 254.3 |
-| `v_rms` | RMSNorm | 206.9 | 281.9 |
-
-Either way, open `http://127.0.0.1:8000/` for the chat UI (a copy of the
-llama.cpp web UI). It is greedy-only, one request at a time, with no prompt
-cache; the docstring in `server/llmvhdl_server.py` explains why.
-
-## Jungle Cat (2x VU35P): the 27B target
-
-Qwen3.8-27B runs on the SQRL Jungle Cat (JCC2L-Lite carrier, two JCM35P modules
-= 2x `xcvu35p`, -2L at 0.85 V) as a two-die pipeline: die A holds layers 0-32,
-die B layers 33-63 and the LM head. First 27B tokens were served through the web
-UI on 2026-11-12.
-
-**Working:**
-- **Programming and weight load over Ethernet.** A standard `.bit` goes in
-  through SQRL's on-board STM32 JTAG bridge (`sqrl_bridge` CoE). The weights load
-  through a BSCAN USER4 loader into HBM and are verified by CRC on both dies.
-- **Die-to-die link.** One GTY lane runs Aurora 64B66B at 10.3125 Gb/s, die A to
-  die B. The refclk comes from a fabric MMCM via GTGREFCLK, because the carrier's
-  refclk sites are unpopulated. It carries the residual hand-off between the dies.
-  The lane drops every 2-4 s; a resend recovers every frame.
-- **On-fabric token loop** (`tok_loop`). It sequences the token on the card, so
-  the host relays only the token id and the embedding row. Outputs are identical
-  to the host-driven path. It passes the 500-token context test and the
-  link-fault test.
-- **Speed:** 0.52 s per position on the loop (MEASURED; the card's own rate,
-  about 1.9 tok/s decode), 1.4-1.5 tok/s in the web UI. The "own pseudo-channel"
-  HBM layout took A from 4.76 to 1.51 cycles per weight word.
-
-**Open:** the link drops (a B-to-A lane would confirm the cause), the embedding
-table on-chip (715 MB, does not fit die A's HBM as laid out), and the return
-link B to A. Subsystem E (the TP collective) is still a skeleton.
-
-See `docs/boards/jungle-cat/` and `docs/debugging/2026-11-*_jc-*.md`.
-
-## Status and ongoing work
-
-`docs/WORKLOG.md` is the live board; `docs/` holds the dated design and
-debugging notes. In flight:
-
-- **Subsystem A at 450 MHz.** A is rebuilt as 24 per-port tiles in its own clock
-  domain with the HBM AXI ports. 450 MHz is the HBM's own port rate, 3.6x
-  today's 125 MHz. Values stay bit-exact with today's A. The rest of the engine
-  scales after it. The full card now runs A at 450 MHz on both dies (routed WNS
-  +0.008 ns): same tokens, 500-token context test passes, and the token drops
-  from 32.7M to 22.9M core cycles per die (pair 1.91 to 2.74 tok/s, DERIVED).
-  A is now about 11% of the token; B, C and the rest on the 125 MHz core, and
-  the dies taking turns, are what is left. Spec and plan:
-  `docs/superpowers/specs/2026-11-12-a450-per-port-tiles-design.md` (branch `a450`).
-- **9B on silicon:** running across two FK33s as a pipeline split.
-  See `docs/PLAN_TO_FIRST_INFERENCE.md` and the two-card pipeline spec.
-- **Per-block fmax ratings:** every shipping block clears 200 MHz on the
-  VU35P -2 deployment grade; flow under `hw/targets/`.
+- Architecture, RTL file map and FK33 deployment: [docs/OVERVIEW.md](docs/OVERVIEW.md)
+- Live work board: [docs/WORKLOG.md](docs/WORKLOG.md)
+- Tensor-parallel design: [docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md](docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md)
+- Debugging records, one per root-caused issue: [docs/debugging/](docs/debugging/)
+- Card build results and silicon logs: [hw/jc/card/results/](hw/jc/card/results/), [hw/fk33/results/](hw/fk33/results/)
 
 ## License
 
-MIT (see [LICENSE](LICENSE)). Third-party components and their licenses are
-listed in [NOTICE](NOTICE); the web UI in `ui/` is derived from the llama.cpp
-web UI (MIT) and keeps its upstream notice in `ui/LICENSE.llama.cpp`.
+MIT ([LICENSE](LICENSE)). Third-party components are listed in [NOTICE](NOTICE); the
+web UI in `ui/` derives from the llama.cpp web UI (MIT, `ui/LICENSE.llama.cpp`).
