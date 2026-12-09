@@ -116,7 +116,8 @@ D3_DECL_NEW = """  -- D3: the flat NREGION*REGMAX array is gone; see the region_
 """
 
 D3_STMT_START = "  memp : process(clk) is"
-D3_STMT_END = "  hr_data_w <= mem(hr_reg*REGMAX + hr_addr);"
+D3_STMT_END = ("  hr_data <= resize(c_dbg_data, MANT_W) when C_DBG_WIN and c_dbg_hit = '1' "
+               "else mem(hr_reg*REGMAX + hr_addr);")
 
 D3_STMT_NEW = """  -- ======================================================================
   -- D3.  THE REGION FILE, as sized per-region BRAM banks.
@@ -177,10 +178,12 @@ D3_STMT_NEW = """  -- ==========================================================
   -- registered cycle of latency, inside fk33_seam's rd_wait.  A second copy
   -- of the region was tried first and withdrawn (2026-09-23): synthesis tied
   -- the real bank's write enables to ground beside it.
-  -- (hr_data_w: llama_top's C hang word, C_DBG_WIN, is muxed over it below, unchanged.)
-  hr_data_w <= hr_data_rm when HOST_WINDOW
-               else el_rdata when hr_win_q = '1'
-               else (others => '0');
+  -- llama_top's C hang word (C_DBG_WIN) first, in the SAME assignment: an intermediate signal
+  -- would add a delta to the host read (see llama_top's note at its own hr_data).
+  hr_data <= resize(c_dbg_data, MANT_W) when C_DBG_WIN and c_dbg_hit = '1'
+             else hr_data_rm when HOST_WINDOW
+             else el_rdata when hr_win_q = '1'
+             else (others => '0');
 """
 
 GENERIC_ADD = """    B_STATE_AXI : boolean := false;

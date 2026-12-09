@@ -1557,7 +1557,6 @@ architecture rtl of llama_top is
   signal c_dbg_hit  : std_logic := '0';
   signal c_dbg_on   : std_logic;
   signal c_dbg_data : signed(15 downto 0) := (others => '0');
-  signal hr_data_w  : signed(MANT_W-1 downto 0);
   signal d_ren_i    : std_logic;
   signal job_valid, job_issue, job_cmp : std_logic;
   signal job_epoch  : unsigned(EPOCH_W-1 downto 0);
@@ -2766,7 +2765,10 @@ begin
     end if;
   end process;
 
-  hr_data_w <= mem(hr_reg*REGMAX + hr_addr);
+  hr_data <= resize(c_dbg_data, MANT_W) when C_DBG_WIN and c_dbg_hit = '1' else mem(hr_reg*REGMAX + hr_addr);
+  -- (ONE assignment, not a mux after an intermediate signal: sim/tb_llama_top.vhd's TP check
+  -- reads hr_data exactly three deltas after moving its address, and an intermediate signal
+  -- is a fourth.  MEASURED 2026-12-08: tb_llama_top_tp / _pair3 / _rxrace failed on it.)
 
   -- THE C HANG WORD (C_DBG_WIN, rtl/attn_block.vhd (entity c_hang_tap)): ten R_X addresses past the residual
   -- stream answer from the tap.  R_X holds SHAPE.hidden elements, so they are never data;
@@ -2781,7 +2783,6 @@ begin
                win_on => c_dbg_on, addr => hr_addr,
                hit => c_dbg_hit, data => c_dbg_data);
   end generate;
-  hr_data <= resize(c_dbg_data, MANT_W) when C_DBG_WIN and c_dbg_hit = '1' else hr_data_w;
 
   -- ======================================================================
   -- SUBSYSTEM D.  Three real units.  This port map is lifted from
