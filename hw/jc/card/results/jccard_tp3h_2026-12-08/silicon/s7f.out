@@ -1,0 +1,23 @@
+S7 start 2026-12-08T16:38:53-07:00: configs 4x4c|0xF|0xF r5|0xF|0xF|5 r64|0xF|0xF|64 r256|0xF|0xF|256 3x3|0x7|0x7 4x4c2|0xF|0xF, positions 0 and 500, clk_core 125 MHz, row base 0,120960
+TEMPS s7 before 2026-12-08T16:38:53-07:00
+TEMP die=A ts=2026-12-08T18:38:51.621-05:00 slr0=55.4675 slr1=53.0272 vrm=53 vrm_a=10.5
+TEMP die=B ts=2026-12-08T18:38:51.621-05:00 slr0=73.9171 slr1=72.5026 vrm=68 vrm_a=12.75
+S7 4x4c_p500 run 16:39:35: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 500
+[4x4c_p500] JCLOOP_TEMP run=s7_4x4c_p500 die=A max_slr0=58.9 max_slr1=56.9 slr_from=fabric(10) vrm_max=53 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=4.75 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=60.7 fab_max_slr1=58.7 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[4x4c_p500] JCLOOP_TEMP run=s7_4x4c_p500 die=B max_slr0=76.9 max_slr1=75.4 slr_from=fabric(10) vrm_max=68 vrm_a_max=21.50 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=5.12 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=79.9 fab_max_slr1=77.2 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[4x4c_p500] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=4x4c ab=0xF ba=0xF pos=500 gos=501 cyc_A=9095080 cyc_B=9095050 skew=30 tok_s=13.744 tok_s_A=13.744 tok_s_B=13.744 a_job_per_go_A=2760922 a_job_per_go_B=2762252 id=3575 ref=EQUAL
+S7 r5_p500 run 16:41:35: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 500
+[r5_p500] JCLOOP_TEMP run=s7_r5_p500 die=A max_slr0=58.7 max_slr1=57.0 slr_from=fabric(10) vrm_max=54 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.848 hbm_a_max=4.62 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=61.1 fab_max_slr1=59.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[r5_p500] JCLOOP_TEMP run=s7_r5_p500 die=B max_slr0=78.1 max_slr1=76.7 slr_from=fabric(10) vrm_max=69 vrm_a_max=20.00 vccint_min=0.848 sysmon_vccint_min=0.841 hbm_a_max=5.38 samples=10 missing=0 span_s=39 fab=10 fab_max_slr0=80.6 fab_max_slr1=77.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[r5_p500] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=r5 ab=0xF ba=0xF pos=500 gos=501 cyc_A=8909214 cyc_B=8909268 skew=54 tok_s=14.030 tok_s_A=14.030 tok_s_B=14.030 a_job_per_go_A=2760935 a_job_per_go_B=2762307 id=3575 ref=EQUAL
+S7 r64_p500 run 16:43:10: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 500
+[r64_p500] JCLOOP_TEMP run=s7_r64_p500 die=A max_slr0=59.7 max_slr1=57.8 slr_from=fabric(9) vrm_max=54 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=4.62 samples=9 missing=0 span_s=38 fab=9 fab_max_slr0=61.7 fab_max_slr1=59.7 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[r64_p500] JCLOOP_TEMP run=s7_r64_p500 die=B max_slr0=79.6 max_slr1=76.4 slr_from=fabric(9) vrm_max=70 vrm_a_max=22.75 vccint_min=0.848 sysmon_vccint_min=0.839 hbm_a_max=8.00 samples=9 missing=0 span_s=38 fab=9 fab_max_slr0=81.3 fab_max_slr1=78.6 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+[r64_p500] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=r64 ab=0xF ba=0xF pos=500 gos=501 cyc_A=9035108 cyc_B=9035076 skew=32 tok_s=13.835 tok_s_A=13.835 tok_s_B=13.835 a_job_per_go_A=2761248 a_job_per_go_B=2762301 id=3575 ref=EQUAL
+S7_FAIL r256_p500: lanes or status not clean before the run: JCTP3_LINK_DOWN die=A link=0xb0ff missing=rx0(ch12,core6) lanes_from=intent;JCTP3_STATUS_BAD die A lanes down: rx0(ch12,core6); (run s0_link.sh --relink --no-start)
+TEMPS s7 at failure 2026-12-08T16:44:36-07:00
+TEMP die=A ts=2026-12-08T18:44:36.119-05:00 slr0=56.5244 slr1=54.8302 vrm=54 vrm_a=10.25
+TEMP die=B ts=2026-12-08T18:44:36.119-05:00 slr0=76.2485 slr1=74.4766 vrm=69 vrm_a=13.75

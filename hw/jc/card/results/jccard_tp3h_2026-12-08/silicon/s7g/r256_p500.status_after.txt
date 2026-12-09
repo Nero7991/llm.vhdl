@@ -1,0 +1,33 @@
+JCTP3_STATUS die=A role=0 epoch=250 clk_mhz=125 n_tx=4 n_rx=4 ncore=8 tx_en=0xf rx_en=0xf core_rst=0x0 t_hb_us=2.0 t_rto_us=256.0 t_fatal_us=100000.0 row_base=0 running=1 ready=1 soak=0 soak_done=0 gtg_locked=1 latched=none
+JCTP3_COUNTERS die=A magic_ok=1 epoch=250 rto=134 hb=76465014 failover=398 proto=0 msg_tx=64128 msg_rx=64128 argx_tx=502 argx_rx=501 copies=64128 ex_max_us=2032.584 soak_ok=0 soak_bad=0 soak_tx=0 werr=0x0
+JCTP3_RX die=A lane=0 ch=12 core=6 falls=2074 binned=2060 open=14 crc=2835 commit=144064 dup=78128 stale=0 dn_coinc=1701
+JCTP3_RX die=A lane=1 ch=14 core=7 falls=2657 binned=2637 open=20 crc=3465 commit=87907 dup=102389 stale=0 dn_coinc=1690
+JCTP3_RX die=A lane=2 ch=8 core=4 falls=548 binned=548 open=0 crc=683 commit=48929 dup=138807 stale=0 dn_coinc=520
+JCTP3_RX die=A lane=3 ch=10 core=5 falls=512 binned=510 open=2 crc=631 commit=39740 dup=142716 stale=0 dn_coinc=486
+JCTP3_LOCKS die=A qpll_lvl=0xf qpll_fell=0x0 gtg_lvl=1 gtg_fell=0
+JCTP3_RXDIAG die=A core=0 ch=0 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=A core=1 ch=2 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=A core=2 ch=4 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=A core=3 ch=6 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=A core=4 ch=8 hard_err=0 lane_up_falls=550 soft_err_cycles=15826 rxbuf_err=0
+JCTP3_RXDIAG die=A core=5 ch=10 hard_err=0 lane_up_falls=514 soft_err_cycles=14551 rxbuf_err=0
+JCTP3_RXDIAG die=A core=6 ch=12 hard_err=0 lane_up_falls=2126 soft_err_cycles=92795 rxbuf_err=0
+JCTP3_RXDIAG die=A core=7 ch=14 hard_err=0 lane_up_falls=2749 soft_err_cycles=113077 rxbuf_err=0
+JCTP3_LINK_OK die=A link=0xf0ff lanes_from=intent link_reads=1
+JCTP3_STATUS die=B role=1 epoch=250 clk_mhz=125 n_tx=4 n_rx=4 ncore=8 tx_en=0xf rx_en=0xf core_rst=0x0 t_hb_us=2.0 t_rto_us=256.0 t_fatal_us=100000.0 row_base=120960 running=1 ready=1 soak=0 soak_done=0 gtg_locked=1 latched=none
+JCTP3_COUNTERS die=B magic_ok=1 epoch=250 rto=808 hb=81951066 failover=128 proto=0 msg_tx=64128 msg_rx=64128 argx_tx=503 argx_rx=501 copies=64128 ex_max_us=11477.592 soak_ok=0 soak_bad=0 soak_tx=0 werr=0x0
+JCTP3_RX die=B lane=0 ch=0 core=0 falls=512 binned=512 open=0 crc=589 commit=154339 dup=85648 stale=19469 dn_coinc=452
+JCTP3_RX die=B lane=1 ch=2 core=1 falls=494 binned=494 open=0 crc=550 commit=91723 dup=119824 stale=19469 dn_coinc=435
+JCTP3_RX die=B lane=2 ch=4 core=2 falls=518 binned=517 open=1 crc=601 commit=40661 dup=141532 stale=19469 dn_coinc=449
+JCTP3_RX die=B lane=3 ch=6 core=3 falls=490 binned=490 open=0 crc=562 commit=33917 dup=147872 stale=19469 dn_coinc=430
+JCTP3_LOCKS die=B qpll_lvl=0xf qpll_fell=0x0 gtg_lvl=1 gtg_fell=0
+JCTP3_RXDIAG die=B core=0 ch=0 hard_err=0 lane_up_falls=512 soft_err_cycles=15183 rxbuf_err=0
+JCTP3_RXDIAG die=B core=1 ch=2 hard_err=0 lane_up_falls=495 soft_err_cycles=14512 rxbuf_err=0
+JCTP3_RXDIAG die=B core=2 ch=4 hard_err=0 lane_up_falls=518 soft_err_cycles=15489 rxbuf_err=0
+JCTP3_RXDIAG die=B core=3 ch=6 hard_err=0 lane_up_falls=493 soft_err_cycles=14022 rxbuf_err=0
+JCTP3_RXDIAG die=B core=4 ch=8 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=B core=5 ch=10 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=B core=6 ch=12 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_RXDIAG die=B core=7 ch=14 hard_err=0 lane_up_falls=0 soft_err_cycles=0 rxbuf_err=0
+JCTP3_LINK_OK die=B link=0xfff lanes_from=intent link_reads=1
+JCTP3_STATUS_OK dies=A,B

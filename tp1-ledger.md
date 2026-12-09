@@ -2041,3 +2041,8 @@ unexpected endpoint's source named.
 - START gap MEASURED (--phase-log, CTRL START wr32 reply times): 11.98-12.26 ms on all three s7f rows;
   die B ex_max 12.0-12.7 ms on the same rows: B's worst exchange wait is the START gap. tp3g's 36.81 ms
   was one slow broker round trip (about 3x the usual 12 ms).
+- GT probe (p2, idle): TXPOST 4/8/12, TXDIFF 16/28/0 on die B TX cores 0/1 leave die A ch12/ch14 within
+  baseline spread; GT pins traced in the routed DCP to the host register (wired). Refclk-as-main-cause
+  and TX equalisation both REJECTED; see docs/debugging/2026-12-08_jc-tp3-link-falls.md. LPM mixed,
+  one window. Ruling: no per-quad refclk build; the link is not the tok/s limit, so the link-fall work
+  drops to background (RX-side, needs DRP).
