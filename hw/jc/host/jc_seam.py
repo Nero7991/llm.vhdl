@@ -51,6 +51,20 @@ broker serves ONE client at a time, so run this only while no run_prompt holds t
               exits 3. The gate is what keeps a stale seam (a refused or failed open leaves
               the previous program's numbers) from reading as a result. Seven reads, no
               writes.
+  chang       the C hang word (2026-12-08, c-levers; a card built with JC_C_LEVERS=1, whose
+              card top has C_DBG_WIN): subsystem C's sweep and KV read state, sampled every
+              cycle, for reading after a sequencer watchdog (docs/debugging/
+              2026-12-02_c-pos32-hang.md).  It sits in the seam's region window at R_X
+              addresses CAPS_EMBD .. CAPS_EMBD + 9 (never data: R_X holds CAPS_EMBD elements).
+              Reads CAPS_EMBD (0x0C), saves WIN_SEL / WIN_ADDR, writes WIN_SEL 3 (W_XOUT) and
+              WIN_ADDR CAPS_EMBD, reads WIN_DATA (0x60) ten times (it auto-increments; halfword 0
+              freezes the snapshot the other nine come from), restores WIN_SEL / WIN_ADDR.  No
+              data is written.  Prints
+                `CHANG die D magic ok quiet Q a 0x... k 0x...`, one `CHANG_F die D <field> <v>`
+                per field of the layout, and `CHANG_PHASE die D <P_name> sweep <SWPH name>`
+              and exits 0; a missing magic (a card without the hang word, or a wrong base)
+              prints `CHANG_FAIL die D ...` and exits 3.  --halfwords H0,...,H9 decodes ten
+              halfwords given on the command line instead (no broker).
   util-clear  writes UTIL_CLR (0x48): zeroes every counter. Counters ACCUMULATE across
               jobs until this or reset (rtl/matvec_int4_desc_axi.vhd, register map).  On a
               split-on card it clears the job-cycle counter (the only one built).
@@ -82,6 +96,76 @@ SEAM_TBL_LEN = 0xE000 + 0x50  # descriptors, END_TOKEN included
 SEAM_STEPS_ISS = 0xE000 + 0x7C  # job issues since GO; a clean token reads TBL_LEN - 1
 SEAM_ISSUE_CYC = 0xE000 + 0x80  # CYCLES at the most recent issue
 ENG_CYCLES = ENG_CTL_BASE + 0x34  # the last A job's S_WAIT window, clk_core, cleared per A GO
+SEAM_CAPS_EMBD = 0xE000 + 0x0C  # CAPS_EMBD in [15:0] (rtl/fk33_seam.vhd A_CAPS_EMBD)
+SEAM_WIN_SEL = 0xE000 + 0x58
+SEAM_WIN_ADDR = 0xE000 + 0x5C
+SEAM_WIN_DATA = 0xE000 + 0x60
+W_XOUT = 3                      # rtl/fk33_seam.vhd: window 3 reads R_X through hr_*
+
+# ---- THE C HANG WORD (entity c_hang_tap, rtl/attn_block.vhd) -------------------------------------
+# A COPY of the `@layout` table in rtl/attn_block.vhd's c_hang_tap header, which is the one
+# definition; hw/jc/host/test_jc_seam.py parses that table and refuses this copy if it differs.
+# (word, bit_hi, bit_lo, name).  Halfword 0 is the magic, 1 the quiet count, 2..5 word A, 6..9 K.
+C_HANG_MAGIC = 0xC0DB
+C_HANG_N = 10
+C_HANG_FIELDS = [
+    ("A", 3, 0, "sw_code"), ("A", 4, 4, "is_byp"), ("A", 5, 5, "ar_prdy"), ("A", 6, 6, "ar_scv"),
+    ("A", 7, 7, "sq_busy"), ("A", 8, 8, "ar_pvv"), ("A", 14, 9, "ph"), ("A", 15, 15, "sq_hdrv"),
+    ("A", 16, 16, "pk_en"), ("A", 17, 17, "pk_got"), ("A", 18, 18, "pk_pend"),
+    ("A", 19, 19, "pk_act"), ("A", 20, 20, "pv_en"), ("A", 21, 21, "pv_got"),
+    ("A", 22, 22, "se_rdy"), ("A", 23, 23, "se_sent"), ("A", 24, 24, "last_p"),
+    ("A", 25, 25, "kr_rdy"), ("A", 26, 26, "vr_rdy"), ("A", 27, 27, "kv_wr_idle"),
+    ("A", 30, 28, "kvh"), ("A", 47, 32, "pos_i"), ("A", 52, 48, "pk_cnt"), ("A", 57, 53, "pv_cnt"),
+    ("K", 0, 0, "flushing"), ("K", 1, 1, "err_cfg"), ("K", 2, 2, "err_w"), ("K", 8, 3, "w_outst"),
+    ("K", 13, 10, "k_outst"), ("K", 14, 14, "k_arv"), ("K", 15, 15, "k_run_v"),
+    ("K", 16, 16, "k_halted"), ("K", 17, 17, "k_arready"), ("K", 18, 18, "k_rvalid"),
+    ("K", 19, 19, "k_err"), ("K", 20, 20, "k_hit"), ("K", 36, 21, "k_c_max"),
+    ("K", 40, 37, "v_outst"), ("K", 41, 41, "v_arv"), ("K", 42, 42, "v_run_v"),
+    ("K", 43, 43, "v_halted"), ("K", 44, 44, "v_arready"), ("K", 45, 45, "v_rvalid"),
+    ("K", 46, 46, "v_err"), ("K", 47, 47, "v_hit"), ("K", 63, 48, "v_c_max"),
+]
+# attn_block's ph_t, in declaration order (the `ph` field is ph_t'pos); checked against the RTL
+# by hw/jc/host/test_jc_seam.py
+C_PH_NAMES = ["P_IDLE", "P_KLOAD", "P_NORMGO", "P_NORMW", "P_ROPEGO", "P_ROPEW", "P_KQGO",
+              "P_KQW", "P_VQGO", "P_VQW", "P_WREC", "P_QN", "P_SWGO", "P_RECK", "P_HDR",
+              "P_SCORE", "P_SCW", "P_EPW", "P_RSPASS", "P_RSACK", "P_RECV", "P_PV", "P_POSN",
+              "P_SFW", "P_RCP", "P_RCW", "P_GATEGO", "P_GAT1", "P_GAT2", "P_GAT3", "P_GAT4",
+              "P_GATEW", "P_GN", "P_HN", "P_EMITGO", "P_EMITW", "P_DONE"]
+# attn_block's SWPH_* codes (the sw_code field)
+C_SWPH = {0: "NONE", 1: "RECK", 2: "HDR", 3: "SCORE", 4: "SCW", 5: "EPW", 6: "RSPASS",
+          7: "RSACK", 8: "RECV", 9: "PV", 10: "POSN"}
+
+
+def decode_chang(hws):
+    """Ten 16-bit halfwords (any int; masked) -> (ok, quiet, a, k, {field: value}).  ok is
+    False when halfword 0 is not the magic: the caller must not trust the rest."""
+    if len(hws) != C_HANG_N:
+        raise ValueError("the C hang word is %d halfwords, got %d" % (C_HANG_N, len(hws)))
+    h = [x & 0xFFFF for x in hws]
+    a = sum(h[2 + i] << (16 * i) for i in range(4))
+    k = sum(h[6 + i] << (16 * i) for i in range(4))
+    words = {"A": a, "K": k}
+    f = {n: (words[w] >> lo) & ((1 << (hi - lo + 1)) - 1) for w, hi, lo, n in C_HANG_FIELDS}
+    return h[0] == C_HANG_MAGIC, h[1], a, k, f
+
+
+def print_chang(die, hws):
+    ok, quiet, a, k, f = decode_chang(hws)
+    if not ok:
+        print("CHANG_FAIL die %s halfword 0 reads 0x%04x, not the magic 0x%04x: no C hang word "
+              "at CAPS_EMBD (a card built without JC_C_LEVERS=1, or a different base)"
+              % (die, hws[0] & 0xFFFF, C_HANG_MAGIC))
+        return 3
+    print("CHANG die %s magic ok quiet %d%s a 0x%016x k 0x%016x"
+          % (die, quiet, " (saturated)" if quiet == 0xFFFF else "", a, k))
+    for _, _, _, n in C_HANG_FIELDS:
+        print("CHANG_F die %s %s %d" % (die, n, f[n]))
+    ph = f["ph"]
+    print("CHANG_PHASE die %s %s sweep %s kr_pos %d"
+          % (die, C_PH_NAMES[ph] if ph < len(C_PH_NAMES) else "INVALID_%d" % ph,
+             C_SWPH.get(f["sw_code"], "INVALID_%d" % f["sw_code"]),
+             f["pos_i"] + f["pk_act"]))
+    return 0
 IMGLOCK_BYTES = 512
 
 
@@ -296,11 +380,38 @@ def cmd_brk(a):
     return 0
 
 
+def cmd_chang(a):
+    if a.halfwords:
+        return print_chang(a.die or "-", [int(x, 0) for x in a.halfwords.split(",")])
+    if not a.sock or not a.die:
+        raise ValueError("chang needs --sock and --die (or --halfwords)")
+    b = Broker(a.sock)
+    try:
+        base = b.rd32(a.die, SEAM_CAPS_EMBD) & 0xFFFF
+        sel0, addr0 = b.rd32(a.die, SEAM_WIN_SEL), b.rd32(a.die, SEAM_WIN_ADDR)
+        b.wr32(a.die, SEAM_WIN_SEL, W_XOUT)
+        b.wr32(a.die, SEAM_WIN_ADDR, base)
+        try:
+            hws = [b.rd32(a.die, SEAM_WIN_DATA) for _ in range(C_HANG_N)]
+        finally:
+            b.wr32(a.die, SEAM_WIN_SEL, sel0)
+            b.wr32(a.die, SEAM_WIN_ADDR, addr0)
+    finally:
+        b.close()
+    print("CHANG_BASE die %s caps_embd %d" % (a.die, base))
+    return print_chang(a.die, hws)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("status"); p.add_argument("--sock", required=True)
     p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("chang")
+    p.add_argument("--sock", default=None)
+    p.add_argument("--die", default=None, choices=["A", "B"])
+    p.add_argument("--halfwords", default=None, help="ten halfwords H0,..,H9 to decode offline")
+    p.set_defaults(fn=cmd_chang)
     for name, fn in (("seam", cmd_seam), ("util", cmd_util), ("util-clear", cmd_util_clear),
                      ("brk", cmd_brk)):
         p = sub.add_parser(name)

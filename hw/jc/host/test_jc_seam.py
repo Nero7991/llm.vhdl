@@ -200,3 +200,118 @@ def test_brk_rejects_a_stale_or_failed_row():
     regs.update({0xE018: 5, 0xE07C: 3})
     r, _ = _brk(regs, 7)
     assert r.returncode == 3 and "steps_iss 3 != n 7" in r.stdout and "not done-without-err" in r.stdout
+
+
+# ---- 2026-12-08 (c-levers): the C hang word ---------------------------------------------------
+import re
+REPO = os.path.join(HERE, "..", "..", "..")
+BLK = os.path.join(REPO, "rtl", "attn_block.vhd")
+sys.path.insert(0, HERE)
+import jc_seam as S
+
+
+def _rtl_layout(text=None):
+    """entity c_hang_tap's `@layout` table in rtl/attn_block.vhd, the one definition."""
+    t = text or open(BLK).read()
+    m = re.search(r"^-- @layout begin.*?\n(.*?)^-- @layout end", t, re.S | re.M)
+    out = []
+    for line in m.group(1).splitlines():
+        f = line[2:].split()
+        if len(f) >= 4:
+            out.append((f[0], int(f[1]), int(f[2]), f[3]))
+    return out
+
+
+def test_chang_layout_copy_is_the_rtl_table():
+    assert S.C_HANG_FIELDS == _rtl_layout()
+    # no field overlaps another, every field inside its 64-bit word
+    for w in "AK":
+        used = 0
+        for ww, hi, lo, n in S.C_HANG_FIELDS:
+            if ww != w:
+                continue
+            m = ((1 << (hi - lo + 1)) - 1) << lo
+            assert hi < 64 and not used & m, n
+            used |= m
+
+
+def test_chang_layout_teeth_a_moved_field_in_the_rtl_table_is_refused():
+    t = open(BLK).read()
+    assert t.count("--   A 16 16 pk_en ") == 1
+    assert _rtl_layout(t.replace("--   A 16 16 pk_en ", "--   A 17 17 pk_en ")) != S.C_HANG_FIELDS
+
+
+def test_chang_phase_names_and_sweep_codes_are_attn_blocks():
+    t = open(BLK).read()
+    m = re.search(r"type ph_t is \((.*?)\);", t, re.S)
+    assert S.C_PH_NAMES == [n.strip() for n in m.group(1).replace("\n", " ").split(",")]
+    codes = dict((int(v, 16), n) for n, v in re.findall(
+        r'constant SWPH_(\w+)\s*:\s*swph_t\s*:=\s*x"([0-9A-F])";', t))
+    assert S.C_SWPH == codes and len(codes) == 11
+    # the field is 6 bits wide and every phase fits
+    ph = [f for f in S.C_HANG_FIELDS if f[3] == "ph"][0]
+    assert len(S.C_PH_NAMES) <= 1 << (ph[1] - ph[2] + 1)
+
+
+def _split(a, k, quiet=7):
+    return [S.C_HANG_MAGIC, quiet] + [(a >> (16 * i)) & 0xFFFF for i in range(4)] \
+        + [(k >> (16 * i)) & 0xFFFF for i in range(4)]
+
+
+def test_chang_decodes_words_the_rtl_produced():
+    # the oracle: real dbg_hang / dbg_kv words from a GHDL run, each beside the source signals
+    # GHDL's VCD writer dumped (hw/jc/host/fixtures/chang_spse_samples.json)
+    fx = json.load(open(os.path.join(HERE, "fixtures", "chang_spse_samples.json")))
+    assert len(fx["samples"]) >= 8
+    moved = set()
+    for s in fx["samples"]:
+        ok, quiet, a, k, f = S.decode_chang(_split(int(s["a"], 16), int(s["k"], 16)))
+        assert ok and quiet == 7
+        assert f == s["src"], {n: (f[n], s["src"][n]) for n in f if f[n] != s["src"].get(n)}
+        moved |= {n for n, v in f.items() if v}
+    for n in ("pk_en", "pk_act", "se_rdy", "se_sent", "kvh", "pos_i", "flushing", "w_outst",
+              "k_c_max", "v_c_max"):
+        assert n in moved, n
+
+
+def test_chang_decode_masks_the_seams_sign_extension_and_refuses_a_missing_magic():
+    hw = _split(0, 0)
+    sx = [x | 0xFFFF0000 if x & 0x8000 else x for x in hw]      # the seam sign-extends hr_data
+    assert S.decode_chang(sx)[0] is True
+    assert S.decode_chang([0] * 10)[0] is False
+    p = tool("chang", "--halfwords", ",".join(str(x) for x in [0] * 10))
+    assert p.returncode == 3 and "CHANG_FAIL die - halfword 0 reads 0x0000" in p.stdout
+
+
+def test_chang_offline_prints_the_phase_and_every_field():
+    a = (14 << 9) | 2 | (1 << 15) | (31 << 32) | (1 << 19)     # P_HDR, sweep HDR, sq_hdrv, pos 31, pk_act
+    p = tool("chang", "--halfwords", ",".join(hex(x) for x in _split(a, 3 << 10)))
+    assert p.returncode == 0, p.stdout
+    assert "CHANG_PHASE die - P_HDR sweep HDR kr_pos 32" in p.stdout
+    assert "CHANG_F die - k_outst 3" in p.stdout and "CHANG_F die - sq_hdrv 1" in p.stdout
+    assert p.stdout.count("CHANG_F ") == len(S.C_HANG_FIELDS)
+
+
+class ChangBroker(FakeBroker):
+    """WIN_DATA (0xE060) answers the next halfword of `hws`, sign-extended as the seam does."""
+    def __init__(s, regs, hws):
+        s.hws = list(hws)
+        FakeBroker.__init__(s, regs, {})
+
+    def answer(s, q):
+        if q.get("op") == "rd32" and q["off"] == 0xE060:
+            v = s.hws.pop(0)
+            return {"ok": True, "val": v | 0xFFFF0000 if v & 0x8000 else v}
+        return FakeBroker.answer(s, q)
+
+
+def test_chang_over_the_broker_writes_only_the_window_and_restores_it():
+    regs = dict(SEAM); regs.update({0xE058: 1, 0xE05C: 77})
+    fb = ChangBroker(regs, _split((13 << 9) | 1, 0, quiet=0xFFFF))
+    p = tool("chang", "--sock", fb.path, "--die", "A")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "CHANG_BASE die A caps_embd 5120" in p.stdout
+    assert "CHANG die A magic ok quiet 65535 (saturated)" in p.stdout
+    assert "CHANG_PHASE die A P_RECK sweep RECK" in p.stdout
+    assert fb.writes == [(0xE058, 3), (0xE05C, 5120), (0xE058, 1), (0xE05C, 77)], fb.writes
+    assert fb.hws == []
