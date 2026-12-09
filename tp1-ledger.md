@@ -2063,3 +2063,24 @@ unexpected endpoint's source named.
   exchange path (wins below ~pos 220). Gate first: tb_csweep_rate at the TP shape (N_QH 12, N_KVH 2,
   HEAD_DIM 256, KV_BLOCK 16, RD_LAT 100), arms off / both / SWEEP_PIPE+SCORE_HDR_TREE=1; under ~15% slope
   cut -> go to (b). Ruling: adopted.
+
+## 2026-12-09 jccard_clev1 on silicon (main session, autonomous)
+
+- Build: c-levers 0a587224, JC_C_LEVERS=1 (SWEEP_PIPE 1, SCORE_EARLY 0, SCORE_HDR_TREE 1, C hang word),
+  tp3h environment otherwise. WNS +0.022 clk_core, +0.058 aclk_a, +0.147 bclk, WHS +0.001, CDC unexpected 0.
+- S5 N500 input x2 PASS, then x30 PASS (REPEATS=30): every run 500 GOs, ids equal tp1b. 30 crossings of
+  pos 32 with no hang (FK33 build 21 hung 5/90 with SWEEP_PIPE+SCORE_EARLY; SCORE_EARLY is off here).
+- S7 4x4, three sweeps, last-GO cycles (MEASURED seam counter; tok/s DERIVED at 125 MHz):
+  p1 6.975/7.062/7.204M (17.66 mean) vs tp3h 6.732M (18.57); p125 7.749/8.204/8.175M; p250
+  7.576/7.881/8.251M; p375 8.403/7.760/8.174M; p500 8.016/8.319/8.024M (15.39 mean) vs tp3h 9.089M (13.75).
+  p500 id 3575 EQUAL every sweep. The position slope is nearly gone (p125..p500 flat within the scatter),
+  but there is a fixed cost (+240..470k at p1) and run-to-run scatter of about +-300k (tp3h: about +-10k).
+- Link: idle falls equal tp3h (A12 13.4-13.6/s, A14 17.0-17.9/s, others about 1/s; p2d.out), but under
+  load falls roughly double on every lane on both dies (S5 r1: 12,920 vs tp3h 5,642 with die B cooler,
+  65-69 C vs 70-75 C) and rto+failover per GO rises from about 3 to 11-18. Temperature adds on top
+  (s5r30: 11k -> 19k falls as die B went 71 -> 83 C). So the new bitstream itself raises under-load falls:
+  switching noise from the C levers' activity or a placement change near the GT quads (not determined).
+- Open: (1) the fixed cost at p1 (sim agent on branch c-fixcost measuring the levers' per-call fixed
+  term); (2) whether the extra falls cause the scatter (per-GO events are cumulative counters; the
+  last-GO cost of a fall is not isolated).
+- Results: hw/jc/card/results/jccard_clev1_2026-12-09/silicon/.

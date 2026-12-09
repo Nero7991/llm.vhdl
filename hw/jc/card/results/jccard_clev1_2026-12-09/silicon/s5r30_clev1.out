@@ -1,0 +1,159 @@
+S5 start 2026-12-09T12:22:05-07:00: tests 'input' against /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500
+TEMPS s5 before 2026-12-09T12:22:05-07:00
+TEMP die=A ts=2026-12-09T14:22:00.438-05:00 slr0=53.0272 slr1=52.3122 vrm=51 vrm_a=10.25
+TEMP die=B ts=2026-12-09T14:22:00.438-05:00 slr0=70.1401 slr1=70.109 vrm=64 vrm_a=12.25
+CTXTEST_RUN input_r1 start 12:22:58: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r1 die=A max_slr0=55.9 max_slr1=54.1 slr_from=fabric(12) vrm_max=51 vrm_a_max=16.75 vccint_min=0.848 sysmon_vccint_min=0.845 hbm_a_max=4.25 samples=12 missing=0 span_s=41 fab=12 fab_max_slr0=57.9 fab_max_slr1=56.0 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r1 die=B max_slr0=74.0 max_slr1=72.6 slr_from=fabric(12) vrm_max=65 vrm_a_max=20.25 vccint_min=0.848 sysmon_vccint_min=0.842 hbm_a_max=5.50 samples=12 missing=0 span_s=41 fab=12 fab_max_slr0=76.2 fab_max_slr1=74.1 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r1 end 12:23:40: rc 0, 500 GOs, 42 s, seam error 0
+input_r1: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r2 start 12:24:44: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r2 die=A max_slr0=56.3 max_slr1=54.5 slr_from=fabric(13) vrm_max=52 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.839 hbm_a_max=4.62 samples=13 missing=0 span_s=53 fab=13 fab_max_slr0=58.8 fab_max_slr1=56.9 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r2 die=B max_slr0=75.9 max_slr1=72.8 slr_from=fabric(13) vrm_max=66 vrm_a_max=19.75 vccint_min=0.848 sysmon_vccint_min=0.845 hbm_a_max=5.00 samples=13 missing=0 span_s=53 fab=13 fab_max_slr0=77.4 fab_max_slr1=75.4 fab_vccint_min=0.824 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r2 end 12:25:38: rc 0, 500 GOs, 54 s, seam error 0
+input_r2: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r3 start 12:26:19: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r3 die=A max_slr0=56.9 max_slr1=54.9 slr_from=fabric(13) vrm_max=52 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.848 hbm_a_max=4.62 samples=13 missing=0 span_s=54 fab=13 fab_max_slr0=59.7 fab_max_slr1=57.8 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r3 die=B max_slr0=76.1 max_slr1=74.6 slr_from=fabric(13) vrm_max=68 vrm_a_max=20.75 vccint_min=0.848 sysmon_vccint_min=0.833 hbm_a_max=4.88 samples=13 missing=0 span_s=54 fab=13 fab_max_slr0=78.7 fab_max_slr1=76.9 fab_vccint_min=0.822 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r3 end 12:27:14: rc 0, 500 GOs, 55 s, seam error 0
+input_r3: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r4 start 12:27:55: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r4 die=A max_slr0=57.2 max_slr1=56.1 slr_from=fabric(13) vrm_max=53 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.841 hbm_a_max=4.62 samples=13 missing=0 span_s=45 fab=13 fab_max_slr0=59.7 fab_max_slr1=57.8 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r4 die=B max_slr0=78.1 max_slr1=76.2 slr_from=fabric(13) vrm_max=69 vrm_a_max=20.25 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=5.12 samples=13 missing=0 span_s=45 fab=13 fab_max_slr0=80.2 fab_max_slr1=77.7 fab_vccint_min=0.824 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r4 end 12:28:41: rc 0, 500 GOs, 46 s, seam error 0
+input_r4: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r5 start 12:29:32: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r5 die=A max_slr0=57.2 max_slr1=56.8 slr_from=fabric(11) vrm_max=53 vrm_a_max=17.00 vccint_min=0.848 sysmon_vccint_min=0.851 hbm_a_max=4.25 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=60.0 fab_max_slr1=58.5 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r5 die=B max_slr0=78.0 max_slr1=76.0 slr_from=fabric(11) vrm_max=70 vrm_a_max=21.00 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=5.38 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=81.2 fab_max_slr1=78.4 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r5 end 12:30:16: rc 0, 500 GOs, 44 s, seam error 0
+input_r5: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r6 start 12:31:07: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r6 die=A max_slr0=58.2 max_slr1=55.9 slr_from=fabric(9) vrm_max=53 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=4.38 samples=9 missing=0 span_s=43 fab=9 fab_max_slr0=60.1 fab_max_slr1=58.6 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r6 die=B max_slr0=78.7 max_slr1=77.0 slr_from=fabric(9) vrm_max=70 vrm_a_max=21.25 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=4.38 samples=9 missing=0 span_s=43 fab=9 fab_max_slr0=81.9 fab_max_slr1=79.4 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r6 end 12:31:51: rc 0, 500 GOs, 44 s, seam error 0
+input_r6: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r7 start 12:32:34: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r7 die=A max_slr0=59.1 max_slr1=56.5 slr_from=fabric(12) vrm_max=54 vrm_a_max=19.25 vccint_min=0.848 sysmon_vccint_min=0.841 hbm_a_max=7.00 samples=12 missing=0 span_s=54 fab=12 fab_max_slr0=60.6 fab_max_slr1=58.8 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r7 die=B max_slr0=79.6 max_slr1=77.3 slr_from=fabric(12) vrm_max=70 vrm_a_max=21.25 vccint_min=0.848 sysmon_vccint_min=0.834 hbm_a_max=5.50 samples=12 missing=0 span_s=54 fab=12 fab_max_slr0=82.5 fab_max_slr1=80.3 fab_vccint_min=0.825 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r7 end 12:33:29: rc 0, 500 GOs, 55 s, seam error 0
+input_r7: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r8 start 12:34:33: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r8 die=A max_slr0=57.8 max_slr1=56.6 slr_from=fabric(11) vrm_max=53 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.851 hbm_a_max=4.50 samples=11 missing=0 span_s=42 fab=11 fab_max_slr0=60.3 fab_max_slr1=58.4 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r8 die=B max_slr0=80.7 max_slr1=78.4 slr_from=fabric(11) vrm_max=71 vrm_a_max=21.75 vccint_min=0.848 sysmon_vccint_min=0.835 hbm_a_max=5.62 samples=11 missing=0 span_s=42 fab=11 fab_max_slr0=82.5 fab_max_slr1=80.0 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r8 end 12:35:16: rc 0, 500 GOs, 43 s, seam error 0
+input_r8: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r9 start 12:35:57: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r9 die=A max_slr0=58.5 max_slr1=56.3 slr_from=fabric(11) vrm_max=54 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.851 hbm_a_max=4.38 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=60.6 fab_max_slr1=58.9 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r9 die=B max_slr0=81.5 max_slr1=79.0 slr_from=fabric(11) vrm_max=72 vrm_a_max=21.75 vccint_min=0.848 sysmon_vccint_min=0.841 hbm_a_max=5.00 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=83.4 fab_max_slr1=81.0 fab_vccint_min=0.822 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r9 end 12:36:41: rc 0, 500 GOs, 44 s, seam error 0
+input_r9: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r10 start 12:37:22: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r10 die=A max_slr0=59.0 max_slr1=57.1 slr_from=fabric(11) vrm_max=54 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.840 hbm_a_max=4.50 samples=11 missing=0 span_s=44 fab=11 fab_max_slr0=60.9 fab_max_slr1=59.2 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r10 die=B max_slr0=81.4 max_slr1=80.2 slr_from=fabric(11) vrm_max=72 vrm_a_max=21.25 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=5.00 samples=11 missing=0 span_s=44 fab=11 fab_max_slr0=84.4 fab_max_slr1=81.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r10 end 12:38:06: rc 0, 500 GOs, 44 s, seam error 0
+input_r10: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r11 start 12:38:59: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r11 die=A max_slr0=59.0 max_slr1=56.9 slr_from=fabric(11) vrm_max=54 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=4.50 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=61.3 fab_max_slr1=59.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r11 die=B max_slr0=83.1 max_slr1=80.3 slr_from=fabric(11) vrm_max=73 vrm_a_max=22.00 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=5.00 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=85.0 fab_max_slr1=81.8 fab_vccint_min=0.823 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r11 end 12:39:43: rc 0, 500 GOs, 44 s, seam error 0
+input_r11: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r12 start 12:40:23: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r12 die=A max_slr0=58.9 max_slr1=56.3 slr_from=fabric(13) vrm_max=54 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.850 hbm_a_max=4.88 samples=13 missing=0 span_s=51 fab=13 fab_max_slr0=61.4 fab_max_slr1=59.2 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r12 die=B max_slr0=82.6 max_slr1=80.6 slr_from=fabric(13) vrm_max=73 vrm_a_max=24.00 vccint_min=0.848 sysmon_vccint_min=0.833 hbm_a_max=5.38 samples=13 missing=0 span_s=51 fab=13 fab_max_slr0=85.5 fab_max_slr1=82.7 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r12 end 12:41:16: rc 0, 500 GOs, 53 s, seam error 0
+input_r12: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r13 start 12:41:57: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r13 die=A max_slr0=59.0 max_slr1=57.7 slr_from=fabric(11) vrm_max=54 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=4.25 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=61.1 fab_max_slr1=59.5 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r13 die=B max_slr0=84.0 max_slr1=80.9 slr_from=fabric(11) vrm_max=73 vrm_a_max=22.00 vccint_min=0.848 sysmon_vccint_min=0.835 hbm_a_max=5.38 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=85.8 fab_max_slr1=83.0 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r13 end 12:42:41: rc 0, 500 GOs, 44 s, seam error 0
+input_r13: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r14 start 12:43:28: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r14 die=A max_slr0=59.0 max_slr1=57.2 slr_from=fabric(13) vrm_max=54 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.841 hbm_a_max=4.38 samples=13 missing=0 span_s=43 fab=13 fab_max_slr0=61.4 fab_max_slr1=59.3 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r14 die=B max_slr0=84.0 max_slr1=80.4 slr_from=fabric(13) vrm_max=73 vrm_a_max=22.00 vccint_min=0.848 sysmon_vccint_min=0.844 hbm_a_max=5.50 samples=13 missing=0 span_s=43 fab=13 fab_max_slr0=86.2 fab_max_slr1=83.1 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r14 end 12:44:12: rc 0, 500 GOs, 44 s, seam error 0
+input_r14: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r15 start 12:44:53: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r15 die=A max_slr0=59.5 max_slr1=57.5 slr_from=fabric(11) vrm_max=55 vrm_a_max=18.50 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=4.50 samples=11 missing=0 span_s=44 fab=11 fab_max_slr0=61.2 fab_max_slr1=59.6 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r15 die=B max_slr0=84.0 max_slr1=81.1 slr_from=fabric(11) vrm_max=74 vrm_a_max=22.50 vccint_min=0.848 sysmon_vccint_min=0.844 hbm_a_max=5.00 samples=11 missing=0 span_s=44 fab=11 fab_max_slr0=86.8 fab_max_slr1=83.6 fab_vccint_min=0.824 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r15 end 12:45:37: rc 0, 500 GOs, 44 s, seam error 0
+input_r15: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r16 start 12:46:18: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r16 die=A max_slr0=59.5 max_slr1=58.4 slr_from=fabric(14) vrm_max=55 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.839 hbm_a_max=4.50 samples=14 missing=0 span_s=55 fab=14 fab_max_slr0=61.3 fab_max_slr1=59.5 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r16 die=B max_slr0=85.6 max_slr1=81.8 slr_from=fabric(14) vrm_max=74 vrm_a_max=21.75 vccint_min=0.848 sysmon_vccint_min=0.843 hbm_a_max=5.50 samples=14 missing=0 span_s=55 fab=14 fab_max_slr0=87.1 fab_max_slr1=84.1 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r16 end 12:47:14: rc 0, 500 GOs, 56 s, seam error 0
+input_r16: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r17 start 12:48:06: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r17 die=A max_slr0=58.7 max_slr1=56.9 slr_from=fabric(12) vrm_max=54 vrm_a_max=20.00 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=7.00 samples=12 missing=0 span_s=56 fab=12 fab_max_slr0=60.5 fab_max_slr1=59.0 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r17 die=B max_slr0=83.5 max_slr1=81.2 slr_from=fabric(12) vrm_max=73 vrm_a_max=22.75 vccint_min=0.848 sysmon_vccint_min=0.847 hbm_a_max=5.88 samples=12 missing=0 span_s=56 fab=12 fab_max_slr0=86.1 fab_max_slr1=83.4 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r17 end 12:49:02: rc 0, 500 GOs, 56 s, seam error 0
+input_r17: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r18 start 12:49:43: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r18 die=A max_slr0=59.1 max_slr1=57.9 slr_from=fabric(13) vrm_max=54 vrm_a_max=17.00 vccint_min=0.848 sysmon_vccint_min=0.849 hbm_a_max=4.12 samples=13 missing=0 span_s=45 fab=13 fab_max_slr0=61.2 fab_max_slr1=59.4 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r18 die=B max_slr0=84.8 max_slr1=81.8 slr_from=fabric(13) vrm_max=74 vrm_a_max=25.00 vccint_min=0.848 sysmon_vccint_min=0.845 hbm_a_max=6.50 samples=13 missing=0 span_s=45 fab=13 fab_max_slr0=86.7 fab_max_slr1=83.7 fab_vccint_min=0.820 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r18 end 12:50:28: rc 0, 500 GOs, 45 s, seam error 0
+input_r18: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r19 start 12:51:10: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r19 die=A max_slr0=59.3 max_slr1=57.3 slr_from=fabric(11) vrm_max=54 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=4.50 samples=11 missing=0 span_s=45 fab=11 fab_max_slr0=61.1 fab_max_slr1=59.3 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r19 die=B max_slr0=85.1 max_slr1=82.1 slr_from=fabric(11) vrm_max=74 vrm_a_max=21.75 vccint_min=0.848 sysmon_vccint_min=0.847 hbm_a_max=5.25 samples=11 missing=0 span_s=45 fab=11 fab_max_slr0=87.1 fab_max_slr1=84.2 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r19 end 12:51:56: rc 0, 500 GOs, 46 s, seam error 0
+input_r19: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r20 start 12:52:36: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r20 die=A max_slr0=59.2 max_slr1=57.0 slr_from=fabric(9) vrm_max=55 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=3.62 samples=9 missing=0 span_s=58 fab=9 fab_max_slr0=61.2 fab_max_slr1=59.5 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r20 die=B max_slr0=84.6 max_slr1=81.8 slr_from=fabric(9) vrm_max=74 vrm_a_max=20.75 vccint_min=0.848 sysmon_vccint_min=0.842 hbm_a_max=3.88 samples=9 missing=0 span_s=58 fab=9 fab_max_slr0=87.6 fab_max_slr1=84.9 fab_vccint_min=0.824 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r20 end 12:53:35: rc 0, 500 GOs, 59 s, seam error 0
+input_r20: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r21 start 12:54:24: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r21 die=A max_slr0=59.0 max_slr1=58.1 slr_from=fabric(11) vrm_max=54 vrm_a_max=18.00 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=5.50 samples=11 missing=0 span_s=45 fab=11 fab_max_slr0=60.9 fab_max_slr1=59.6 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r21 die=B max_slr0=85.7 max_slr1=82.6 slr_from=fabric(11) vrm_max=74 vrm_a_max=25.75 vccint_min=0.848 sysmon_vccint_min=0.840 hbm_a_max=5.38 samples=11 missing=0 span_s=45 fab=11 fab_max_slr0=87.3 fab_max_slr1=84.1 fab_vccint_min=0.820 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r21 end 12:55:21: rc 0, 500 GOs, 57 s, seam error 0
+input_r21: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r22 start 12:56:02: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r22 die=A max_slr0=58.7 max_slr1=57.6 slr_from=fabric(11) vrm_max=54 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.848 hbm_a_max=4.00 samples=11 missing=0 span_s=51 fab=11 fab_max_slr0=60.9 fab_max_slr1=59.5 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r22 die=B max_slr0=84.2 max_slr1=80.9 slr_from=fabric(11) vrm_max=73 vrm_a_max=25.25 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=7.38 samples=11 missing=0 span_s=51 fab=11 fab_max_slr0=87.5 fab_max_slr1=84.2 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r22 end 12:56:53: rc 0, 500 GOs, 51 s, seam error 0
+input_r22: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r23 start 12:57:45: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r23 die=A max_slr0=58.4 max_slr1=56.7 slr_from=fabric(13) vrm_max=54 vrm_a_max=17.25 vccint_min=0.848 sysmon_vccint_min=0.834 hbm_a_max=4.50 samples=13 missing=0 span_s=44 fab=13 fab_max_slr0=60.7 fab_max_slr1=59.2 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r23 die=B max_slr0=84.2 max_slr1=82.0 slr_from=fabric(13) vrm_max=74 vrm_a_max=21.75 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=5.12 samples=13 missing=0 span_s=44 fab=13 fab_max_slr0=87.2 fab_max_slr1=84.4 fab_vccint_min=0.824 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r23 end 12:58:29: rc 0, 500 GOs, 44 s, seam error 0
+input_r23: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r24 start 12:59:13: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r24 die=A max_slr0=58.6 max_slr1=57.0 slr_from=fabric(11) vrm_max=54 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.850 hbm_a_max=4.25 samples=11 missing=0 span_s=67 fab=11 fab_max_slr0=61.2 fab_max_slr1=59.4 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r24 die=B max_slr0=84.1 max_slr1=82.9 slr_from=fabric(11) vrm_max=74 vrm_a_max=22.75 vccint_min=0.848 sysmon_vccint_min=0.848 hbm_a_max=4.88 samples=11 missing=0 span_s=67 fab=11 fab_max_slr0=87.5 fab_max_slr1=84.3 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r24 end 13:00:22: rc 0, 500 GOs, 69 s, seam error 0
+input_r24: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r25 start 13:01:04: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r25 die=A max_slr0=58.9 max_slr1=57.3 slr_from=fabric(14) vrm_max=54 vrm_a_max=17.25 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=4.38 samples=14 missing=0 span_s=54 fab=14 fab_max_slr0=60.7 fab_max_slr1=59.2 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r25 die=B max_slr0=84.8 max_slr1=81.5 slr_from=fabric(14) vrm_max=73 vrm_a_max=22.00 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=4.75 samples=14 missing=0 span_s=54 fab=14 fab_max_slr0=86.9 fab_max_slr1=84.2 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r25 end 13:01:59: rc 0, 500 GOs, 55 s, seam error 0
+input_r25: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r26 start 13:02:41: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r26 die=A max_slr0=59.2 max_slr1=57.3 slr_from=fabric(11) vrm_max=54 vrm_a_max=17.00 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=3.75 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=61.0 fab_max_slr1=59.4 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r26 die=B max_slr0=85.1 max_slr1=81.8 slr_from=fabric(11) vrm_max=74 vrm_a_max=22.00 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=5.62 samples=11 missing=0 span_s=43 fab=11 fab_max_slr0=87.4 fab_max_slr1=84.5 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r26 end 13:03:24: rc 0, 500 GOs, 43 s, seam error 0
+input_r26: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r27 start 13:04:17: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r27 die=A max_slr0=58.4 max_slr1=57.2 slr_from=fabric(9) vrm_max=54 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.842 hbm_a_max=4.62 samples=9 missing=0 span_s=62 fab=9 fab_max_slr0=61.1 fab_max_slr1=59.6 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r27 die=B max_slr0=84.3 max_slr1=81.4 slr_from=fabric(9) vrm_max=75 vrm_a_max=23.00 vccint_min=0.848 sysmon_vccint_min=0.848 hbm_a_max=5.25 samples=9 missing=0 span_s=62 fab=9 fab_max_slr0=87.3 fab_max_slr1=84.6 fab_vccint_min=0.820 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r27 end 13:05:20: rc 0, 500 GOs, 63 s, seam error 0
+input_r27: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r28 start 13:06:01: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r28 die=A max_slr0=58.9 max_slr1=57.3 slr_from=fabric(12) vrm_max=54 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.852 hbm_a_max=4.38 samples=12 missing=0 span_s=54 fab=12 fab_max_slr0=61.3 fab_max_slr1=59.4 fab_vccint_min=0.827 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r28 die=B max_slr0=84.9 max_slr1=81.8 slr_from=fabric(12) vrm_max=74 vrm_a_max=22.25 vccint_min=0.848 sysmon_vccint_min=0.843 hbm_a_max=5.50 samples=12 missing=0 span_s=54 fab=12 fab_max_slr0=87.4 fab_max_slr1=84.3 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r28 end 13:06:56: rc 0, 500 GOs, 55 s, seam error 0
+input_r28: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r29 start 13:07:48: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r29 die=A max_slr0=58.3 max_slr1=57.2 slr_from=fabric(13) vrm_max=54 vrm_a_max=17.00 vccint_min=0.848 sysmon_vccint_min=0.844 hbm_a_max=4.25 samples=13 missing=0 span_s=43 fab=13 fab_max_slr0=61.1 fab_max_slr1=59.1 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r29 die=B max_slr0=85.5 max_slr1=82.0 slr_from=fabric(13) vrm_max=74 vrm_a_max=23.25 vccint_min=0.848 sysmon_vccint_min=0.836 hbm_a_max=4.88 samples=13 missing=0 span_s=43 fab=13 fab_max_slr0=87.1 fab_max_slr1=84.2 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r29 end 13:08:32: rc 0, 500 GOs, 44 s, seam error 0
+input_r29: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r30 start 13:09:13: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r30 die=A max_slr0=59.4 max_slr1=57.8 slr_from=fabric(13) vrm_max=54 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=4.50 samples=13 missing=0 span_s=43 fab=13 fab_max_slr0=60.9 fab_max_slr1=59.3 fab_vccint_min=0.825 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r30 die=B max_slr0=85.4 max_slr1=82.5 slr_from=fabric(13) vrm_max=74 vrm_a_max=22.00 vccint_min=0.848 sysmon_vccint_min=0.843 hbm_a_max=7.25 samples=13 missing=0 span_s=43 fab=13 fab_max_slr0=87.6 fab_max_slr1=84.6 fab_vccint_min=0.823 fab_ot=0 fab_alarm=1
+CTXTEST_RUN input_r30 end 13:09:57: rc 0, 500 GOs, 44 s, seam error 0
+input_r30: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_PASS mode pair dies A B N 500 SHORT repeats 30 tests 'input': every run reached 500 GOs with no die error, ids identical across runs and equal to the reference /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500 (tp3)
+TEMPS s5 after 2026-12-09T13:09:57-07:00
+TEMP die=A ts=2026-12-09T15:09:56.279-05:00 slr0=57.3171 slr1=56.913 vrm=54 vrm_a=11.25
+TEMP die=B ts=2026-12-09T15:09:56.279-05:00 slr0=82.9165 slr1=81.9373 vrm=74 vrm_a=14.75
+S5_PASS 2026-12-09T13:09:57-07:00 tests 'input' x2 equal to /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500; counter pages /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/s5r30/n500/*.tp3.json (S6 reads them)

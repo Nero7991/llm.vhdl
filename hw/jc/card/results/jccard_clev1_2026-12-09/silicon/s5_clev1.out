@@ -1,0 +1,19 @@
+S5 start 2026-12-09T12:17:37-07:00: tests 'input' against /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500
+TEMPS s5 before 2026-12-09T12:17:37-07:00
+TEMP die=A ts=2026-12-09T14:17:33.739-05:00 slr0=49.7787 slr1=48.5819 vrm=47 vrm_a=11
+TEMP die=B ts=2026-12-09T14:17:33.739-05:00 slr0=66.8139 slr1=64.9643 vrm=60 vrm_a=11.75
+CTXTEST_RUN input_r1 start 12:18:41: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r1 die=A max_slr0=53.8 max_slr1=52.0 slr_from=fabric(11) vrm_max=49 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=4.50 samples=11 missing=0 span_s=42 fab=11 fab_max_slr0=56.2 fab_max_slr1=54.5 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r1 die=B max_slr0=71.2 max_slr1=68.9 slr_from=fabric(11) vrm_max=63 vrm_a_max=19.75 vccint_min=0.848 sysmon_vccint_min=0.838 hbm_a_max=4.50 samples=11 missing=0 span_s=42 fab=11 fab_max_slr0=73.5 fab_max_slr1=71.2 fab_vccint_min=0.820 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r1 end 12:19:24: rc 0, 500 GOs, 43 s, seam error 0
+input_r1: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_RUN input_r2 start 12:20:05: prompt 500 ids, max-new 1, want 500 GOs
+CTXTEST_TEMP run=input_r2 die=A max_slr0=55.1 max_slr1=54.7 slr_from=fabric(12) vrm_max=51 vrm_a_max=17.25 vccint_min=0.848 sysmon_vccint_min=0.839 hbm_a_max=4.75 samples=12 missing=0 span_s=48 fab=12 fab_max_slr0=57.5 fab_max_slr1=55.7 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+CTXTEST_TEMP run=input_r2 die=B max_slr0=72.5 max_slr1=70.2 slr_from=fabric(12) vrm_max=65 vrm_a_max=20.25 vccint_min=0.848 sysmon_vccint_min=0.840 hbm_a_max=6.62 samples=12 missing=0 span_s=48 fab=12 fab_max_slr0=75.4 fab_max_slr1=73.1 fab_vccint_min=0.824 fab_ot=0 fab_alarm=0
+CTXTEST_RUN input_r2 end 12:20:54: rc 0, 500 GOs, 49 s, seam error 0
+input_r2: tp3 ids equal the reference (/mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500/input_r1.ids)
+CTXTEST_PASS mode pair dies A B N 500 SHORT repeats 2 tests 'input': every run reached 500 GOs with no die error, ids identical across runs and equal to the reference /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500 (tp3)
+TEMPS s5 after 2026-12-09T12:20:54-07:00
+TEMP die=A ts=2026-12-09T14:20:53.550-05:00 slr0=54.1463 slr1=52.4055 vrm=50 vrm_a=10.25
+TEMP die=B ts=2026-12-09T14:20:53.550-05:00 slr0=70.1867 slr1=70.2489 vrm=64 vrm_a=12.5
+S5_PASS 2026-12-09T12:20:54-07:00 tests 'input' x2 equal to /mnt/storage/fk33_builds/jccard_tp1b/ctxtest/n500; counter pages /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/s5/n500/*.tp3.json (S6 reads them)

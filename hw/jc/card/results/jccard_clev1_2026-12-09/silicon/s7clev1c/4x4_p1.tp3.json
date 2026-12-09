@@ -1,0 +1,1207 @@
+{
+ "counters": {
+  "A": {
+   "die": "A",
+   "div_key": {
+    "blk": 0,
+    "key": "0x00000000",
+    "pos": 0,
+    "slot": 0
+   },
+   "gen": {
+    "clk_mhz": 125,
+    "n_rx": 4,
+    "n_tx": 4,
+    "ncore": 8
+   },
+   "gt": {
+    "0": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "1": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "2": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "3": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "4": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "5": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "6": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "7": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    }
+   },
+   "id": "0x54503302",
+   "id_ok": true,
+   "lanes_from": "registers",
+   "lanes_missing": [],
+   "link": {
+    "core_rst": 0,
+    "rx_up": 240,
+    "tx_up": 255
+   },
+   "link_reads": 1,
+   "page": {
+    "argx_rx": 2,
+    "argx_tx": 2,
+    "copies": 256,
+    "epoch": 253,
+    "ex_hist": {
+     "ge10000us": 0,
+     "lt10000us": 5,
+     "lt1024us": 3,
+     "lt16us": 79,
+     "lt1us": 0,
+     "lt256us": 0,
+     "lt4us": 0,
+     "lt64us": 169
+    },
+    "ex_max": 183803,
+    "ex_max_us": 1470.424,
+    "failover": 10,
+    "fatal_key": {
+     "blk": 0,
+     "key": "0x00000000",
+     "pos": 0,
+     "slot": 0
+    },
+    "fatal_lanes": 0,
+    "fatal_rxbm": 0,
+    "fatal_txbm": 0,
+    "hb": 1530819,
+    "lag_max": 641,
+    "locks": {
+     "gtg_fell": 0,
+     "gtg_lvl": 1,
+     "qpll_fell": 0,
+     "qpll_lvl": 15
+    },
+    "magic": "0x54434c31",
+    "magic_ok": true,
+    "msg_rx": 256,
+    "msg_tx": 256,
+    "ord_err": 0,
+    "proto": 0,
+    "rto": 0,
+    "rx_diag": [
+     {
+      "core": 0,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 1,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 2,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 3,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 4,
+      "hard_err": 0,
+      "lane_up_falls": 11,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 322
+     },
+     {
+      "core": 5,
+      "hard_err": 0,
+      "lane_up_falls": 14,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 366
+     },
+     {
+      "core": 6,
+      "hard_err": 0,
+      "lane_up_falls": 49,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 2299
+     },
+     {
+      "core": 7,
+      "hard_err": 0,
+      "lane_up_falls": 60,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 2490
+     }
+    ],
+    "rx_fifo_overflow_cores": 0,
+    "rx_lanes": [
+     {
+      "ch": 12,
+      "commit": 464,
+      "core": 6,
+      "crc": 59,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 49,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 2299
+      },
+      "dn_coinc": 31,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 30,
+       "lt1000us": 10,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 231,
+      "falls": 47,
+      "lane": 0,
+      "open": 7,
+      "stale": 0
+     },
+     {
+      "ch": 14,
+      "commit": 302,
+      "core": 7,
+      "crc": 55,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 60,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 2490
+      },
+      "dn_coinc": 31,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 35,
+       "lt1000us": 12,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 317,
+      "falls": 57,
+      "lane": 1,
+      "open": 10,
+      "stale": 0
+     },
+     {
+      "ch": 8,
+      "commit": 300,
+      "core": 4,
+      "crc": 14,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 11,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 322
+      },
+      "dn_coinc": 9,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 8,
+       "lt1000us": 1,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 465,
+      "falls": 11,
+      "lane": 2,
+      "open": 2,
+      "stale": 0
+     },
+     {
+      "ch": 10,
+      "commit": 214,
+      "core": 5,
+      "crc": 16,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 14,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 366
+      },
+      "dn_coinc": 12,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 9,
+       "lt1000us": 5,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 478,
+      "falls": 15,
+      "lane": 3,
+      "open": 1,
+      "stale": 0
+     }
+    ],
+    "shape": {
+     "n_rx": 4,
+     "n_tx": 4,
+     "nck": 5,
+     "tpng": 640
+    },
+    "soak_bad": 0,
+    "soak_ok": 0,
+    "soak_tx": 0,
+    "status": {
+     "cfg_err": 0,
+     "fatal": 0,
+     "ord_err": 0,
+     "peer_abort": 0,
+     "proto_err": 0,
+     "ready": 1,
+     "role": 0,
+     "running": 1,
+     "soak": 0,
+     "soak_done": 0,
+     "tx_idle": 1,
+     "wrap_err": 0
+    },
+    "third_cu": 0,
+    "tx_lanes": [
+     {
+      "acks": 609619,
+      "ch": 0,
+      "core": 0,
+      "data": 595,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 588210,
+      "lane": 0,
+      "resent": 2061
+     },
+     {
+      "acks": 656179,
+      "ch": 2,
+      "core": 1,
+      "data": 382,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 636692,
+      "lane": 1,
+      "resent": 2184
+     },
+     {
+      "acks": 701921,
+      "ch": 4,
+      "core": 2,
+      "data": 165,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 681866,
+      "lane": 2,
+      "resent": 2282
+     },
+     {
+      "acks": 746750,
+      "ch": 6,
+      "core": 3,
+      "data": 138,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 725936,
+      "lane": 3,
+      "resent": 2283
+     }
+    ],
+    "version": 2,
+    "werr": 0,
+    "werr_names": []
+   },
+   "page_raw": {
+    "0": 1413696561,
+    "1": 1027,
+    "10": 183803,
+    "100": 0,
+    "101": 31,
+    "104": 57,
+    "105": 55,
+    "106": 302,
+    "107": 317,
+    "108": 0,
+    "109": 31,
+    "11": 0,
+    "112": 11,
+    "113": 14,
+    "114": 300,
+    "115": 465,
+    "116": 0,
+    "117": 9,
+    "12": 2,
+    "120": 15,
+    "121": 16,
+    "122": 214,
+    "123": 478,
+    "124": 0,
+    "125": 12,
+    "13": 2,
+    "14": 0,
+    "15": 16580608,
+    "16": 0,
+    "160": 0,
+    "161": 0,
+    "162": 0,
+    "163": 0,
+    "164": 10,
+    "165": 30,
+    "166": 0,
+    "167": 0,
+    "168": 0,
+    "169": 0,
+    "17": 641,
+    "170": 0,
+    "171": 0,
+    "172": 12,
+    "173": 35,
+    "174": 0,
+    "175": 0,
+    "176": 0,
+    "177": 0,
+    "178": 0,
+    "179": 0,
+    "18": 256,
+    "180": 1,
+    "181": 8,
+    "182": 0,
+    "183": 0,
+    "184": 0,
+    "185": 0,
+    "186": 0,
+    "187": 0,
+    "188": 5,
+    "189": 9,
+    "19": 0,
+    "190": 0,
+    "191": 0,
+    "2": 41944388,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "224": 0,
+    "225": 0,
+    "226": 0,
+    "227": 0,
+    "228": 0,
+    "229": 0,
+    "23": 134912,
+    "230": 0,
+    "231": 0,
+    "232": 0,
+    "233": 0,
+    "234": 0,
+    "235": 0,
+    "236": 0,
+    "237": 0,
+    "238": 0,
+    "239": 0,
+    "24": 0,
+    "240": 0,
+    "241": 11,
+    "242": 322,
+    "243": 0,
+    "244": 0,
+    "245": 14,
+    "246": 366,
+    "247": 0,
+    "248": 0,
+    "249": 49,
+    "25": 0,
+    "250": 2299,
+    "251": 0,
+    "252": 0,
+    "253": 60,
+    "254": 2490,
+    "255": 0,
+    "26": 79,
+    "27": 169,
+    "28": 0,
+    "29": 3,
+    "3": 0,
+    "30": 5,
+    "31": 0,
+    "32": 588210,
+    "33": 595,
+    "34": 2061,
+    "35": 609619,
+    "36": 0,
+    "37": 0,
+    "4": 1530819,
+    "40": 636692,
+    "41": 382,
+    "42": 2184,
+    "43": 656179,
+    "44": 0,
+    "45": 0,
+    "48": 681866,
+    "49": 165,
+    "5": 10,
+    "50": 2282,
+    "51": 701921,
+    "52": 0,
+    "53": 0,
+    "56": 725936,
+    "57": 138,
+    "58": 2283,
+    "59": 746750,
+    "6": 0,
+    "60": 0,
+    "61": 0,
+    "7": 0,
+    "8": 256,
+    "9": 256,
+    "96": 47,
+    "97": 59,
+    "98": 464,
+    "99": 231
+   },
+   "regs": {
+    "CORE_RST": 0,
+    "CTRL": 0,
+    "DIV_KEY": 0,
+    "EPOCH": 253,
+    "GEN": 8194116,
+    "GT0": 24,
+    "GT1": 24,
+    "GT2": 24,
+    "GT3": 24,
+    "GT4": 24,
+    "GT5": 24,
+    "GT6": 24,
+    "GT7": 24,
+    "ID": 1414542082,
+    "LINK": 61695,
+    "ROLE": 0,
+    "ROW_BASE": 0,
+    "RX_EN": 15,
+    "SOAK_N": 0,
+    "STATUS": 1027,
+    "TXPOL": 0,
+    "TX_EN": 15,
+    "T_FATAL": 12500000,
+    "T_HB": 250,
+    "T_RTO": 2500
+   },
+   "role": 0,
+   "status": {
+    "diverge": 0,
+    "err_tp": 0,
+    "fatal": 0,
+    "gtg_locked": 1,
+    "ord_err": 0,
+    "peer_abort": 0,
+    "proto_err": 0,
+    "ready": 1,
+    "running": 1,
+    "soak_done": 0,
+    "wrap_err": 0
+   },
+   "status_set": [
+    "running",
+    "ready",
+    "gtg_locked"
+   ],
+   "timers_us": {
+    "T_FATAL": 100000.0,
+    "T_HB": 2.0,
+    "T_RTO": 20.0
+   },
+   "version": 2
+  },
+  "B": {
+   "die": "B",
+   "div_key": {
+    "blk": 0,
+    "key": "0x00000000",
+    "pos": 0,
+    "slot": 0
+   },
+   "gen": {
+    "clk_mhz": 125,
+    "n_rx": 4,
+    "n_tx": 4,
+    "ncore": 8
+   },
+   "gt": {
+    "0": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "1": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "2": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "3": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "4": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "5": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "6": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    },
+    "7": {
+     "rxlpmen": 0,
+     "txdiff": 24,
+     "txpost": 0,
+     "txpre": 0
+    }
+   },
+   "id": "0x54503302",
+   "id_ok": true,
+   "lanes_from": "registers",
+   "lanes_missing": [],
+   "link": {
+    "core_rst": 0,
+    "rx_up": 15,
+    "tx_up": 255
+   },
+   "link_reads": 1,
+   "page": {
+    "argx_rx": 2,
+    "argx_tx": 2,
+    "copies": 256,
+    "epoch": 253,
+    "ex_hist": {
+     "ge10000us": 1,
+     "lt10000us": 5,
+     "lt1024us": 3,
+     "lt16us": 75,
+     "lt1us": 0,
+     "lt256us": 0,
+     "lt4us": 0,
+     "lt64us": 172
+    },
+    "ex_max": 1265869,
+    "ex_max_us": 10126.952,
+    "failover": 3,
+    "fatal_key": {
+     "blk": 0,
+     "key": "0x00000000",
+     "pos": 0,
+     "slot": 0
+    },
+    "fatal_lanes": 0,
+    "fatal_rxbm": 0,
+    "fatal_txbm": 0,
+    "hb": 6742894,
+    "lag_max": 641,
+    "locks": {
+     "gtg_fell": 0,
+     "gtg_lvl": 1,
+     "qpll_fell": 0,
+     "qpll_lvl": 15
+    },
+    "magic": "0x54434c31",
+    "magic_ok": true,
+    "msg_rx": 256,
+    "msg_tx": 256,
+    "ord_err": 0,
+    "proto": 0,
+    "rto": 18,
+    "rx_diag": [
+     {
+      "core": 0,
+      "hard_err": 0,
+      "lane_up_falls": 14,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 405
+     },
+     {
+      "core": 1,
+      "hard_err": 0,
+      "lane_up_falls": 11,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 334
+     },
+     {
+      "core": 2,
+      "hard_err": 0,
+      "lane_up_falls": 12,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 352
+     },
+     {
+      "core": 3,
+      "hard_err": 0,
+      "lane_up_falls": 14,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 387
+     },
+     {
+      "core": 4,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 5,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 6,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     },
+     {
+      "core": 7,
+      "hard_err": 0,
+      "lane_up_falls": 0,
+      "rxbuf_err": 0,
+      "soft_err_cycles": 0
+     }
+    ],
+    "rx_fifo_overflow_cores": 0,
+    "rx_lanes": [
+     {
+      "ch": 0,
+      "commit": 580,
+      "core": 0,
+      "crc": 17,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 14,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 405
+      },
+      "dn_coinc": 11,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 10,
+       "lt1000us": 4,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 276,
+      "falls": 14,
+      "lane": 0,
+      "open": 0,
+      "stale": 16551
+     },
+     {
+      "ch": 2,
+      "commit": 395,
+      "core": 1,
+      "crc": 12,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 11,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 334
+      },
+      "dn_coinc": 9,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 8,
+       "lt1000us": 3,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 955,
+      "falls": 11,
+      "lane": 1,
+      "open": 0,
+      "stale": 16551
+     },
+     {
+      "ch": 4,
+      "commit": 168,
+      "core": 2,
+      "crc": 13,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 12,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 352
+      },
+      "dn_coinc": 10,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 10,
+       "lt1000us": 2,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 484,
+      "falls": 12,
+      "lane": 2,
+      "open": 0,
+      "stale": 16551
+     },
+     {
+      "ch": 6,
+      "commit": 137,
+      "core": 3,
+      "crc": 15,
+      "diag": {
+       "hard_err": 0,
+       "lane_up_falls": 14,
+       "rxbuf_err": 0,
+       "soft_err_cycles": 387
+      },
+      "dn_coinc": 12,
+      "dn_hist": {
+       "ge100000us": 0,
+       "lt100000us": 0,
+       "lt10000us": 9,
+       "lt1000us": 5,
+       "lt100us": 0,
+       "lt16us": 0,
+       "lt1us": 0,
+       "lt4us": 0
+      },
+      "dup": 489,
+      "falls": 14,
+      "lane": 3,
+      "open": 0,
+      "stale": 16551
+     }
+    ],
+    "shape": {
+     "n_rx": 4,
+     "n_tx": 4,
+     "nck": 5,
+     "tpng": 640
+    },
+    "soak_bad": 0,
+    "soak_ok": 0,
+    "soak_tx": 0,
+    "status": {
+     "cfg_err": 0,
+     "fatal": 0,
+     "ord_err": 0,
+     "peer_abort": 0,
+     "proto_err": 0,
+     "ready": 1,
+     "role": 1,
+     "running": 1,
+     "soak": 0,
+     "soak_done": 0,
+     "tx_idle": 1,
+     "wrap_err": 0
+    },
+    "third_cu": 0,
+    "tx_lanes": [
+     {
+      "acks": 1923745,
+      "ch": 12,
+      "core": 6,
+      "data": 480,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 1902050,
+      "lane": 0,
+      "resent": 1439
+     },
+     {
+      "acks": 1970107,
+      "ch": 14,
+      "core": 7,
+      "data": 300,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 1948382,
+      "lane": 1,
+      "resent": 1537
+     },
+     {
+      "acks": 2013209,
+      "ch": 8,
+      "core": 4,
+      "data": 292,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 1996287,
+      "lane": 2,
+      "resent": 1688
+     },
+     {
+      "acks": 2060425,
+      "ch": 10,
+      "core": 5,
+      "data": 208,
+      "dn_coinc": 0,
+      "falls": 0,
+      "frames": 2031634,
+      "lane": 3,
+      "resent": 1699
+     }
+    ],
+    "version": 2,
+    "werr": 0,
+    "werr_names": []
+   },
+   "page_raw": {
+    "0": 1413696561,
+    "1": 1155,
+    "10": 1265869,
+    "100": 16551,
+    "101": 11,
+    "104": 11,
+    "105": 12,
+    "106": 395,
+    "107": 955,
+    "108": 16551,
+    "109": 9,
+    "11": 0,
+    "112": 12,
+    "113": 13,
+    "114": 168,
+    "115": 484,
+    "116": 16551,
+    "117": 10,
+    "12": 2,
+    "120": 14,
+    "121": 15,
+    "122": 137,
+    "123": 489,
+    "124": 16551,
+    "125": 12,
+    "13": 2,
+    "14": 0,
+    "15": 16580608,
+    "16": 0,
+    "160": 0,
+    "161": 0,
+    "162": 0,
+    "163": 0,
+    "164": 4,
+    "165": 10,
+    "166": 0,
+    "167": 0,
+    "168": 0,
+    "169": 0,
+    "17": 641,
+    "170": 0,
+    "171": 0,
+    "172": 3,
+    "173": 8,
+    "174": 0,
+    "175": 0,
+    "176": 0,
+    "177": 0,
+    "178": 0,
+    "179": 0,
+    "18": 256,
+    "180": 2,
+    "181": 10,
+    "182": 0,
+    "183": 0,
+    "184": 0,
+    "185": 0,
+    "186": 0,
+    "187": 0,
+    "188": 5,
+    "189": 9,
+    "19": 0,
+    "190": 0,
+    "191": 0,
+    "2": 41944388,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "224": 0,
+    "225": 14,
+    "226": 405,
+    "227": 0,
+    "228": 0,
+    "229": 11,
+    "23": 134912,
+    "230": 334,
+    "231": 0,
+    "232": 0,
+    "233": 12,
+    "234": 352,
+    "235": 0,
+    "236": 0,
+    "237": 14,
+    "238": 387,
+    "239": 0,
+    "24": 0,
+    "240": 0,
+    "241": 0,
+    "242": 0,
+    "243": 0,
+    "244": 0,
+    "245": 0,
+    "246": 0,
+    "247": 0,
+    "248": 0,
+    "249": 0,
+    "25": 0,
+    "250": 0,
+    "251": 0,
+    "252": 0,
+    "253": 0,
+    "254": 0,
+    "255": 0,
+    "26": 75,
+    "27": 172,
+    "28": 0,
+    "29": 3,
+    "3": 18,
+    "30": 5,
+    "31": 1,
+    "32": 1902050,
+    "33": 480,
+    "34": 1439,
+    "35": 1923745,
+    "36": 0,
+    "37": 0,
+    "4": 6742894,
+    "40": 1948382,
+    "41": 300,
+    "42": 1537,
+    "43": 1970107,
+    "44": 0,
+    "45": 0,
+    "48": 1996287,
+    "49": 292,
+    "5": 3,
+    "50": 1688,
+    "51": 2013209,
+    "52": 0,
+    "53": 0,
+    "56": 2031634,
+    "57": 208,
+    "58": 1699,
+    "59": 2060425,
+    "6": 0,
+    "60": 0,
+    "61": 0,
+    "7": 0,
+    "8": 256,
+    "9": 256,
+    "96": 14,
+    "97": 17,
+    "98": 580,
+    "99": 276
+   },
+   "regs": {
+    "CORE_RST": 0,
+    "CTRL": 0,
+    "DIV_KEY": 0,
+    "EPOCH": 253,
+    "GEN": 8194116,
+    "GT0": 24,
+    "GT1": 24,
+    "GT2": 24,
+    "GT3": 24,
+    "GT4": 24,
+    "GT5": 24,
+    "GT6": 24,
+    "GT7": 24,
+    "ID": 1414542082,
+    "LINK": 4095,
+    "ROLE": 1,
+    "ROW_BASE": 120960,
+    "RX_EN": 15,
+    "SOAK_N": 0,
+    "STATUS": 1027,
+    "TXPOL": 0,
+    "TX_EN": 15,
+    "T_FATAL": 12500000,
+    "T_HB": 250,
+    "T_RTO": 2500
+   },
+   "role": 1,
+   "status": {
+    "diverge": 0,
+    "err_tp": 0,
+    "fatal": 0,
+    "gtg_locked": 1,
+    "ord_err": 0,
+    "peer_abort": 0,
+    "proto_err": 0,
+    "ready": 1,
+    "running": 1,
+    "soak_done": 0,
+    "wrap_err": 0
+   },
+   "status_set": [
+    "running",
+    "ready",
+    "gtg_locked"
+   ],
+   "timers_us": {
+    "T_FATAL": 100000.0,
+    "T_HB": 2.0,
+    "T_RTO": 20.0
+   },
+   "version": 2
+  }
+ },
+ "dies": [
+  "A",
+  "B"
+ ],
+ "epoch": 253,
+ "ids": {
+  "A": 2,
+  "B": 2
+ },
+ "masks": {
+  "A": {
+   "rx_en": 15,
+   "tx_en": 15
+  },
+  "B": {
+   "rx_en": 15,
+   "tx_en": 15
+  }
+ },
+ "max_new": 2,
+ "mode": "tp3",
+ "prompt_len": 1,
+ "reasons": {
+  "A": "MAX_NEW",
+  "B": "MAX_NEW"
+ },
+ "roles": {
+  "A": 0,
+  "B": 1
+ },
+ "row_base": {
+  "A": 0,
+  "B": 120960
+ },
+ "started": true,
+ "temps": {
+  "A": {
+   "after": {
+    "slr0_temp": 54.22404041972652,
+    "slr1_temp": 52.98059802128904
+   },
+   "before": {
+    "slr0_temp": 54.876847678906245,
+    "slr1_temp": 53.275915590917975
+   },
+   "samples": 3,
+   "unavailable": null
+  },
+  "B": {
+   "after": {
+    "slr0_temp": 75.59570664287105,
+    "slr1_temp": 73.06219275605469
+   },
+   "before": {
+    "slr0_temp": 74.39889333437497,
+    "slr1_temp": 73.6528278953125
+   },
+   "samples": 3,
+   "unavailable": null
+  }
+ },
+ "temps_lines": [
+  "JCLOOP_TEMP run=s7_4x4_p1 die=A max_slr0=54.9 max_slr1=53.3 slr_from=fabric(3) vrm_max=52 vrm_a_max=11.00 vccint_min=0.848 sysmon_vccint_min=0.854 hbm_a_max=0.62 samples=3 missing=0 span_s=7 fab=3 fab_max_slr0=60.9 fab_max_slr1=59.3 fab_vccint_min=0.825 fab_ot=0 fab_alarm=0",
+  "JCLOOP_TEMP run=s7_4x4_p1 die=B max_slr0=75.6 max_slr1=73.7 slr_from=fabric(3) vrm_max=68 vrm_a_max=13.25 vccint_min=0.848 sysmon_vccint_min=0.848 hbm_a_max=1.25 samples=3 missing=0 span_s=7 fab=3 fab_max_slr0=87.6 fab_max_slr1=84.6 fab_vccint_min=0.822 fab_ot=0 fab_alarm=1"
+ ],
+ "timers_cycles": {
+  "A": {
+   "T_FATAL": 12500000,
+   "T_HB": 250,
+   "T_RTO": 2500
+  },
+  "B": {
+   "T_FATAL": 12500000,
+   "T_HB": 250,
+   "T_RTO": 2500
+  }
+ },
+ "tp_base": 196608,
+ "verdict": "JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok"
+}
