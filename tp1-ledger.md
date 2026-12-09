@@ -2049,3 +2049,10 @@ unexpected endpoint's source named.
 - CORRECTION 2026-12-08: "TP overhead ~3.4M cycles" (WORKLOG draft) compared TP at position 500 with PP
   at position ~1. PP N2 at 500 is 15.65M per token (n2a ctxtest seams), TP3 1.72x faster; real TP
   overhead over perfect halving 1.26M (range 1.09-1.50M). Attribution: docs/2026-12-08_tp3-overhead-attribution.md.
+- Position slope (s7h, 4x4, T_RTO 20, prompts = prefixes of the n500 prompt; only p500 has an oracle,
+  ref EQUAL; others ref=NONE, timing only): cycles per token per die
+    pos 1 6,732,261 (18.57 tok/s)   125 7,374,776   250 7,822,322   375 8,375,188   500 9,088,722 (13.75)
+  Fit 6.733M + 4,578 cycles/position (residuals within +-75k = run spread). The attribution predicted
+  4,384/pos; the ~0.1M excess at 500 closes most of its residual. Attention's position term is 25% of
+  the token at 500 and grows linearly: 17,408 B of KV per position per die read in 4,578 cycles
+  (~3.8 B/cycle), far below HBM: C is latency/issue-bound. Fable consulted on the next build lever.
