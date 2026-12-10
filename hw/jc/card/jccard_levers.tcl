@@ -474,6 +474,21 @@ proc jccard_xdirect_lever_checks {x text} {
                [jccard_n1_mod_check {a_io(?:__parameterized[0-9]+)?} A_X_TAP $x $text]]
 }
 
+# ---- 2026-12-10 (a-prefetch): JC_APREF_LEVERS ------------------------------------------------
+# jccard_apref_lever_checks <a 0|1> <text>: lever 2 (docs/2026-12-10_a-prefetch.md), one lever in
+# two halves that must agree (the top alone runs the wrong descriptor; the engine alone saves
+# nothing):
+#   fk33_llama_top.A_PREFETCH            a   (the card top)
+#   a_desc_adapter.PTR_SKIP              a   (the adapter that issues GO alone)
+#   matvec_int4_desc_axi.DESC_PREFETCH   a   (the engine cell's own .vds, as SHAPE_FAST)
+# jccard_n1_mod_check's rule each: under the lever >= 1 elaboration and every one bound 1; off,
+# 0 or absent (a tree before the generic existed).
+proc jccard_apref_lever_checks {a text} {
+  return [list [jccard_n1_mod_check {fk33_llama_top(?:__parameterized[0-9]+)?} A_PREFETCH $a $text] \
+               [jccard_n1_mod_check {a_desc_adapter(?:__parameterized[0-9]+)?} PTR_SKIP $a $text] \
+               [jccard_n1_mod_check {matvec_int4_desc_axi(?:__parameterized[0-9]+)?} DESC_PREFETCH $a $text]]
+}
+
 # jccard_xdirect_we_verdict <class> <list of {cell live_pins}>: {ok detail} for one memory class
 # of the x direct write-enable census.  CLAUDE.md "never mirror a region from the same write
 # port": builds 15/17 grounded every write enable of the region's own BRAMs beside a second array
@@ -585,6 +600,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     lassign $argv - x fn
     set fh [open $fn]; set text [read $fh]; close $fh
     foreach chk [jccard_xdirect_lever_checks $x $text] { puts "CHECK [join $chk { }]" }
+    exit 0
+  }
+  # `tclsh jccard_levers.tcl apref_checks <a 0|1> <file>`: one CHECK line per check (2026-12-10)
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "apref_checks"} {
+    lassign $argv - a fn
+    set fh [open $fn]; set text [read $fh]; close $fh
+    foreach chk [jccard_apref_lever_checks $a $text] { puts "CHECK [join $chk { }]" }
     exit 0
   }
   # `tclsh jccard_levers.tcl xdirect_we <class> <name:live ...>`: the census verdict (2026-12-09)

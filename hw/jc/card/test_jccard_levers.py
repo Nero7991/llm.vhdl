@@ -1157,3 +1157,85 @@ def test_xdirect_build_card_reads_the_stamp_refuses_and_censuses_under_the_lever
     assert 'if {!$ok} { lappend lever_bad "x direct write-enable census: $det" }' in t[k:j]
     assert t.index("open_run synth_1 -name synth_1") < k
     assert 'puts "JCCARD_XDIRECT_LEVERS_OK JC_XDIRECT_LEVERS=$_xd [join $xd_ok { }]"' in t
+
+
+# ---- 2026-12-10 (a-prefetch): JC_APREF_LEVERS ------------------------------------------------
+# The REAL off trace (jccard_swgw1: the card top's bind lines and the engine's
+# matvec_int4_desc_axi, no A_PREFETCH / DESC_PREFETCH generic, no a_desc_adapter in the excerpt)
+# and an on trace CONSTRUCTED from it in the real line format: A_PREFETCH after the top's
+# A_X_WIDE, one a_desc_adapter elaboration binding PTR_SKIP, DESC_PREFETCH after the engine's
+# A_X_WIDE.
+_APF_NAMES = ("fk33_llama_top.A_PREFETCH", "a_desc_adapter.PTR_SKIP",
+              "matvec_int4_desc_axi.DESC_PREFETCH")
+
+
+def _apf(tmp_path, a, text):
+    p = tmp_path / "apf.txt"
+    p.write_text(text)
+    r = subprocess.run(["tclsh", TCL, "apref_checks", str(a), str(p)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_APF_NAMES), out
+    return out
+
+
+def _apf_on_card(v="1"):
+    t = open(_REAL_N1_OFF).read()
+    xw = "\tParameter A_X_WIDE bound to: 1 - type: bool \n"
+    i = t.index("synthesizing module 'fk33_llama_top'")
+    j = t.index(xw, i) + len(xw)
+    t = t[:j] + "\tParameter A_PREFETCH bound to: %s - type: bool \n" % v + t[j:]
+    i = t.index("synthesizing module 'matvec_int4_desc_axi'")
+    j = t.index(xw, i) + len(xw)
+    t = t[:j] + "\tParameter DESC_PREFETCH bound to: %s - type: bool \n" % v + t[j:]
+    t += ("INFO: [Synth 8-638] synthesizing module 'a_desc_adapter' [/x/src/rtl/a_desc_adapter.vhd:97]\n"
+          "\tParameter ADDR_W bound to: 40 - type: integer \n"
+          "\tParameter N_JOBS bound to: 612 - type: integer \n"
+          "\tParameter EPOCH_W bound to: 4 - type: integer \n"
+          "\tParameter PTR_SKIP bound to: %s - type: bool \n" % v)
+    return t
+
+
+def test_apref_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_N1_OFF).read()
+    assert all(v[1] for v in _apf(tmp_path, 0, text).values())
+    assert not any(v[1] for v in _apf(tmp_path, 1, text).values())
+
+
+def test_apref_card_trace_passes_on_and_every_row_refuses_it_off(tmp_path):
+    on = _apf_on_card()
+    assert all(v[1] for v in _apf(tmp_path, 1, on).values())
+    assert not any(v[1] for v in _apf(tmp_path, 0, on).values())
+
+
+@pytest.mark.parametrize("old,new,row", [
+    ("\tParameter A_PREFETCH bound to: 1", "\tParameter A_PREFETCH bound to: 0",
+     "fk33_llama_top.A_PREFETCH"),
+    ("\tParameter A_PREFETCH bound to: 1 - type: bool \n", "", "fk33_llama_top.A_PREFETCH"),
+    ("\tParameter PTR_SKIP bound to: 1", "\tParameter PTR_SKIP bound to: 0",
+     "a_desc_adapter.PTR_SKIP"),
+    ("\tParameter PTR_SKIP bound to: 1 - type: bool \n", "", "a_desc_adapter.PTR_SKIP"),
+    ("\tParameter DESC_PREFETCH bound to: 1", "\tParameter DESC_PREFETCH bound to: 0",
+     "matvec_int4_desc_axi.DESC_PREFETCH"),
+    ("\tParameter DESC_PREFETCH bound to: 1 - type: bool \n", "",
+     "matvec_int4_desc_axi.DESC_PREFETCH"),
+], ids=["top_0", "top_missing", "adapter_0", "adapter_missing", "engine_0", "engine_missing"])
+def test_apref_teeth_one_wrong_line_refuses_exactly_its_row(tmp_path, old, new, row):
+    on = _apf_on_card()
+    assert on.count(old) == 1, old
+    c = _apf(tmp_path, 1, on.replace(old, new))
+    assert not c[row][1], (row, c)
+    assert all(v[1] for n, v in c.items() if n != row), c
+
+
+def test_apref_build_card_reads_the_stamp_and_refuses_before_levers_ok():
+    t = open(os.path.join(HERE, "build_card.tcl")).read()
+    assert "regexp -line {^#\\s+env\\s+JC_APREF_LEVERS\\s*=\\s*(\\S+)} $_bdlev" in t
+    i = t.index("foreach chk [jccard_apref_lever_checks $_apf $logtxt]")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers:', i)
+    assert 'lappend lever_bad "$g: want $v ($det)"' in t[i:j]
+    assert 'puts "JCCARD_APREF_LEVERS_OK JC_APREF_LEVERS=$_apf [join $apf_ok { }]"' in t

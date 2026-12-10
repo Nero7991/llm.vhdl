@@ -1,0 +1,162 @@
+{
+ "rows": [
+  {
+   "tag": "STALE",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "stale descriptor reuse: a GO that hits the shadow does not copy it (dw keeps the last job's descriptor)",
+   "old": "                dw     <= dws;\n                pf_hit <= '1';\n",
+   "new": "                pf_hit <= '1';\n",
+   "kill_re": "CAPATH_FAIL"
+  },
+  {
+   "tag": "STALE_OFF",
+   "expect": "PASS",
+   "configs": "off:-gXTAP=true -gPROG_TAP=true -gAPREF=false -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "attribution control for STALE: the same mutant with the lever off (the shadow path is unreachable)",
+   "old": "                dw     <= dws;\n                pf_hit <= '1';\n",
+   "new": "                pf_hit <= '1';\n"
+  },
+  {
+   "tag": "NOADV_EFF",
+   "expect": "PASS",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "a bare GO's own address is DESC_PTR, not DESC_PTR + 512: SURVIVES since cd98c836, because a hit is decided by the registered match (hit_q) and copies the shadow, and every bare GO in the bench hits; eff is read only on a miss",
+   "old": "                  eff := dp_next_q;\n",
+   "new": "                  eff := dptr;\n",
+   "survivor": true
+  },
+  {
+   "tag": "NOADV",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "wrong job index: DESC_PTR is not advanced on a bare GO, so the shadow is fetched for the same next address again",
+   "old": "          if dp_adv = '1' then dptr <= dp_next; end if;\n",
+   "new": "",
+   "survivor": false,
+   "kill_re": "CAPATH_FAIL"
+  },
+  {
+   "tag": "WRONGFETCH",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "wrong job index: the shadow is fetched from the running job's address but tagged as the next one",
+   "old": "                  d_base_q <= dp_next_q(ADDR_W-1 downto 0);\n",
+   "new": "                  d_base_q <= dptr(ADDR_W-1 downto 0);\n",
+   "survivor": false,
+   "kill_re": "CAPATH_FAIL"
+  },
+  {
+   "tag": "NOADV_IDX",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17 -gCHKIDX=true",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "NOADV with the engine's CHECK_JOB_INDEX on: refused as an error (ED_JOB_INDEX) before the array starts",
+   "old": "          if dp_adv = '1' then dptr <= dp_next; end if;\n",
+   "new": "",
+   "kill_re": "CAPATH_FAIL error raised"
+  },
+  {
+   "tag": "DWCLOBBER",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "the shadow fetch writes the LIVE descriptor (dw) instead of the shadow, under the running job",
+   "old": "                    dws(widx) <= d_qd((j+1)*64-1 downto j*64);\n",
+   "new": "                    dw(widx) <= d_qd((j+1)*64-1 downto j*64);\n",
+   "kill_re": "CAPATH_FAIL"
+  },
+  {
+   "tag": "SHPF",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "the shadow's shape search takes n_rows as n_cols: a job run from the shadow uses the wrong block count",
+   "old": "                    sh_cols  <= to_integer(unsigned(hi32(dws(1))));\n",
+   "new": "                    sh_cols  <= to_integer(unsigned(lo32(dws(1))));\n",
+   "kill_re": "CAPATH_FAIL"
+  },
+  {
+   "tag": "CBALL",
+   "expect": "KILLED",
+   "configs": "cbv:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17 -gVEC=capath_cbv_vec.txt",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "codebook reuse without the compare: any loaded codebook is reused (the two-codebook vectors)",
+   "old": "                  and cb_last = dw(6) & dw(5) then\n",
+   "new": "                  then\n",
+   "kill_re": "CAPATH_FAIL y job"
+  },
+  {
+   "tag": "CBALL_STD",
+   "expect": "PASS",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gSTEPS=17",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "attribution control for CBALL: the same mutant on the one-codebook vectors survives, so CBALL's kill is the two-codebook vectors' teeth",
+   "old": "                  and cb_last = dw(6) & dw(5) then\n",
+   "new": "                  then\n"
+  },
+  {
+   "tag": "INV",
+   "expect": "KILLED",
+   "configs": "tok2:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gTOKENS=2 -gSTEPS=12",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "a shadow survives a DESC_PTR write: the hit ignores dp_new, the registered match ignores the address and the kill, and the write does not drop the shadow; the second token's first job meets the first token's last shadow",
+   "patches": [
+    [
+     "              elsif DESC_PREFETCH and dp_new = '0' and hit_q = '1' then\n",
+     "              elsif DESC_PREFETCH and hit_q = '1' then\n"
+    ],
+    [
+     "          if pf_valid = '1' and pf_kill = '0' and pf_tag = dp_next_q(ADDR_W-1 downto 0) then\n",
+     "          if pf_valid = '1' then\n"
+    ],
+    [
+     "          if dp_wr = '1' then\n            pf_valid <= '0';\n            pf_kill  <= '1';\n          end if;\n",
+     ""
+    ]
+   ],
+   "kill_re": "CAPATH_FAIL"
+  },
+  {
+   "tag": "INV_COND",
+   "expect": "PASS",
+   "configs": "tok2:-gXTAP=true -gPROG_TAP=true -gAPREF=true -gTOKENS=2 -gSTEPS=12",
+   "file": "rtl/matvec_int4_desc_axi.vhd",
+   "why": "INV's first part alone (the hit ignores dp_new): the address match and the write's drop still protect, so nothing stale is used (redundant by design; a survivor)",
+   "old": "              elsif DESC_PREFETCH and dp_new = '0' and hit_q = '1' then\n",
+   "new": "              elsif DESC_PREFETCH and hit_q = '1' then\n"
+  },
+  {
+   "tag": "XEARLY",
+   "expect": "PASS",
+   "configs": "koff:-gXTAP=false -gPROG_TAP=false -gAPREF=true -gSTEPS=17",
+   "file": "rtl/fk33_llama_top.vhd",
+   "why": "start before x is ready, at the card's latencies (HBM 40, engctl 4): SURVIVES. A first reads x after its first weight beat, about 30 core cycles after the GO, and the bench's copies are 13-21 cycles (C 64/128), so the race is won by margin, not by the ordering rule. Recorded as a survivor; XEARLY_FAST is the same mutant where the margin is gone",
+   "old": "              -- a_io copies x (or keeps it); every element is in A when this rises\n              if io_xdone = '1' then\n",
+   "new": "              -- a_io copies x (or keeps it); every element is in A when this rises\n              if true then\n",
+   "kill_re": "CAPATH_FAIL",
+   "survivor": true
+  },
+  {
+   "tag": "XEARLY_FAST",
+   "expect": "PASS",
+   "configs": "koff:-gXTAP=false -gPROG_TAP=false -gAPREF=true -gSTEPS=17 -gHBM_LAT=1 -gLITE_LAT=1 -gD_EXTRA=0",
+   "file": "rtl/fk33_llama_top.vhd",
+   "why": "XEARLY with HBM and engctl latencies at 1: SURVIVES too (MEASURED: aj 6, C 128, copy reads region 2..17, x_done 21, first weight beat 19.4, last 25.0). a_io writes x in ascending order and the array reads it in ascending block order behind the writer, so at the bench's C (64/128) the reader never overtakes. At card C (5,120: copy 644 core cycles, a tile's x sweep ~50) it would. The bench cannot kill this class; the ordering rule stays a structural argument (ga_desc S_XRD)",
+   "old": "              -- a_io copies x (or keeps it); every element is in A when this rises\n              if io_xdone = '1' then\n",
+   "new": "              -- a_io copies x (or keeps it); every element is in A when this rises\n              if true then\n",
+   "survivor": true
+  },
+  {
+   "tag": "XEARLY_FAST_CTL",
+   "expect": "PASS",
+   "configs": "koff:-gXTAP=false -gPROG_TAP=false -gAPREF=true -gSTEPS=17 -gHBM_LAT=1 -gLITE_LAT=1 -gD_EXTRA=0",
+   "why": "control for XEARLY_FAST: the unmutated RTL at latencies 1 passes"
+  }
+ ]
+}

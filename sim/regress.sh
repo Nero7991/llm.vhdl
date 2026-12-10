@@ -2130,6 +2130,21 @@ printf 'engxg\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 printf 'chang\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
 
 # ---------------------------------------------------------------------------
+# capath -- THE CARD'S UNIT A PATH THROUGH A TOKEN, BY VALUE (2026-12-10).
+# ---------------------------------------------------------------------------
+# docs/2026-12-10_card-apath-bench.md.  sim/capath/run_capath.sh cuts the card top's ga_desc arm
+# verbatim out of rtl/fk33_llama_top.vhd (a_io, a_desc_adapter, a_job_counter inside it), binds
+# it to the generated engine cell hw/fk33/rtl/fk33_engine.vhd at the JC card's generics (tiled,
+# split clocks 125/400 MHz, SHAPE_FAST, x group port) over a modelled HBM, and runs the TP3
+# die-0 token (sim/llama_top_dtbl_tp3_d0_xd_b4a2h64.hex) with real descriptors against
+# ref/matvec_int4.c: x direct and lever 2 (A prefetch, docs/2026-12-10_a-prefetch.md) ON over the
+# whole token; lever 2 off, and both off, over its first 30 steps; lever 2 on two codebooks over
+# two tokens.  The planner above does not scan hw/fk33/rtl, hence a self-check row.  About 25
+# minutes; its own timeout below.  Teeth: sim/capath/mutants.json and mutants_apref.json
+# (mutate_capath.py).
+printf 'capath\tsim\tRUN\t-\t-\t-\t-\n' >> "$PLAN"
+
+# ---------------------------------------------------------------------------
 # elabrows -- a BOOLEAN GENERIC ARM THAT NO SYNTHESISER HAS EVER BEEN GIVEN.
 # ---------------------------------------------------------------------------
 # MEASURED 2026-09-20 by TRACK HDRCOST: `SCORE_HDR_TREE=1` had passed a
@@ -3061,6 +3076,7 @@ declare -A SELFCHECK_CMD=(
   [c4stale]="python3 $REPO/hw/fk33/gen_compose4_top.py --check"
   [engxg]="bash $REPO/sim/engxg/run_engxg.sh"
   [chang]="bash $REPO/sim/chang/run_chang.sh"
+  [capath]="bash $REPO/sim/capath/run_capath.sh"
   [elabrows]="python3 $REPO/sim/check_elab_rows.py"
   [gdnstale]="python3 $REPO/sim/ooc_gdnadapt_extract.py --check $REPO/rtl/llama_top.vhd"
   [shapechk]="python3 $REPO/sim/check_model_shape.py"
@@ -3178,7 +3194,10 @@ run_selfcheck() {   # run_selfcheck <suite:name>
   local dir="$SCRATCH/${suite}_${tb}" log="$SCRATCH/${suite}_${tb}/log"
   local t0; t0=$(date +%s)
   mkdir -p "$dir"
-  ( cd "$REPO" && timeout -k 5 "$TIMEOUT" ${SELFCHECK_CMD[$tb]} ; \
+  # sim:capath runs about 25 minutes (four configurations of the card's A path, lever 2 added
+  # 2026-12-10)
+  local to="$TIMEOUT"; if [ "$tb" = capath ] && [ "$to" -lt 2700 ]; then to=2700; fi
+  ( cd "$REPO" && timeout -k 5 "$to" ${SELFCHECK_CMD[$tb]} ; \
     echo "SELFCHECK_EXIT=$?" ) > "$log" 2>&1
   local rc; rc=$(grep -oE '^SELFCHECK_EXIT=[0-9]+' "$log" | tail -1 | cut -d= -f2)
   [ -n "${rc:-}" ] || rc=1
@@ -3201,7 +3220,7 @@ run_one() {   # run_one <suite:name> <top-entity> <vectors-csv> <files...>
   case "${key#*:}" in
     seamgate_*) run_seam "$key"; return ;;
     graygate)   run_graygate "$key"; return ;;
-    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|engxg|chang|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
+    runguard|ipsync|splitplan|descrule|cardtop|ratetests|ratestale|srvseam|srve2e|bdports|srvstories|c4stale|engxg|chang|capath|shapechk|gdnstale|shapemirror|fk33card|kvmap|seamregs|normimage|gdnconst|constimage|qknimage|logitcmp|imglock|elabrows|pcieep|mutrms|mutbfm) run_selfcheck "$key"; return ;;
   esac
   [ "$vecs" = "-" ] && vecs=""
   local tb="${key#*:}" suite="${key%%:*}"

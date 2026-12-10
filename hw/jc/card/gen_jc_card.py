@@ -170,6 +170,8 @@ def stamp_inputs(env=None):
     # the TP cores' block-sync window the same way (2026-12-10, link-rxinit): stamped only when set
     swg += [("env", AUR_SHCNT_ENV, str(aur_shcnt(env)))] if aur_shcnt(env) is not None else []
     swg += [("env", AUR_CBPERIOD_ENV, str(aur_cbperiod(env)))] if aur_cbperiod(env) is not None else []
+    # lever 2, the A front-end prefetch, the same way (2026-12-10, a-prefetch)
+    swg += [("env", APREF_LEVERS_ENV, "1")] if apref_levers(env) else []
     # the token loop's CONTINUE mode the same way (2026-12-03, prompt cache)
     swg += [("env", TOK_CONT_ENV, "1")] if tok_cont(env) else []
     # the fabric SYSMON readout the same way (2026-12-03): stamped only when set
@@ -595,6 +597,31 @@ def xdirect_levers(env=None):
     if lv and not a_levers(env):
         sys.exit("ABORT: %s=1 needs %s=1: x direct is built on the A levers (A_X_KEEP, A_X_WIDE)"
                  % (XDIRECT_LEVERS_ENV, A_LEVERS_ENV))
+    return lv
+
+
+APREF_LEVERS_ENV = "JC_APREF_LEVERS"
+
+
+def apref_levers(env=None):
+    """JC_APREF_LEVERS=1 (2026-12-10, docs/2026-12-10_a-prefetch.md; lever 2 of
+    docs/2026-12-09_job-fixed-cost.md): A prepares job n+1 while job n runs.  The engine cell's
+    CONFIG.DESC_PREFETCH (rtl/matvec_int4_desc_axi.vhd: a GO with no DESC_PTR write runs
+    DESC_PTR + 512, whose descriptor and shape search were done in a shadow during the last job;
+    an unchanged codebook is not rewritten) and FK33_APREF_LEVERS=1 for gen_fk33_card.py
+    (A_PREFETCH=true on the card top: rtl/a_desc_adapter.vhd PTR_SKIP, GO alone for the next
+    sequential descriptor).  The two halves are one lever: either alone is a working card that
+    saves nothing (engine alone) or runs the wrong descriptor (top alone), so they are set
+    together here and checked together by build_card.tcl.  0/1; 1 needs JC_A_LEVERS=1 and
+    JC_AH_LEVERS=1 (the configuration sim:capath verified: A_X_KEEP, A_X_WIDE, SHAPE_FAST)."""
+    env = os.environ if env is None else env
+    lv = _flag(env, APREF_LEVERS_ENV)
+    if lv and not a_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the A prefetch was verified on the A levers"
+                 % (APREF_LEVERS_ENV, A_LEVERS_ENV))
+    if lv and not ah_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: the shadow's shape search is SHAPE_FAST's"
+                 % (APREF_LEVERS_ENV, AH_LEVERS_ENV))
     return lv
 
 
@@ -1200,6 +1227,8 @@ def jc_card_env(env=None):
         want["FK33_NFUSE_LEVERS"] = "1"
     if xdirect_levers(env):
         want["FK33_XDIRECT_LEVERS"] = "1"
+    if apref_levers(env):
+        want["FK33_APREF_LEVERS"] = "1"
     return want
 
 
@@ -2005,7 +2034,14 @@ def eng_lines(P, env=None):
         "set_property CONFIG.SHAPE_FAST {true} [get_bd_cells %s]" % P.ENG_CELL,
         "jcc_want %s SHAPE_FAST true" % P.ENG_CELL,
         "",
-    ] if ah_levers(env) else []) + [
+    ] if ah_levers(env) else []) + ([
+        "# Lever 2, A's front-end prefetch (JC_APREF_LEVERS, docs/2026-12-10_a-prefetch.md), set",
+        "# and read back.  The card top's A_PREFETCH is the other half (gen_fk33_card.py).",
+        "# Emitted only when on, so a levers-off block design is byte-identical to before.",
+        "set_property CONFIG.DESC_PREFETCH {true} [get_bd_cells %s]" % P.ENG_CELL,
+        "jcc_want %s DESC_PREFETCH true" % P.ENG_CELL,
+        "",
+    ] if apref_levers(env) else []) + [
 
         "# ON THIS BOARD core_clk AND hbm_aclk ARE THE SAME NET, clk_core.  The engine's",
         "# internal crossing (axi_rd_port's async FIFO) is still present and is crossed",
@@ -2652,7 +2688,8 @@ def load_pcieep(mhz):
                      ("FK33_BG_LEVERS", bg_levers()), ("FK33_TP_LEVERS", tp_levers()),
                      ("FK33_TP_LINK", tp_link()), ("FK33_C_LEVERS", c_levers()),
                      ("FK33_NFUSE_LEVERS", nfuse_levers()),
-                     ("FK33_XDIRECT_LEVERS", xdirect_levers())):
+                     ("FK33_XDIRECT_LEVERS", xdirect_levers()),
+                     ("FK33_APREF_LEVERS", apref_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

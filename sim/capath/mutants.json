@@ -1,0 +1,53 @@
+{
+ "rows": [
+  {
+   "tag": "ROGUE",
+   "expect": "PASS",
+   "configs": "rogue:-gXTAP=true -gPROG_TAP=true -gVEC=capath_rogue_vec.txt -gSTEPS=18",
+   "why": "control: a non-tap step rewrites 8 elements of the tapped region before a consumer the program still flags FLG_X_KEEP; the RTL must copy (record dirty), raise err_xkeep_ref, and the values must be the rewritten ones"
+  },
+  {
+   "tag": "XA",
+   "expect": "KILLED",
+   "configs": "rogue:-gXTAP=true -gPROG_TAP=true -gVEC=capath_rogue_vec.txt -gSTEPS=18",
+   "file": "rtl/a_io.vhd",
+   "why": "(a) the record ignores writes to the last tapped region: the job whose x was overwritten after the tap closed is skipped",
+   "old": "if (t_el_we = '1' and t_el_wreg = r) or (t_g_we = '1' and to_integer(t_g_wreg) = r) then",
+   "new": "if ((t_el_we = '1' and t_el_wreg = r) or (t_g_we = '1' and to_integer(t_g_wreg) = r)) and not (A_X_TAP and r = tp_reg) then",
+   "kill_re": "CAPATH_FAIL y job"
+  },
+  {
+   "tag": "XB",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gSTEPS=17",
+   "file": "rtl/a_io.vhd",
+   "why": "(b) the tap writes one element wrong into A's x (group 3, lane 0, bit 0); the region keeps the right value",
+   "old": "          xg_data <= tgd;\n",
+   "new": "          if tap_g = '1' and t_g_waddr = 3 then xg_data <= tgd(LANES*MANT_W-1 downto 1) & not tgd(0); else xg_data <= tgd; end if;\n",
+   "kill_re": "CAPATH_FAIL y job"
+  },
+  {
+   "tag": "XB_OFF",
+   "expect": "PASS",
+   "configs": "off:-gXTAP=false -gPROG_TAP=false -gSTEPS=17",
+   "file": "rtl/a_io.vhd",
+   "why": "attribution control for XB: the same mutant with the lever off (keep-only program) is unreachable",
+   "old": "          xg_data <= tgd;\n",
+   "new": "          if tap_g = '1' and t_g_waddr = 3 then xg_data <= tgd(LANES*MANT_W-1 downto 1) & not tgd(0); else xg_data <= tgd; end if;\n"
+  },
+  {
+   "tag": "PBAD_ON",
+   "expect": "KILLED",
+   "configs": "on:-gXTAP=true -gPROG_TAP=true -gBAD_STEP=10 -gBAD_ELEM=5 -gSTEPS=17",
+   "why": "(b') the producer itself (step 10, the tapped norm before ffn_gate) writes element 5 off by one: region and tap agree, the reference does not",
+   "kill_re": "CAPATH_FAIL y job"
+  },
+  {
+   "tag": "PBAD_OFF",
+   "expect": "KILLED",
+   "configs": "off:-gXTAP=false -gPROG_TAP=false -gBAD_STEP=10 -gBAD_ELEM=5 -gSTEPS=17",
+   "why": "the same producer fault with the lever off: the oracle's teeth do not depend on the lever",
+   "kill_re": "CAPATH_FAIL y job"
+  }
+ ]
+}

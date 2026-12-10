@@ -2632,3 +2632,54 @@ def test_aur_cbperiod_stamp_and_validation():
     with pytest.raises(SystemExit) as e:
         G.aur_cbperiod({"JC_AUR_CBPERIOD": "16383"})
     assert "needs JC_TP_LINK=1" in str(e.value), e.value
+
+
+# ---- 2026-12-10 (a-prefetch): JC_APREF_LEVERS ------------------------------------------------
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_apref_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + [("swgon", _SWGON), ("normon", _NORMON), ("n1on", _N1ON),
+            ("n2on", _N2ON), ("tp1on", _TP1ON), ("tplon", _TPLON), ("tp3h", _TP3H)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, JC_APREF_LEVERS=value)
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA.get((name, kind))
+                    or _N2_OFF_SHA.get((name, kind)) or _TP_OFF_SHA.get((name, kind))
+                    or _TPL_OFF_SHA.get((name, kind)) or _C_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_apref_on_adds_the_stamp_and_the_engine_config_only():
+    on, off = _outputs(dict(_TP3H, JC_APREF_LEVERS="1")), _outputs(_TP3H)
+    code = []
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in removed), (kind, removed)
+        assert any(re.search(r"env\s+JC_APREF_LEVERS\s*=\s*1$", l) for l in added), (kind, added)
+        code += [(kind, l) for l in added if l.strip() and not re.match(r"^\s*(#|--)", l)]
+    assert [k for k, _ in code] == ["tcl", "tcl"], code
+    assert re.match(r"^set_property CONFIG\.DESC_PREFETCH \{true\} \[get_bd_cells \S+\]$", code[0][1])
+    assert re.match(r"^jcc_want \S+ DESC_PREFETCH true$", code[1][1])
+    assert P.ENG_CELL in code[0][1] and P.ENG_CELL in code[1][1]
+
+
+def test_apref_reaches_jc_card_env_and_the_stamp_and_needs_a_and_ah():
+    assert G.apref_levers({}) is False and G.apref_levers(_TP3H) is False
+    for env in (_TP3H, _N2ON, _N1ON):
+        on_env = dict(env, JC_A_LEVERS="1", JC_APREF_LEVERS="1")
+        assert G.apref_levers(on_env) is True
+        on, off = G.jc_card_env(on_env), G.jc_card_env(dict(env, JC_A_LEVERS="1"))
+        assert on.pop("FK33_APREF_LEVERS") == "1" and on == off
+        assert ("env", "JC_APREF_LEVERS", "1") in G.stamp_inputs(on_env)
+        assert all(n != "JC_APREF_LEVERS" for _, n, _ in G.stamp_inputs(env))
+    with pytest.raises(SystemExit) as e:
+        G.apref_levers({"JC_APREF_LEVERS": "2"})
+    assert "JC_APREF_LEVERS='2'; it is 0 or 1" in str(e.value), e.value
+    with pytest.raises(SystemExit) as e:
+        G.apref_levers({"JC_APREF_LEVERS": "1"})
+    assert "needs JC_A_LEVERS=1" in str(e.value), e.value
+    with pytest.raises(SystemExit) as e:
+        G.apref_levers(dict(_NORMON, JC_A_LEVERS="1", JC_APREF_LEVERS="1"))
+    assert "needs JC_AH_LEVERS=1" in str(e.value), e.value

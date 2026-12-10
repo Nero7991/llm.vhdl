@@ -757,3 +757,44 @@ def test_xdirect_refusals(kv, msg):
     r = _gen("--check", **kv)
     out = r.stdout + r.stderr
     assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+# ---- 2026-12-10 (a-prefetch): FK33_APREF_LEVERS ----------------------------------------------
+# A_PREFETCH on the card top (lever 2, docs/2026-12-10_a-prefetch.md), after A_X_TAP when x direct
+# is bound, else after A_X_WIDE.  Off: every pin above holds unchanged, and a levers-off render
+# names neither the generic nor the stamp row.
+@pytest.mark.parametrize("name", sorted(_C_OFF_SHA))
+def test_apref_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _C_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "FK33_APREF_LEVERS" not in text
+    assert not re.search(r"^\s+A_PREFETCH\s+=>", text, re.M)
+
+
+@pytest.mark.parametrize("xd", [False, True], ids=["after_a_x_wide", "after_a_x_tap"])
+def test_apref_on_binds_a_prefetch_and_stamps_only_then(tmp_path, xd):
+    base = dict(_JC27_TPL, FK33_XDIRECT_LEVERS="1") if xd else dict(_JC27_TPL)
+    (tmp_path / "on").mkdir()
+    _, on = _stamped_at(tmp_path / "on", "SWG_REAL=true", **dict(base, FK33_APREF_LEVERS="1"))
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **base)
+    assert re.search(r"^\s+A_PREFETCH\s+=> true$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_APREF_LEVERS\s*=\s*1$", on, re.M)
+    prev = "A_X_TAP" if xd else "A_X_WIDE"
+    assert on.index(prev) < on.index("A_PREFETCH")
+    a, b = off.split("\n"), on.split("\n")
+    removed = [l for l in a if l not in b and not l.startswith("--")]
+    code_added = [l for l in b if l not in a and not l.startswith("--")]
+    assert [l.split() for l in removed] == [[prev, "=>", "true"]], removed
+    assert [l.split() for l in code_added] == [[prev, "=>", "true,"],
+                                               ["A_PREFETCH", "=>", "true"]], code_added
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(_JC27_TPL, FK33_APREF_LEVERS="0"), "FK33_APREF_LEVERS must be unset or 1"),
+    (dict(FK33_APREF_LEVERS="1"), "FK33_APREF_LEVERS=1 needs FK33_A_LEVERS=1"),
+], ids=["value_0", "without_a_levers"])
+def test_apref_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out

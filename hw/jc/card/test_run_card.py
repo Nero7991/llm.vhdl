@@ -1842,3 +1842,68 @@ def test_xdirect_build_card_checks_the_trace_before_levers_ok():
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
     assert (t.index('puts "JCCARD_XDIRECT_LEVERS_STAMP $_xd"') < i < j
             < t.index('puts "JCCARD_XDIRECT_LEVERS_OK'))
+
+
+# ---- 2026-12-10 (a-prefetch): JC_APREF_LEVERS ------------------------------------------------
+_APF_ON = dict(_TPL_ON, JC_A_LEVERS="1")
+
+
+def _dry_apf(root, env, flags=("--clk-mhz", "125")):
+    e = dict(env)
+    e.setdefault("JC_C_LEVERS", "")
+    e.setdefault("JC_NFUSE_LEVERS", "")
+    e.setdefault("JC_XDIRECT_LEVERS", "")
+    e.setdefault("JC_APREF_LEVERS", "")
+    return _dry_tpl(root, e, flags)
+
+
+def test_apref_reaches_gen_fk33_card_with_its_plan_line(tmp_path):
+    r = _dry_apf(str(tmp_path / "a"), dict(_APF_ON, JC_C_LEVERS="1", JC_XDIRECT_LEVERS="1",
+                                           JC_APREF_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_APREF_LEVERS JC_APREF_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_APREF_PLAN bd=DESC_PREFETCH:true generics=A_PREFETCH:1 "
+                     r"check=every_occurrence\(refuse\) a_desc_adapter=PTR_SKIP:1 "
+                     r"matvec_int4_desc_axi=DESC_PREFETCH:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_XDIRECT_LEVERS=1 FK33_APREF_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+
+
+def test_apref_off_adds_nothing_but_the_knob_line(tmp_path):
+    for n, v in enumerate(("", "0")):
+        r = _dry_apf(str(tmp_path / ("o%d" % n)), dict(_APF_ON, JC_APREF_LEVERS=v))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "JCCARD_APREF_PLAN" not in r.stdout and "FK33_APREF_LEVERS=1" not in r.stdout
+
+
+def test_apref_refusals(tmp_path):
+    for n, v in enumerate(("2", "yes")):
+        r = _dry_apf(str(tmp_path / ("r%d" % n)), dict(_APF_ON, JC_APREF_LEVERS=v))
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_APREF_LEVERS=%s is 0 or 1" % v,
+                                               r.stdout, re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    r = _dry_apf(str(tmp_path / "plain"), dict(_TPL_ON, JC_APREF_LEVERS="1"))
+    assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_APREF_LEVERS=1 needs JC_A_LEVERS=1",
+                                           r.stdout, re.M), r.stdout
+    r = _dry_apf(str(tmp_path / "noah"), dict(_APF_ON, JC_AH_LEVERS="", JC_APREF_LEVERS="1"))
+    assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_APREF_LEVERS=1 needs JC_AH_LEVERS=1",
+                                           r.stdout, re.M), r.stdout
+
+
+def test_apref_unset_in_both_generator_commands_recorded_and_refused_on_resume(tmp_path):
+    r = _dry_apf(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_APREF_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert re.search(r"-u FK33_APREF_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout)
+    t = _run_card_text()
+    assert 'echo "jc_apref_levers=${JC_APREF_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_APREF_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t)
+
+
+def test_apref_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    i = t.index("foreach chk [jccard_apref_lever_checks $_apf $logtxt] {")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert (t.index('puts "JCCARD_APREF_LEVERS_STAMP $_apf"') < i < j
+            < t.index('puts "JCCARD_APREF_LEVERS_OK'))

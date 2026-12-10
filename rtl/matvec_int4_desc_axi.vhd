@@ -257,6 +257,25 @@ entity matvec_int4_desc_axi is
     -- constants, still no divider), a fixed SHAPE_NB_R / SHAPE_NB_C cycles.  The verdict
     -- (S_SHAPE_C, every refusal code) is the same state on the same two numbers.
     SHAPE_FAST  : boolean := false;
+    -- LEVER 2, THE A FRONT-END PREFETCH (docs/2026-12-10_a-prefetch.md).  false (the default)
+    -- builds exactly the control plane above: every GO fetches, checks, searches the shape and
+    -- loads the codebook after it.  true adds three things and changes no register decode:
+    --   (1) SEQUENTIAL DESC_PTR.  A GO with no DESC_PTR write since the previous GO was taken
+    --       runs the descriptor at DESC_PTR + DESC_ALIGN, and DESC_PTR then reads that address
+    --       (it always reads the running job's pointer).  A GO after a DESC_PTR write runs the
+    --       written pointer, as before; the first GO after reset always does.
+    --   (2) A SHADOW FETCH.  While a job runs (S_WAIT), the descriptor at DESC_PTR + DESC_ALIGN
+    --       is fetched into a shadow (`dws`) through the same read port, and under SHAPE_FAST
+    --       its tiles and blocks are searched.  A GO that would run that address takes the
+    --       shadow (`dw <= dws`, one edge) instead of fetching, and skips the search.  The
+    --       shadow is dropped by every DESC_PTR write and by every GO taken, so it is only ever
+    --       used by the GO that immediately follows the job it was fetched under.  S_CHECK and
+    --       S_SHAPE_C still run on `dw`: every refusal is the same state on the same words.
+    --   (3) CODEBOOK REUSE.  A cb_load descriptor whose 16 codebook bytes equal the bytes
+    --       this unit last loaded skips the 16 writes: the array already holds those bytes.
+    -- The descriptor arena must not be rewritten while a job runs (the shadow could be stale);
+    -- the card's arena is written once, before any token.
+    DESC_PREFETCH : boolean := false;
     C_S_AXI_DATA_WIDTH : integer := 32;
     C_S_AXI_ADDR_WIDTH : integer := 8
   );
@@ -774,6 +793,45 @@ architecture rtl of matvec_int4_desc_axi is
   -- what BEATS adds per dbg_wbeat: 1 weight word from matvec_int4, nb from mv4i_tiled
   signal dbg_wn : unsigned(31 downto 0);
   signal dbg_words_t : std_logic_vector(31 downto 0);
+
+  -- ---------------------------------------------- DESC_PREFETCH (lever 2) state
+  -- Inert (never leaves its reset value, never read) when DESC_PREFETCH is false.
+  -- dp_new: a DESC_PTR write landed since the last GO was taken (wrp sets it, a take clears it;
+  --   '1' out of reset so the first GO runs the written pointer).
+  -- dp_take / dp_adv: ctrl's pulse that a GO was taken, and that it ran DESC_PTR + DESC_ALIGN
+  --   (wrp then advances DESC_PTR to it).
+  -- d_base_q: the address the descriptor read port fetches (held from d_start to the last beat).
+  signal dp_new   : std_logic := '1';
+  signal dp_take  : std_logic := '0';
+  signal dp_adv   : std_logic := '0';
+  signal dp_wr    : std_logic := '0';   -- a DESC_PTR (LO or HI) write landed this edge
+  signal d_base_q : std_logic_vector(ADDR_W-1 downto 0) := (others => '0');
+  signal d_base   : std_logic_vector(ADDR_W-1 downto 0);
+  signal dp_next  : std_logic_vector(63 downto 0);   -- DESC_PTR + DESC_ALIGN
+  -- TIMING (docs/2026-12-10_a-prefetch.md, area row: the combinational hit decision was 17
+  -- post-synthesis levels from dptr into dw's 2,496 enables).  The GO-take decision reads only
+  -- REGISTERED forms: dp_next_q (dp_next, one edge late) and hit_q (the shadow matches
+  -- dp_next_q, two edges late).  Every input is stable for many edges before a take, except
+  -- (a) dptr right after a take (dp_adv), long before the next take, and (b) the shadow's own
+  -- completion, which pf_settle covers: S_IDLE does not take a GO until hit_q has seen it.
+  -- A stale hit_q can only be LOW (a write that drops the shadow raises dp_new on the same
+  -- edge, and dp_new is read directly), and low costs a fetch, never a value.
+  signal dp_next_q : std_logic_vector(63 downto 0) := (others => '0');
+  signal hit_q     : std_logic := '0';
+  signal pf_settle : std_logic_vector(1 downto 0) := (others => '0');
+  -- the shadow: words, the address it was fetched from, and its search results
+  signal dws      : word_arr := (others => (others => '0'));
+  type pf_t is (PF_IDLE, PF_FETCH, PF_R, PF_SH);
+  signal pf_st    : pf_t := PF_IDLE;
+  signal pf_got   : integer range 0 to DBEATS := 0;
+  signal pf_tag   : std_logic_vector(ADDR_W-1 downto 0) := (others => '0');
+  signal pf_valid : std_logic := '0';   -- dws holds the descriptor at pf_tag
+  signal pf_sh_ok : std_logic := '0';   -- ss_q_r / ss_q_c hold dws's tiles / blocks
+  signal pf_armed : std_logic := '0';   -- one shadow fetch per job taken
+  signal pf_kill  : std_logic := '0';   -- a DESC_PTR write landed during the shadow fetch
+  signal pf_hit   : std_logic := '0';   -- this job runs from the shadow (S_CHECK skips search)
+  -- the codebook bytes last written into the array (cb_valid says whether there are any)
+  signal cb_last  : std_logic_vector(127 downto 0) := (others => '0');
 begin
   -- ------------------------------------------------------- generic contract
   assert not A_CLK_SPLIT or (A_TILED and DUAL_CLK)
@@ -834,7 +892,7 @@ begin
                 FAST_POP => FAST_POP)
     port map(clk => s_axi_aclk, rst => rst, aclk => m_aclk,
              start => d_start,
-             base => dptr(ADDR_W-1 downto 0), n_beats => DBEATS,
+             base => d_base, n_beats => DBEATS,
              arvalid => d_arvalid, arready => d_arready, araddr => d_araddr,
              arlen => d_arlen, arsize => d_arsize, arburst => d_arburst,
              rvalid => d_rvalid, rready => d_rready, rdata => d_rdata,
@@ -843,7 +901,13 @@ begin
 
   -- Accepted unconditionally while capturing: the capture is a register write
   -- and the fetch is bounded at DBEATS beats.
-  d_qr <= '1' when st = S_R else '0';
+  d_qr <= '1' when st = S_R or (DESC_PREFETCH and pf_st = PF_R) else '0';
+
+  -- The read port's base.  Without DESC_PREFETCH it is DESC_PTR itself, as it always was.
+  -- With it, the address ctrl chose at d_start (the GO's pointer, or the shadow's), held
+  -- unchanged from d_start until the next d_start, as axi_rd_port requires of `base`.
+  d_base  <= d_base_q when DESC_PREFETCH else dptr(ADDR_W-1 downto 0);
+  dp_next <= std_logic_vector(unsigned(dptr) + DESC_ALIGN);
 
   -- ------------------------------------------------- descriptor field decode
   -- Combinational off `dw`, which is written only in S_R and is stable from
@@ -995,6 +1059,7 @@ begin
              & " dwell " & integer'image(n) & " tiles " & integer'image(sh_t)
              & " nblk " & integer'image(sh_nb);
         assert not SHAPE_FAST or n = maximum(SHAPE_NB_R, SHAPE_NB_C) + 2
+               or (DESC_PREFETCH and pf_hit = '1' and pf_sh_ok = '1' and n = 1)
           report "matvec_int4_desc_axi: SHAPE_FAST's S_SHAPE dwell is not the search's "
                & "fixed cycle count" severity failure;
       end if;
@@ -1008,12 +1073,17 @@ begin
   ctrl : process(s_axi_aclk)
     variable widx : integer;
     variable op   : integer;
+    -- the pointer this GO runs: DESC_PTR, or (DESC_PREFETCH, no DESC_PTR write since the
+    -- last GO taken) DESC_PTR + DESC_ALIGN
+    variable eff  : std_logic_vector(63 downto 0);
   begin
     if rising_edge(s_axi_aclk) then
       core_start <= '0';
       cb_we      <= '0';
       d_start    <= '0';
       ss_start   <= '0';
+      dp_take    <= '0';
+      dp_adv     <= '0';
 
       if rst = '1' then
         st <= S_IDLE; busy <= '0'; done_l <= '0'; err_l <= '0';
@@ -1023,6 +1093,8 @@ begin
         sh_racc <= 0; sh_cacc <= 0; sh_prod <= 0;
         cb_valid <= '0'; sat_l <= '0'; go_p <= '0';
         dw <= (others => (others => '0'));
+        pf_st <= PF_IDLE; pf_got <= 0; pf_valid <= '0'; pf_sh_ok <= '0';
+        pf_armed <= '0'; pf_kill <= '0'; pf_hit <= '0';
 
       else
         -- UNCONDITIONAL, in every state in every cycle.  See go_p's comment.
@@ -1036,7 +1108,18 @@ begin
         case st is
           -- ------------------------------------------------------- idle
           when S_IDLE =>
-            if go_p = '1' then
+            if DESC_PREFETCH and go_p = '1' and (pf_st /= PF_IDLE or pf_settle /= "00") then
+              -- DESC_PREFETCH: the shadow fetch still owns the read port.  The GO waits for
+              -- it (it is never cut short: axi_rd_port's base must hold to the last beat),
+              -- under the fetch watchdog, so a slave that never answers is still ERR_WDOG.
+              if wdog = WDOG_LIMIT then
+                err_code <= EC_WDOG;
+                err_info <= EI_PTR_V;
+                st <= S_ERR;
+              else
+                wdog <= wdog + 1;
+              end if;
+            elsif go_p = '1' then
               go_p   <= '0';
               busy   <= '1';
               -- REDUNDANT since the go_now clear above, and deliberately kept.
@@ -1051,20 +1134,43 @@ begin
               c_cycles <= (others => '0');
               c_beats  <= (others => '0');
               c_starve <= (others => '0');
+              -- DESC_PREFETCH: which pointer this GO runs (the generic's header, item 1).
+              -- The take is reported to wrp (dp_new clears; DESC_PTR advances under dp_adv),
+              -- the shadow is consumed or dropped here, whichever, and one new shadow fetch
+              -- is armed for this job's S_WAIT.
+              eff := dptr;
+              if DESC_PREFETCH then
+                dp_take  <= '1';
+                if dp_new = '0' then
+                  eff := dp_next_q;
+                  dp_adv <= '1';
+                end if;
+                pf_valid <= '0';
+                pf_armed <= '1';
+                pf_hit   <= '0';
+              end if;
               -- Two things about the POINTER are checkable before any AXI
               -- transaction exists, so they are checked here rather than
               -- being allowed to issue a read at a nonsense address.
-              if not fits_addr(dptr) then
+              if not fits_addr(eff) then
                 err_code <= EC_ADDR;
                 err_info <= EI_PTR_V;
                 st <= S_ERR;
-              elsif unsigned(dptr(clog2(DESC_ALIGN)-1 downto 0)) /= 0 then
+              elsif unsigned(eff(clog2(DESC_ALIGN)-1 downto 0)) /= 0 then
                 err_code <= EC_ALIGN;
                 err_info <= EI_PTR_V;
                 st <= S_ERR;
+              elsif DESC_PREFETCH and dp_new = '0' and hit_q = '1' then
+                -- THE SHADOW IS THIS JOB'S DESCRIPTOR: fetched from this very address, under
+                -- the job that just ended, with no DESC_PTR write since.  One edge replaces
+                -- the fetch; S_CHECK then judges these words exactly as it judges a fetch.
+                dw     <= dws;
+                pf_hit <= '1';
+                st     <= S_CHECK;
               else
                 f_got   <= 0;
                 d_start <= '1';
+                d_base_q <= eff(ADDR_W-1 downto 0);
                 st      <= S_FETCH;
               end if;
             end if;
@@ -1223,8 +1329,13 @@ begin
               sh_cols <= to_integer(unsigned(hi32(dw(1))));
               sh_t    <= 0; sh_nb   <= 0;
               sh_racc <= 0; sh_cacc <= 0;
-              -- SHAPE_FAST: the two searches take the same two numbers on this edge
-              if SHAPE_FAST then ss_start <= '1'; end if;
+              -- SHAPE_FAST: the two searches take the same two numbers on this edge.
+              -- DESC_PREFETCH: a job running from the shadow had them searched during the
+              -- previous job (PF_SH, on the same words: dw = dws), and the searches still
+              -- hold those results, so they are not restarted; S_SHAPE takes them at once.
+              if SHAPE_FAST and not (DESC_PREFETCH and pf_hit = '1' and pf_sh_ok = '1') then
+                ss_start <= '1';
+              end if;
               st <= S_SHAPE;
             end if;
 
@@ -1287,8 +1398,15 @@ begin
           when S_CB =>
             if dw(0)(10) = '0' then
               st <= S_START;                 -- reuse the loaded codebook
+            elsif DESC_PREFETCH and cb_cnt = 0 and cb_valid = '1'
+                  and cb_last = dw(6) & dw(5) then
+              -- DESC_PREFETCH: the array already holds exactly these 16 bytes (cb_last is
+              -- what the last completed load wrote; nothing else writes the codebook, and a
+              -- reset clears cb_valid), so the 16 writes would change nothing.
+              st <= S_START;
             elsif cb_cnt = 16 then
               cb_valid <= '1';
+              if DESC_PREFETCH then cb_last <= dw(6) & dw(5); end if;
               st <= S_START;
             else
               cb_addr <= std_logic_vector(to_unsigned(cb_cnt, 4));
@@ -1331,6 +1449,92 @@ begin
             busy  <= '0';
             err_l <= '1';
         end case;
+
+        -- =================================================================
+        -- DESC_PREFETCH: THE SHADOW FETCH (the generic's header, item 2).
+        -- Runs while the job just taken is in S_WAIT, so the read port, the shape searches
+        -- and sh_rows / sh_cols are free: the main FSM uses the port only from a GO taken in
+        -- S_IDLE to S_CHECK, and the searches only from S_CHECK to S_SHAPE_C, and S_IDLE does
+        -- not take a GO while this is busy.  It writes `dws` only; `dw`, which the array reads
+        -- for the whole job, is not touched.
+        -- =================================================================
+        if DESC_PREFETCH then
+          case pf_st is
+            when PF_IDLE =>
+              if st = S_WAIT and pf_armed = '1' then
+                pf_armed <= '0';
+                pf_got   <= 0;
+                pf_kill  <= '0';
+                pf_sh_ok <= '0';
+                -- DESC_PTR is this job's pointer and is aligned (S_IDLE refused it otherwise),
+                -- so dp_next is aligned; an address past ADDR_W is not fetched at all (no
+                -- shadow; the next GO fetches and refuses it as it always would)
+                if fits_addr(dp_next_q) then
+                  pf_tag   <= dp_next_q(ADDR_W-1 downto 0);
+                  d_base_q <= dp_next_q(ADDR_W-1 downto 0);
+                  d_start  <= '1';
+                  pf_st    <= PF_FETCH;
+                end if;
+              end if;
+
+            when PF_FETCH =>
+              pf_st <= PF_R;
+
+            when PF_R =>
+              if d_qv = '1' then
+                for j in 0 to WPB-1 loop
+                  widx := pf_got * WPB + j;
+                  if widx < DWORDS then
+                    dws(widx) <= d_qd((j+1)*64-1 downto j*64);
+                  end if;
+                end loop;
+                if pf_got = DBEATS-1 then
+                  -- word 1 (n_rows, n_cols) landed with beat 0.  Searched only when both are
+                  -- inside the range S_CHECK enforces (to_integer is never applied to a value
+                  -- out of range); otherwise the job, if it runs from this shadow, searches
+                  -- after S_CHECK as without the lever.
+                  if SHAPE_FAST
+                     and unsigned(lo32(dws(1))) /= 0 and unsigned(lo32(dws(1))) <= MAXROWS_BFP
+                     and unsigned(hi32(dws(1))) /= 0 and unsigned(hi32(dws(1))) <= MAXCOLS then
+                    sh_rows  <= to_integer(unsigned(lo32(dws(1))));
+                    sh_cols  <= to_integer(unsigned(hi32(dws(1))));
+                    ss_start <= '1';
+                    pf_st    <= PF_SH;
+                  else
+                    pf_valid <= not pf_kill;
+                    pf_st    <= PF_IDLE;
+                  end if;
+                else
+                  pf_got <= pf_got + 1;
+                end if;
+              end if;
+
+            when PF_SH =>
+              if ss_start = '0' and ss_bz_r = '0' and ss_bz_c = '0' then
+                pf_sh_ok <= '1';
+                pf_valid <= not pf_kill;
+                pf_st    <= PF_IDLE;
+              end if;
+          end case;
+
+          -- the registered hit predicate (see dp_next_q's declaration)
+          dp_next_q <= dp_next;
+          if pf_valid = '1' and pf_kill = '0' and pf_tag = dp_next_q(ADDR_W-1 downto 0) then
+            hit_q <= '1';
+          else
+            hit_q <= '0';
+          end if;
+          pf_settle <= pf_settle(0) & '0';
+          if pf_st /= PF_IDLE then pf_settle <= "11"; end if;
+
+          -- A DESC_PTR write drops the shadow, and poisons a shadow fetch in flight.  After
+          -- the case, so it wins over a completion on the same edge.
+          -- (Conservative on the edge a fetch starts: that fetch is poisoned too.)
+          if dp_wr = '1' then
+            pf_valid <= '0';
+            pf_kill  <= '1';
+          end if;
+        end if;
       end if;
     end if;
   end process;
@@ -1353,7 +1557,18 @@ begin
         awready <= '0'; wready <= '0'; bvalid <= '0';
         err_addr <= '0'; dptr <= (others => '0'); y_idx <= (others => '0');
         u_sel <= (others => '0'); u_clr_t <= '0';
+        dp_new <= '1'; dp_wr <= '0';
       else
+        -- DESC_PREFETCH (the generic's header, item 1): a GO that ran DESC_PTR + DESC_ALIGN
+        -- advances DESC_PTR to it, and a GO taken clears dp_new.  BEFORE the write decode, so
+        -- a DESC_PTR write on the same edge wins (it cannot happen: the take is one edge after
+        -- the GO's own handshake, and the next write needs a new AW).
+        dp_wr <= '0';
+        if DESC_PREFETCH then
+          if dp_adv = '1' then dptr <= dp_next; end if;
+          if dp_take = '1' then dp_new <= '0'; end if;
+        end if;
+
         if awready = '0' and s_axi_awvalid = '1' and s_axi_wvalid = '1' then
           awready <= '1'; wready <= '1'; wr_addr <= s_axi_awaddr;
         else
@@ -1363,9 +1578,12 @@ begin
         if awready = '1' and wready = '1' then
           reg := to_integer(unsigned(wr_addr(7 downto 2)));
           case reg is
-            when 0 => dptr(31 downto 0)  <= s_axi_wdata;
+            when 0 =>
+              dptr(31 downto 0)  <= s_axi_wdata;
+              if DESC_PREFETCH then dp_new <= '1'; dp_wr <= '1'; end if;
             when 1 =>
               dptr(63 downto 32) <= s_axi_wdata;
+              if DESC_PREFETCH then dp_new <= '1'; dp_wr <= '1'; end if;
               -- WRITE-TIME check, deliberately kept from the old map: a driver
               -- that reads STATUS after programming the pointer sees this
               -- before it runs anything.

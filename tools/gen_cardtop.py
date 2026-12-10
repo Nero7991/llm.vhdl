@@ -226,7 +226,14 @@ GENERIC_ADD = """    B_STATE_AXI : boolean := false;
     -- Register stages the ENGINE puts on its x group port: fk33_engine X_PIPE, plan
     -- 2026-11-17-a-job-overhead F3.  a_io raises x_done only after them, so this must
     -- equal the engine's; hw/jc/card/test_gen_jc_card.py pins the two defaults equal.
-    A_X_PIPE : natural := 1
+    A_X_PIPE : natural := 1;
+
+    -- LEVER 2, the A front-end prefetch (docs/2026-12-10_a-prefetch.md): a_desc_adapter's
+    -- PTR_SKIP (a job whose descriptor follows the last one's is started by GO alone).
+    -- REQUIRES the engine built with DESC_PREFETCH (fk33_engine), which runs that descriptor
+    -- on a bare GO and has usually fetched it already; without it a bare GO reruns the last
+    -- descriptor.  DEFAULT FALSE: three AXI-Lite writes per job, as before.
+    A_PREFETCH : boolean := false
   );"""
 
 BANNER = """-- rtl/fk33_llama_top.vhd

@@ -1123,7 +1123,14 @@ entity fk33_llama_top is
     -- Register stages the ENGINE puts on its x group port: fk33_engine X_PIPE, plan
     -- 2026-11-17-a-job-overhead F3.  a_io raises x_done only after them, so this must
     -- equal the engine's; hw/jc/card/test_gen_jc_card.py pins the two defaults equal.
-    A_X_PIPE : natural := 1
+    A_X_PIPE : natural := 1;
+
+    -- LEVER 2, the A front-end prefetch (docs/2026-12-10_a-prefetch.md): a_desc_adapter's
+    -- PTR_SKIP (a job whose descriptor follows the last one's is started by GO alone).
+    -- REQUIRES the engine built with DESC_PREFETCH (fk33_engine), which runs that descriptor
+    -- on a bare GO and has usually fetched it already; without it a bare GO reruns the last
+    -- descriptor.  DEFAULT FALSE: three AXI-Lite writes per job, as before.
+    A_PREFETCH : boolean := false
   );
   port(
     clk : in std_logic;
@@ -6569,10 +6576,14 @@ begin
         LITE_AW     => 12,
         DESC_STRIDE => 512,
         N_JOBS      => A_N_JOBS,
-        EPOCH_W     => EPOCH_W)
+        EPOCH_W     => EPOCH_W,
+        -- lever 2 (A_PREFETCH): GO alone for the next sequential descriptor; the token
+        -- start makes each token's first job write the pointer
+        PTR_SKIP    => A_PREFETCH)
       port map (
         clk => clk, rstn => rstn_s,
         arena_base   => a_arena_base,
+        ptr_inval    => go,
         u_start      => ad_start,
         u_index      => jc_index,
         u_ready      => ad_ready,
@@ -6758,7 +6769,13 @@ begin
               -- edge `ad_start` first rises, and the adapter takes at least
               -- three AXI-Lite writes plus a descriptor fetch before the unit
               -- reaches S_CHECK and reads `x_exp_in`, so the port is stable
-              -- under every read.  It is next written at the next S_GO,
+              -- under every read.  Under A_PREFETCH (lever 2) it is ONE write
+              -- (the GO) and the unit may start from its shadow a few cycles
+              -- after taking it: still several edges after this one
+              -- (docs/2026-12-10_a-prefetch.md MEASURED: x_done to the GO's AW 4,
+              -- AW to core_start 8).  The array's back end reads x_exp again,
+              -- combinationally, for y_exp at the job's end (rtl/mv_back.vhd), which
+              -- the hold until the next S_GO covers with or without the lever.  It is next written at the next S_GO,
               -- after this job has retired.
               assert exp_rd_valid = '1'
                 report "fk33_llama_top: unit A (ga_desc) read region "

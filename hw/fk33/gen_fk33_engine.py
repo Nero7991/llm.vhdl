@@ -362,6 +362,14 @@ entity fk33_engine is
     -- cycles per job.  true: two rtl/shape_search.vhd bit-serial searches, a fixed count;
     -- every verdict the same.  Only hw/jc/card/gen_jc_card.py sets it (JC_AH_LEVERS=1).
     SHAPE_FAST : boolean := false;
+    -- LEVER 2, THE A FRONT-END PREFETCH (docs/2026-12-10_a-prefetch.md): forwarded to
+    -- matvec_int4_desc_axi.  false: every GO fetches, checks, searches and loads the
+    -- codebook after it.  true: a GO with no DESC_PTR write since the last GO runs
+    -- DESC_PTR + 512, whose descriptor (and, under SHAPE_FAST, its shape search) was
+    -- fetched into a shadow while the last job ran; a codebook equal to the loaded one is
+    -- not rewritten.  Values unchanged.  Only hw/jc/card/gen_jc_card.py sets it
+    -- (JC_APREF_LEVERS=1), with the card top's A_PREFETCH (the adapter's GO-only issue).
+    DESC_PREFETCH : boolean := false;
 
     -- LEVER AIDLE, forwarded to matvec_int4_desc_axi -> matvec_int4 ->
     -- weight_streamer -> all {NLANE} read ports, and to this engine's own
@@ -800,6 +808,7 @@ begin
       A_CLK_SPLIT   => A_CLK_SPLIT,
       A_X_WIDE      => A_X_WIDE,
       SHAPE_FAST    => SHAPE_FAST,
+      DESC_PREFETCH => DESC_PREFETCH,
       DUAL_CLK      => true,
       C_S_AXI_DATA_WIDTH => 32,
       C_S_AXI_ADDR_WIDTH => 8

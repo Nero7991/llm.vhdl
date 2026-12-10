@@ -694,6 +694,25 @@ if XDIRECT_LEVERS_ENV == "1":
     _i = ARGS.index("A_X_WIDE=true")
     ARGS[_i + 1:_i + 1] = ["--generic", "A_X_TAP=true"]
 
+# LEVER 2, THE A FRONT-END PREFETCH (2026-12-10, docs/2026-12-10_a-prefetch.md; lever 2 of
+# docs/2026-12-09_job-fixed-cost.md): FK33_APREF_LEVERS=1 binds A_PREFETCH => true on the card top,
+# so rtl/a_desc_adapter.vhd (PTR_SKIP) starts a job whose descriptor follows the last one's with
+# the GO write alone.  It REQUIRES the engine cell's DESC_PREFETCH, which the Jungle Cat block
+# design sets under the same lever (gen_jc_card.py JC_APREF_LEVERS); the FK33 block design has no
+# such knob, so the lever is the Jungle Cat card's only.  Values are bit-identical (sim:capath,
+# lever on and off, against ref/matvec_int4.c).  Built and verified on the A levers, so it needs
+# FK33_A_LEVERS=1.  Bound after A_X_WIDE=true (after A_X_TAP=true when that is bound).  STAMPED
+# ONLY WHEN SET.
+APREF_LEVERS_ENV = os.environ.get("FK33_APREF_LEVERS") or None
+if APREF_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_APREF_LEVERS must be unset or 1, got %r" % APREF_LEVERS_ENV)
+if APREF_LEVERS_ENV == "1" and A_LEVERS_ENV != "1":
+    sys.exit("FK33_APREF_LEVERS=1 needs FK33_A_LEVERS=1: the A prefetch was verified on the A "
+             "levers (JC_APREF_LEVERS needs JC_A_LEVERS=1)")
+if APREF_LEVERS_ENV == "1":
+    _i = ARGS.index("A_X_TAP=true" if XDIRECT_LEVERS_ENV == "1" else "A_X_WIDE=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "A_PREFETCH=true"]
+
 # THE N1 LEVERS (plan docs/superpowers/plans/2026-12-02-jc-n1-levers.md; spec
 # docs/superpowers/specs/2026-12-02-jc-next-fabric-lever-design.md sections 3.2 and 3.3):
 # FK33_BW_LEVERS=1 binds B_GRP_WIDE => true (unit B's adapter on the region file's group ports,
@@ -862,6 +881,8 @@ if NFUSE_LEVERS_ENV == "1":                   # stamped only when set: see the n
     STAMP_INPUTS.append(("env", "FK33_NFUSE_LEVERS", NFUSE_LEVERS_ENV))
 if XDIRECT_LEVERS_ENV == "1":                 # stamped only when set: see the x direct lever
     STAMP_INPUTS.append(("env", "FK33_XDIRECT_LEVERS", XDIRECT_LEVERS_ENV))
+if APREF_LEVERS_ENV == "1":                   # stamped only when set: see the A prefetch lever
+    STAMP_INPUTS.append(("env", "FK33_APREF_LEVERS", APREF_LEVERS_ENV))
 if BW_LEVERS_ENV == "1":                      # stamped only when set: see the N1 levers
     STAMP_INPUTS.append(("env", "FK33_BW_LEVERS", BW_LEVERS_ENV))
 if CW_LEVERS_ENV == "1":

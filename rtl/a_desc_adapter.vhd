@@ -59,7 +59,14 @@ entity a_desc_adapter is
     LITE_AW     : positive := 8;    -- the unit's C_S_AXI_ADDR_WIDTH
     DESC_STRIDE : positive := 512;  -- = DESC_MAXB*AXI_DW/8, the unit's DESC_ALIGN
     N_JOBS      : positive := 311;  -- descriptors the arena was sized for
-    EPOCH_W     : positive := 4     -- must match seq_desc_fetch's EPOCH_W
+    EPOCH_W     : positive := 4;    -- must match seq_desc_fetch's EPOCH_W
+    -- LEVER 2 (docs/2026-12-10_a-prefetch.md).  false (the default): three writes per job,
+    -- exactly as above.  true: GO alone when this job's descriptor is the one after the last
+    -- job's (address = last + DESC_STRIDE), which a unit built with DESC_PREFETCH runs without
+    -- a DESC_PTR write (matvec_int4_desc_axi's DESC_PREFETCH header, item 1) and has usually
+    -- fetched already.  REQUIRES that unit: a unit without it would rerun the last
+    -- descriptor.  DESC_STRIDE must equal the unit's DESC_ALIGN (both 512 on the card).
+    PTR_SKIP    : boolean := false
   );
   port (
     clk        : in  std_logic;
@@ -67,6 +74,10 @@ entity a_desc_adapter is
 
     -- configuration.  See the header: a port, not a generic.
     arena_base : in  std_logic_vector(ADDR_W-1 downto 0);
+    -- PTR_SKIP only: forget the last address (the next job writes DESC_PTR).  The card drives
+    -- it with the token start.  Not needed for correctness (the address compare decides), it
+    -- makes every token's first job program the pointer explicitly.  Unread without PTR_SKIP.
+    ptr_inval  : in  std_logic := '0';
 
     -- the D side
     u_start    : in  std_logic;                      -- level, held until ready
@@ -118,6 +129,10 @@ architecture rtl of a_desc_adapter is
   signal ep_q    : unsigned(EPOCH_W-1 downto 0) := (others => '0');
   signal ep_take : std_logic := '0';
   signal cnt_q   : unsigned(31 downto 0) := (others => '0');
+  -- PTR_SKIP: the address the unit runs on a bare GO (the last job's + DESC_STRIDE), and
+  -- whether it is known (a GO was accepted since reset / ptr_inval / an error)
+  signal nxt_q   : unsigned(63 downto 0) := (others => '0');
+  signal nxt_ok  : std_logic := '0';
 
   -- the register offsets, word-addressed as the unit decodes them
   constant A_LO : natural := 16#00#;
@@ -186,7 +201,9 @@ begin
         st <= S_IDLE; awdone <= '0'; wdone <= '0';
         err_q <= '0'; addr_q <= (others => '0'); cnt_q <= (others => '0');
         ep_take <= '0'; ep_q <= (others => '0');
+        nxt_ok <= '0'; nxt_q <= (others => '0');
       else
+        if PTR_SKIP and ptr_inval = '1' then nxt_ok <= '0'; end if;
         -- the deferred epoch latch; see the note at `ep_take <= '1'` below
         ep_take <= '0';
         if ep_take = '1' then
@@ -261,7 +278,14 @@ begin
               else
                 err_q  <= '0';
                 addr_q <= base_v + off_v;
-                st     <= S_LO;
+                -- PTR_SKIP: the unit already points here (see the generic); GO alone.  The
+                -- address is compared whole, so a new token, a new arena base or any jump in
+                -- the index writes the pointer as before.
+                if PTR_SKIP and nxt_ok = '1' and ptr_inval = '0' and nxt_q = base_v + off_v then
+                  st <= S_GO;
+                else
+                  st <= S_LO;
+                end if;
               end if;
             end if;
 
@@ -272,6 +296,7 @@ begin
               if m_bresp /= "00" then
                 err_q <= '1';
                 st    <= S_REFUSE;
+                if PTR_SKIP then nxt_ok <= '0'; end if;
               else
                 awdone <= '0'; wdone <= '0';
                 case st is
@@ -280,6 +305,12 @@ begin
                   when others =>
                     cnt_q <= cnt_q + 1;
                     st    <= S_WAIT;
+                    -- PTR_SKIP: the unit took this GO at addr_q, so a bare GO next runs
+                    -- addr_q + DESC_STRIDE.  Not on ptr_inval's edge (that clear wins).
+                    if PTR_SKIP and ptr_inval = '0' then
+                      nxt_q  <= addr_q + DESC_STRIDE;
+                      nxt_ok <= '1';
+                    end if;
                 end case;
               end if;
             end if;
@@ -292,6 +323,7 @@ begin
             if job_err = '1' then
               err_q <= '1';
               st    <= S_DONE;
+              if PTR_SKIP then nxt_ok <= '0'; end if;
             elsif job_done = '1' then
               st <= S_DONE;
             end if;

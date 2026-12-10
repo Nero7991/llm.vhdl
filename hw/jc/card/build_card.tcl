@@ -756,6 +756,29 @@ if {$_xd} {
 } else {
   puts "JCCARD_XDIRECT_WE skipped (JC_XDIRECT_LEVERS off)"
 }
+# 2026-12-10 (a-prefetch, docs/2026-12-10_a-prefetch.md): JC_APREF_LEVERS, read from the same
+# GENSTAMP, stamped only when set, needing the A levers and JC_AH_LEVERS.
+# jccard_apref_lever_checks: under the lever the card top's A_PREFETCH, every a_desc_adapter's
+# PTR_SKIP and every matvec_int4_desc_axi's DESC_PREFETCH bound 1 (missing lines refused); off, 0
+# or absent.  The two halves are one lever: either alone is refused here.
+set _apf 0
+if {[regexp -line {^#\s+env\s+JC_APREF_LEVERS\s*=\s*(\S+)} $_bdlev -> _apf_t]} {
+  if {$_apf_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_APREF_LEVERS='$_apf_t', not 0/1" }
+  set _apf [expr {$_apf_t eq "1"}]
+}
+puts "JCCARD_APREF_LEVERS_STAMP $_apf"
+if {$_apf && ![regexp -line {^#\s+env\s+JC_A_LEVERS\s*=\s*1$} $_bdlev]} { jcc_fail "JC_APREF_LEVERS=1 on a BD without JC_A_LEVERS=1: the A prefetch was verified on the A levers" }
+if {$_apf && ![regexp -line {^#\s+env\s+JC_AH_LEVERS\s*=\s*1$} $_bdlev]} { jcc_fail "JC_APREF_LEVERS=1 on a BD without JC_AH_LEVERS=1: the shadow's shape search is SHAPE_FAST's" }
+set apf_ok {}
+foreach chk [jccard_apref_lever_checks $_apf $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend apf_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: want $v ($det)"
+  }
+}
 # plan 2026-12-02-jc-n1-levers Task 17: JC_BW_LEVERS / JC_CW_LEVERS / JC_AH_LEVERS, read from
 # the same GENSTAMP, each stamped only when set (an absent line is the lever off), each needing
 # the norm lever.  jccard_n1_lever_checks: fk33_llama_top's own B_GRP_WIDE / C_GRP_WIDE, every
@@ -882,6 +905,7 @@ puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 puts "JCCARD_NFUSE_LEVERS_OK JC_NFUSE_LEVERS=$_nfu [join $nfu_ok { }]"
 puts "JCCARD_XDIRECT_LEVERS_OK JC_XDIRECT_LEVERS=$_xd [join $xd_ok { }]"
+puts "JCCARD_APREF_LEVERS_OK JC_APREF_LEVERS=$_apf [join $apf_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
 puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
 puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp [join $tp_ok { }]"
