@@ -86,6 +86,20 @@ proc jcc_const_allow_tplink {} {
     [list card/tpl_ax_rx_key  25 31 GROUND "ARGX key masked to KEY_W = 25 bits: KMASK (tp_link.vhd:107,207), position 16 + block 7 + slot 2"]
 }
 
+# jcc_const_allow_xgaddr: the TP card's A x group address (2026-12-10, jccard_x2's first synth:
+# eng/d_x_gaddr[14] and [15] GROUND).  On the TP card REGMAX = 8704 (build.log), and every source of
+# a_io's xg_addr is below 2^14: k - 2 with k in 0..MAXCOLS+2 = REGMAX+2 (a_io.vhd:305,424),
+# t_el_waddr / LANES < REGMAX / 8 (a_io.vhd:346) and t_g_waddr (GA_W bits, a_io.vhd:350).  Called
+# only under JC_TP_LINK=1 (REGMAX 8704); a wider card (REGMAX >= 16382) must still refuse bit 14.
+# APPENDS one entry and refuses if the port is already listed.
+proc jcc_const_allow_xgaddr {} {
+  global JCC_CONST_ALLOW
+  foreach e $JCC_CONST_ALLOW {
+    if {[lindex $e 0] eq "eng/d_x_gaddr"} { error "jcc_const_allow_xgaddr: eng/d_x_gaddr is already on the list" }
+  }
+  lappend JCC_CONST_ALLOW [list eng/d_x_gaddr 14 15 GROUND "x group address < REGMAX+2 = 8706 < 2^14 on the TP card (a_io.vhd:305,346,350,424)"]
+}
+
 # jcc_const_allowed <pin> <GROUND|POWER>: 1 if <pin> (a full hierarchical pin name
 # ending in <cell>/<port> or <cell>/<port>[n]) is on JCC_CONST_ALLOW with that
 # polarity and inside that bit range, else 0. No wildcards: a scalar entry (-1 -1)

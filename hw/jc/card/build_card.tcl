@@ -519,6 +519,8 @@ if {[regexp -line {^#\s+env\s+JC_TP_LEVERS\s*=\s*1$} $_cabt]} {
 if {[regexp -line {^#\s+env\s+JC_TP_LINK\s*=\s*1$} $_cabt]} {
   jcc_const_allow_tplink
   puts "JCCARD_CONST_ALLOW_TPLINK tok link inputs (HAS_LINK false), card/tpl_rxm_wa 11..15, card/tpl_ax_rx_key 25..31"
+  jcc_const_allow_xgaddr
+  puts "JCCARD_CONST_ALLOW_XGADDR eng/d_x_gaddr 14..15 (REGMAX 8704)"
 }
 set total_nin 0; set total_bad {}; set total_allowed 0
 foreach cname $EXPECT_CELLS {

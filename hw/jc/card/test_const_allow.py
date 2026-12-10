@@ -122,3 +122,27 @@ def test_tplink_is_called_only_under_the_tp_link_stamp():
     m = re.search(r"if \{\[regexp -line \{\^#\\s\+env\\s\+JC_TP_LINK\\s\*=\\s\*1\$\} \$_cabt\]\} \{\n  jcc_const_allow_tplink\n", t)
     assert m, "jcc_const_allow_tplink must be called only under the JC_TP_LINK=1 GENSTAMP line"
     assert t.count("jcc_const_allow_tplink") == 1
+
+
+
+def _tcl(script, check=True):
+    return subprocess.run(["tclsh"], input=script, capture_output=True, text=True, check=check)
+
+
+def test_xgaddr_allow_only_bits_14_15_and_only_when_called():
+    # 2026-12-10 (jccard_x2): eng/d_x_gaddr[14..15] GROUND allowed by jcc_const_allow_xgaddr only
+    pins = [("u_bd/jcc_i/eng/d_x_gaddr[%d]" % b, t) for b in (13, 14, 15) for t in ("GROUND", "POWER")]
+    for call in (False, True):
+        script = "source {%s}\n" % ALLOW + ("jcc_const_allow_xgaddr\n" if call else "") + "".join(
+            "puts [jcc_const_allowed {%s} %s]\n" % p for p in pins)
+        got = _tcl(script).stdout.split()
+        want = ["0"] * 6 if not call else ["0", "0", "1", "0", "1", "0"]
+        assert got == want, (call, got)
+
+
+def test_xgaddr_allow_refuses_a_second_call_and_is_called_under_tp_link():
+    r = _tcl("source {%s}\njcc_const_allow_xgaddr\njcc_const_allow_xgaddr\n" % ALLOW, check=False)
+    assert "already on the list" in r.stderr  # tclsh on stdin reports the error but exits 0
+    t = open(os.path.join(os.path.dirname(ALLOW), "build_card.tcl")).read()
+    i, j = t.index("  jcc_const_allow_tplink\n"), t.index("  jcc_const_allow_xgaddr\n")
+    assert 0 < j - i < 300
