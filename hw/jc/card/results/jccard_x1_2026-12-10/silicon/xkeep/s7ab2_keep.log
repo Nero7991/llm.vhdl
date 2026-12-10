@@ -1,0 +1,17 @@
+AB plain 1 cyc_A=7027600 cyc_B=7027594
+AB keep 1 cyc_A=6659000 cyc_B=6659001
+AB plain 2 cyc_A=7048965 cyc_B=7048940
+AB keep 2 cyc_A=6664330 cyc_B=6664341
+AB plain 3 cyc_A=7406702 cyc_B=7406618
+AB keep 3 cyc_A=7209668 cyc_B=7209702
+AB plain 4 cyc_A=7881313 cyc_B=7881323
+AB keep 4 cyc_A=7075600 cyc_B=7075604
+AB plain 5 cyc_A=7252548 cyc_B=7252625
+AB keep 5 cyc_A=7666618 cyc_B=7666673
+AB plain 6 cyc_A=7218987 cyc_B=7219046
+AB keep 6 cyc_A=7262373 cyc_B=7262374
+AB plain 7 cyc_A=7604609 cyc_B=7604628
+AB keep 7 cyc_A=6991287 cyc_B=6991222
+AB plain 8 cyc_A=7167876 cyc_B=7167932
+AB keep 8 cyc_A=7186519 cyc_B=7184410
+S7AB_DONE
