@@ -425,3 +425,54 @@ host map test (tp_link's bin_of is unchanged) and the LONGDN-only bench check, n
 Regression after the correction (MEASURED, `--jobs 1`): `--only tp_` OVERALL PASS 10 FAIL 0
 (includes tb_jc_tp_top with ID 0x54503304); `--only aurora_bsync` PASS 1 (C0-C4, 67 checks);
 `python3 -m pytest hw/jc/host/ hw/jc/card/ hw/jc/link/ -q`: all pass (906).
+
+## Silicon confirmation 2026-12-10 (jccard_x2b, both levers)
+
+jccard_x2b (x2 111a8c29 + resume 12de8b2e, `JC_AUR_SHCNT=1024 JC_AUR_CBPERIOD=16383`, build.log
+`JCCARD_AUR_LEVER_OK lever=shcnt value=1024 cores=8` and `lever=cbp value=16383 cores=8`), both dies,
+tap program, S5 N500 input x2 PASS (ids equal tp1b). Counter pages from the S5 runs, compared to
+x1 (plain) and x1 (keep program) S5 runs on the same board, same masks, same prompt (MEASURED,
+`*.tp3.json` counters; mean = rxdn_cyc_us / rxdn_n):
+
+```
+build     run       d rxdn_n  rx_mean   rx_max txdn_n  tx_mean   tx_max  l1ms l10ms g10ms  exmax_us   rto    fo  reup   falls
+x1        input_r1  A   6845   1310.5   3906.6   2605    200.5   2221.4  2990  3817     0    3626.4   664  4143  5297   22864
+x1        input_r1  B   2694   1307.8   2537.7   5160   1202.0   3090.4  2959  3814     1   12454.6  7953   330   354   12133
+x1        input_r2  A   7120   1305.2   3482.1    664   1069.3   2675.4  2996  4022     0    3437.5  8684   589   851   23631
+x1        input_r2  B   2718   1322.7   2638.2   7729    847.7   3041.4  2905  4056     1   11192.0  1265  3062  4352   12478
+x1keep    input_r1  A   7153   1301.9   3827.6   1680    589.9   2381.8  2502  4562     0    3245.5  4339  2172  3117   23607
+x1keep    input_r1  B   2664   1288.0   2757.2   6598   1062.2   3825.6  2356  4620     0    9669.8  4479  1461  2361   12132
+x1keep    input_r2  A   7317   1308.0   2854.5   2211    384.6   2405.2  2915  4366     0    2855.4  2778  3124  4368   24171
+x1keep    input_r2  B   2802   1276.1   2232.7   6108   1149.0   2854.5  2734  4485     1   11126.6  6358  1019  1462   12753
+x2b       input_r1  A   6698     68.7    197.6   1791     31.3    160.0     0     0     0     184.9   105   384   361   23030
+x2b       input_r1  B   2329     69.3    191.5   5424     66.6    185.7     0     0     1   10788.6   697    74    89   10957
+x2b       input_r2  A   7825     68.6    227.1   1509     55.0    191.8     0     0     0     168.8   668   238   207   27371
+x2b       input_r2  B   3104     66.3    202.5   6973     59.5    229.1     0     0     1   11086.1   486   330   403   14354
+```
+(l1ms / l10ms / g10ms = ex_hist lt1024us / lt10000us / ge10000us; fo = rs_failover; falls = sum of
+per-core lane_up_falls.)
+
+Per-lane fall durations, summed over lanes per die (x1 pages are v3 bins, x2b v4):
+```
+x1     r1 A lt1000us 3628  lt10000us 12039   | x1keep r1 A lt1000us 3706  lt10000us 12560
+x1     r1 B lt1000us 1458  lt10000us  4866   | x1keep r1 B lt1000us 1326  lt10000us  4905
+x2b    r1 A lt50us   5331  lt250us   11366   (every bin >= 250 us: 0)
+x2b    r1 B lt50us   1763  lt250us    3854
+x2b    r2 A lt50us   6227  lt250us   13096
+x2b    r2 B lt50us   2559  lt250us    4743
+```
+
+Reading:
+- Whole-direction RX outage mean 1.28-1.32 ms -> 66-69 us (model 73 us). Max 2.2-3.9 ms ->
+  191-227 us. The model's max (113 us) is below the measured 191-227 us; not explained (a fall that
+  lands inside a recovery, i.e. two windows, would do it; not tested).
+- Every lane fall now ends inside 250 us: no block-sync window retries (the 1800 / 2600 us bins are
+  empty), which answers the open "is the 1-10 ms tail all window restarts" item for this build: with
+  the window at 1024 headers there is no tail at all.
+- The fall COUNT is unchanged (rxdn_n, falls), as expected: the levers shorten recovery, they do
+  not remove the cause. The shared analog source is still open.
+- Exchange stalls over 256 us (ex_hist lt1024us + lt10000us): ~6,800-7,400 per die per run -> 0.
+  The single ge10000us exchange on die B (~11 ms) is present in 3 of 4 x1 runs and both x2b runs:
+  a separate item, not a lane recovery.
+- rs_rto down on both dies (x1: 664-8684, x2b: 105-697).
+- S5 wall time 51-56 s on x1 vs 40 s / 52 s on x2b (one run each; includes host overhead).
