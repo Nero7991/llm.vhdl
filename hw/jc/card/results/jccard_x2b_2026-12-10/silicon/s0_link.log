@@ -1,0 +1,50 @@
+S0 start 2026-12-10T13:37:48-07:00 BC=labuser@192.0.2.133 BIT=/mnt/storage/fk33_builds/jccard_x2b/proj/jc_card.bit
+S0 start 2026-12-10T13:37:48-07:00 BC=labuser@192.0.2.133 BIT=/mnt/storage/fk33_builds/jccard_x2b/proj/jc_card.bit
+load: LA_ALL_DONE 2026-12-10T15:36:16-05:00
+load: LA_ALL_DONE 2026-12-10T15:36:16-05:00
+FWD_OK /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/broker.sock
+FWD_OK /mnt/storage/fk33_builds/jccard_tp3_silicon_prep/broker.sock
+TEMPS s0 before 2026-12-10T13:37:49-07:00
+TEMPS s0 before 2026-12-10T13:37:49-07:00
+TEMP die=A ts=2026-12-10T13:28:14.012-05:00 slr0=51.9858 slr1=50.1207 vrm=49 vrm_a=9.75
+TEMP die=B ts=2026-12-10T13:28:14.012-05:00 slr0=68.2283 slr1=66.8139 vrm=62 vrm_a=12.5
+TEMP die=A ts=2026-12-10T13:28:14.012-05:00 slr0=51.9858 slr1=50.1207 vrm=49 vrm_a=9.75
+TEMP die=B ts=2026-12-10T13:28:14.012-05:00 slr0=68.2283 slr1=66.8139 vrm=62 vrm_a=12.5
+JCTP3_LINK_DOWN die=A link=0x70ff missing=rx1(ch14,core7) lanes_from=intent
+JCTP3_LINK_OK die=B link=0xfff lanes_from=intent link_reads=1
+JCTP3_STATUS_BAD die A lanes down: rx1(ch14,core7)
+JCTP3_LINK_DOWN die=A link=0x70ff missing=rx1(ch14,core7) lanes_from=intent
+JCTP3_LINK_OK die=B link=0xfff lanes_from=intent link_reads=1
+JCTP3_STATUS_BAD die A lanes down: rx1(ch14,core7)
+JCTP3_RELINK_DONE all cores (LINK_RST|PMA_INIT) A=0xf0ff B=0xfff after=0.5
+JCTP3_RELINK_DONE all cores (LINK_RST|PMA_INIT) A=0xf0ff B=0xfff after=0.5
+JCTP3_LINK_OK die=A link=0xf0ff lanes_from=intent link_reads=1
+JCTP3_LINK_OK die=B link=0xfff lanes_from=intent link_reads=1
+JCTP3_STATUS_OK dies=A,B
+JCTP3_LINK_OK die=A link=0xf0ff lanes_from=intent link_reads=1
+JCTP3_LINK_OK die=B link=0xfff lanes_from=intent link_reads=1
+JCTP3_STATUS_OK dies=A,B
+seam A: caps       n_vocab 248320  n_embd 5120  n_layer 64  ctx 16384 tokens
+seam A: status     0x00000000  done=0 busy=0 err=0 err_code=0 (NONE)
+seam A: faults     0x00000000  (none)
+seam A: image      image 6a54e1045d86ed7ee554154be05b5b48
+seam A: caps       n_vocab 248320  n_embd 5120  n_layer 64  ctx 16384 tokens
+seam A: status     0x00000000  done=0 busy=0 err=0 err_code=0 (NONE)
+seam A: faults     0x00000000  (none)
+seam A: image      image 6a54e1045d86ed7ee554154be05b5b48
+seam B: caps       n_vocab 248320  n_embd 5120  n_layer 64  ctx 16384 tokens
+seam B: status     0x00000000  done=0 busy=0 err=0 err_code=0 (NONE)
+seam B: faults     0x00000000  (none)
+seam B: image      image 66b28f9c3f6f15191df7dd95d97b8600
+seam B: caps       n_vocab 248320  n_embd 5120  n_layer 64  ctx 16384 tokens
+seam B: status     0x00000000  done=0 busy=0 err=0 err_code=0 (NONE)
+seam B: faults     0x00000000  (none)
+seam B: image      image 66b28f9c3f6f15191df7dd95d97b8600
+TEMPS s0 after 2026-12-10T13:38:08-07:00
+TEMPS s0 after 2026-12-10T13:38:08-07:00
+TEMP die=A ts=2026-12-10T15:38:05.496-05:00 slr0=52.9961 slr1=52.0946 vrm=49 vrm_a=10
+TEMP die=B ts=2026-12-10T15:38:05.496-05:00 slr0=70.2178 slr1=68.9744 vrm=64 vrm_a=12.75
+TEMP die=A ts=2026-12-10T15:38:05.496-05:00 slr0=52.9961 slr1=52.0946 vrm=49 vrm_a=10
+TEMP die=B ts=2026-12-10T15:38:05.496-05:00 slr0=70.2178 slr1=68.9744 vrm=64 vrm_a=12.75
+S0_PASS 2026-12-10T13:38:08-07:00: eight cores up on both dies, status clean; next s1_soak.sh
+S0_PASS 2026-12-10T13:38:08-07:00: eight cores up on both dies, status clean; next s1_soak.sh

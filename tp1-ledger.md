@@ -2107,3 +2107,28 @@ unexpected endpoint's source named.
   single-lane fall. x2 (x1 + xdirect, + lever 2 if verified) holds until that agent reports, so one build can carry
   both compute levers and a link change.
 - Results: hw/jc/card/results/jccard_x1_2026-12-10/silicon/.
+
+## 2026-12-10 jccard_x2b on silicon (main session, autonomous)
+
+- Build: x2 111a8c29 = x1 + xdirect (JC_XDIRECT_LEVERS) + A descriptor prefetch (JC_APREF_LEVERS) + Aurora RX
+  recovery levers (JC_AUR_SHCNT=1024, JC_AUR_CBPERIOD=16383) + the eng/d_x_gaddr[14..15] allow (jccard_x2 refused
+  them). Routed clk_core WNS -0.057 (20 endpoints, spread), aclk_a +0.073, bclk +0.006, WHS +0.001.
+  Ruling: finish with --resume-routed allow_neg instead of a 6 h rebuild (S5 and the CRC/RTO counters would show
+  a real failure; crc_acc is among the violators). First resume refused: jcc_tp_link_on read the fresh tree's BD,
+  not the stamp; fixed 12de8b2e (test with teeth). Bitstream 9d63aac3, sha256 96f68458...
+- Programmed 13:29 ET, load 13,946+3+28 pieces per die 0 bad (15:36), relink clean (A rx1 core 7 down before).
+- Program: TAP (--x-keep --x-tap norm_swg, token.dtbl only; die{0,1}_tap). S5 N500 input x2 PASS (ids equal
+  tp1b, seam error 0). Peak SLR A 59.7 C, B 78.4 C (fabric), no alarm.
+- S7 4x4, three sweeps, last-GO cycles (MEASURED seam counter; tok/s DERIVED at 125 MHz):
+  p1 6.240/6.233/6.219M (20.03/20.06/20.10); p125 6.520/6.514/6.529M; p250 6.821/6.817/6.823M;
+  p375 7.121/7.202/7.218M; p500 7.411/7.505/7.512M (16.87/16.66/16.64, mean 16.72).
+  vs x1 p500 8.28-8.43M (15.09 best) and clev1 15.59 best: NEW BEST p500 16.87 tok/s, p1 20.10.
+- Scatter collapsed: p1 spread 0.07 tok/s (x1 0.80), p250 0.02 (x1 1.09). Cycles rise ~2.4k per position.
+- Link (S7, per die per run): exchange stalls >256 us p500 x1 2440-2729 -> x2 0 on A, 1 on B (the ~11 ms
+  one, also present in 2-GO p1 runs: a startup event, not per-token). rxdn_n unchanged (2196-2727), rs_rto
+  1760-6730 -> 310-591. S5 pages: RX outage mean 1.3 ms -> 68 us, max ~3 ms -> ~0.2 ms, every lane fall < 250 us
+  (docs/debugging/2026-12-10_tp-rx-reinit.md, silicon confirmation).
+- Attribution NOT done: x2 carries three changes at once (tap program, apref, link levers). The programs swap
+  at run time, so plain / keep / tap on this bitstream separate the program's share; apref and the link levers
+  are not separable without a build.
+- Results: hw/jc/card/results/jccard_x2b_2026-12-10/silicon/.
