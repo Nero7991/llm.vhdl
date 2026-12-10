@@ -80,8 +80,12 @@ set CORE_TPL    "*/jcc_i/tpl/inst/"
 proc jcc_fail {msg} { puts "JCCARD_FAIL $msg"; exit 1 }
 # plan 2026-12-05-jc-tp-phase3 Task 7: JC_TP_LINK from the BD's GENSTAMP, for the netlist and timing
 # steps of the full flow and the resume alike (the levers section reads it again with its refusals)
+# A resume reads the ORIGINAL build's stamp (-bdstamp): $::here is then the fresh git-archive
+# tree, whose jc_card_bd.tcl is the committed one, not what was built (jccard_x2b resume,
+# 2026-12-10: TP_LINK_ON 0 on a TP-link checkpoint, refused by the single-link exception audit).
 proc jcc_tp_link_on {} {
-  set fh [open $::here/jc_card_bd.tcl]; set t [read $fh]; close $fh
+  set f [expr {$::resume ne "" ? $::bdstamp : "$::here/jc_card_bd.tcl"}]
+  set fh [open $f]; set t [read $fh]; close $fh
   return [expr {[regexp -line {^#\s+env\s+JC_TP_LINK\s*=\s*1\s*$} $t] ? 1 : 0}]
 }
 set ::tplink [jcc_tp_link_on]
