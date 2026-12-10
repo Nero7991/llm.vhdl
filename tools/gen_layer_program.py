@@ -151,6 +151,12 @@ U_A, U_B, U_C, U_E, U_V = 0, 1, 2, 3, 4
 FLG_TO_E, FLG_TO_SMP, FLG_CB, FLG_E_NEXT = 1, 2, 4, 8
 # A jobs only, rtl/llama_map_pkg.vhd (plan 2026-11-17-a-job-overhead)
 FLG_X_KEEP, FLG_Y_NARROW, FLG_X_NARROW = 16, 32, 64
+# x DIRECT (docs/2026-12-09_xdirect.md): FLG_X_KEEP's bit on a NON-A step is FLG_X_TAP, "this
+# step's writes to its destination region also go into A's activation memory" (rtl/a_io.vhd
+# A_X_TAP).  Per-opcode meaning, as FLG_TP's.  The producers it may be set on:
+FLG_X_TAP = FLG_X_KEEP
+X_TAP_OPS = {"norm_swg": (OP_VEC_NORM, OP_VEC_SWG),
+             "all": (OP_VEC_NORM, OP_VEC_SWG, OP_B_JOB, OP_C_JOB)}
 # TP phase 1 (plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md; rtl/llama_map_pkg.vhd
 # FLG_TP, the last free flag bit).  On an A job with dst = R_NONE (+ FLG_TO_E): the partial
 # drains into the TP RX buffer slot `ordinal & 1`.  On an A job with dst = R_ER: the partial is
@@ -836,6 +842,31 @@ def build_rel(steps):
         steps[i].rel = rel
 
 
+def mark_x_tap(sel, ops):
+    """x DIRECT (docs/2026-12-09_xdirect.md): FLG_X_TAP on a producer step P (opcode in
+    `ops`, a region destination) iff the NEXT A job of the token reads P's destination with
+    n_cols == P's n_rows, and no step between them names that region as its destination or
+    is itself a producer (which could be tapped and change A's memory).  Then the A job's x
+    is what P wrote, and mark_x_keep (run after this) flags it FLG_X_KEEP.  The RTL confirms
+    every tap by its own record (rtl/a_io.vhd A_X_TAP) and copies when it disagrees;
+    tools/dprog_oracle.py C10/C11 re-derives the rule from the bytes.  Returns the count."""
+    n = 0
+    for i, st in enumerate(sel):
+        if st.opcode == OP_A_JOB or st.opcode not in ops or st.dst >= NREGION:
+            continue
+        for t in sel[i + 1:]:
+            if t.opcode == OP_END_TOKEN:
+                break
+            if t.opcode == OP_A_JOB:
+                if t.src == st.dst and t.n_cols == st.n_rows:
+                    st.flags |= FLG_X_TAP
+                    n += 1
+                break
+            if t.dst == st.dst or (t.opcode in ops and t.dst < NREGION):
+                break
+    return n
+
+
 def mark_x_keep(sel):
     """FLG_X_KEEP on A job j iff the previous A job of the same token read the same
     source region with the same n_cols, and no step from that job up to j-1 names the
@@ -844,11 +875,16 @@ def mark_x_keep(sel):
     rtl/a_io.vhd keeps its own record and copies anyway when it disagrees;
     tools/dprog_oracle.py C10 re-derives the rule from the emitted bytes.  Runs on the
     FINAL step list (after --upto, --close-token and every probe), so a truncated
-    program's flags are a prefix of the full program's.  Returns the count flagged."""
+    program's flags are a prefix of the full program's.  Returns the count flagged.
+    A step carrying FLG_X_TAP (mark_x_tap) leaves A's memory holding its destination's
+    first n_rows elements, exactly as an A job's copy does (x direct)."""
     last, written, n = None, set(), 0
     for st in sel:
         if st.opcode == OP_END_TOKEN:
             last, written = None, set()
+            continue
+        if st.opcode != OP_A_JOB and st.flags & FLG_X_TAP:
+            last, written = (st.dst, st.n_rows), set()
             continue
         if st.opcode == OP_A_JOB:
             if last == (st.src, st.n_cols) and st.src < NREGION and st.src not in written:
@@ -1507,6 +1543,13 @@ def main(argv=None):
                     help="set FLG_X_KEEP on every A job whose x is the previous A "
                          "job's (plan 2026-11-17-a-job-overhead F2); a card built "
                          "without A_X_KEEP ignores it")
+    ap.add_argument("--x-tap", choices=sorted(X_TAP_OPS), default=None,
+                    help="x direct (docs/2026-12-09_xdirect.md): set FLG_X_TAP on every "
+                         "producer (norm_swg: VEC_NORM and VEC_SWG; all: also B and C jobs) "
+                         "whose output is the next A job's x, so a card built with A_X_TAP "
+                         "writes A's x memory as the producer writes the region and that A "
+                         "job keeps x.  Needs --x-keep; a card without the lever ignores it "
+                         "(the consumer copies and raises err_xkeep_ref)")
     ap.add_argument("--a-narrow", choices=sorted(A_NARROW), default="none",
                     help="force the narrow x copy (x), y drain (y) or both (xy) on "
                          "every A job: per-fix attribution and the value fallback")
@@ -1849,6 +1892,13 @@ def main(argv=None):
         term.rel = 0
         sel = sel + [term]
 
+    if a.x_tap and not a.x_keep:
+        sys.exit("gen_layer_program: --x-tap needs --x-keep (the consumer's FLG_X_KEEP is "
+                 "what skips the copy)")
+    if a.x_tap:
+        nt = mark_x_tap(sel, X_TAP_OPS[a.x_tap])
+        sys.stderr.write("gen_layer_program: X_TAP %d producers flagged (%s)\n"
+                         % (nt, a.x_tap))
     if a.x_keep:
         nk = mark_x_keep(sel)
         sys.stderr.write("gen_layer_program: X_KEEP %d of %d A jobs flagged\n"

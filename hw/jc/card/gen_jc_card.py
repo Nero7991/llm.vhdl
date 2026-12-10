@@ -165,6 +165,8 @@ def stamp_inputs(env=None):
     swg += [("env", C_LEVERS_ENV, "1")] if c_levers(env) else []
     # the norm fuse lever the same way (2026-12-09, norm-fuse)
     swg += [("env", NFUSE_LEVERS_ENV, "1")] if nfuse_levers(env) else []
+    # x direct the same way (2026-12-09, xdirect)
+    swg += [("env", XDIRECT_LEVERS_ENV, "1")] if xdirect_levers(env) else []
     # the token loop's CONTINUE mode the same way (2026-12-03, prompt cache)
     swg += [("env", TOK_CONT_ENV, "1")] if tok_cont(env) else []
     # the fabric SYSMON readout the same way (2026-12-03): stamped only when set
@@ -572,6 +574,24 @@ def nfuse_levers(env=None):
     if lv and not norm_levers(env):
         sys.exit("ABORT: %s=1 needs %s=1: the norm fuse lever is built on top of the norm lever"
                  % (NFUSE_LEVERS_ENV, NORM_LEVERS_ENV))
+    return lv
+
+
+XDIRECT_LEVERS_ENV = "JC_XDIRECT_LEVERS"
+
+
+def xdirect_levers(env=None):
+    """JC_XDIRECT_LEVERS=1 (2026-12-09, docs/2026-12-09_xdirect.md): a FLG_X_TAP step (norm,
+    SwiGLU) also writes A's x memory as it writes its region, so its consumer keeps x instead of
+    copying (FK33_XDIRECT_LEVERS=1 for gen_fk33_card.py: A_X_TAP=true on the card top, read by
+    rtl/a_io.vhd).  0/1, and 1 needs JC_A_LEVERS=1 (A_X_KEEP's record, A_X_WIDE's group x port);
+    nothing in the block design changes but the stamp.  The program must be generated with
+    --x-keep --x-tap norm_swg for it to save anything."""
+    env = os.environ if env is None else env
+    lv = _flag(env, XDIRECT_LEVERS_ENV)
+    if lv and not a_levers(env):
+        sys.exit("ABORT: %s=1 needs %s=1: x direct is built on the A levers (A_X_KEEP, A_X_WIDE)"
+                 % (XDIRECT_LEVERS_ENV, A_LEVERS_ENV))
     return lv
 
 
@@ -1115,6 +1135,8 @@ def jc_card_env(env=None):
         want["FK33_C_LEVERS"] = "1"
     if nfuse_levers(env):
         want["FK33_NFUSE_LEVERS"] = "1"
+    if xdirect_levers(env):
+        want["FK33_XDIRECT_LEVERS"] = "1"
     return want
 
 
@@ -2566,7 +2588,8 @@ def load_pcieep(mhz):
                      ("FK33_BW_LEVERS", bw_levers()), ("FK33_CW_LEVERS", cw_levers()),
                      ("FK33_BG_LEVERS", bg_levers()), ("FK33_TP_LEVERS", tp_levers()),
                      ("FK33_TP_LINK", tp_link()), ("FK33_C_LEVERS", c_levers()),
-                     ("FK33_NFUSE_LEVERS", nfuse_levers())):
+                     ("FK33_NFUSE_LEVERS", nfuse_levers()),
+                     ("FK33_XDIRECT_LEVERS", xdirect_levers())):
         if on:
             os.environ[name] = "1"
             os.environ[JC_IMPORT_MARKER] = "1"

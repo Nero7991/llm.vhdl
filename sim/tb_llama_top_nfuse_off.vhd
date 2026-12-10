@@ -29,7 +29,10 @@ entity tb_llama_top_nfuse_off is
     NFUSE   : boolean := false;
     RX_REF  : string  := "llama_top_nfuse_rxref_b4a2h64.txt";
     RX_DUMP : string  := "";
-    WKEY    : string  := "llama_top_wkey_tp_b4a2h64.txt");
+    WKEY    : string  := "llama_top_wkey_tp_b4a2h64.txt";
+    -- x direct (docs/2026-12-09_xdirect.md): sim/tb_llama_top_xd_nfuse.vhd sets both
+    XTAP    : boolean := false;
+    DTBL    : string  := "llama_top_dtbl_tp_b4a2h64.hex");
 end entity;
 
 architecture tb of tb_llama_top_nfuse_off is
@@ -49,7 +52,8 @@ begin
       KV_K_BASE_G  => 16,
       KV_V_BASE_G  => 8192,
       KV_NB_G      => 16384,
-      DTBL_FILE    => "llama_top_dtbl_tp_b4a2h64.hex",
+      DTBL_FILE    => DTBL,
+      A_X_TAP      => XTAP,
       TP_RES3      => true,
       TP_EMU       => true,
       TP_MIN_RES3  => 16,

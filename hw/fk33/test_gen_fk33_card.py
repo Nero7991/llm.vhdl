@@ -717,3 +717,43 @@ def test_nfuse_attribution_control_renders():
     r = _gen("--check", **dict(_JC27_TPL, FK33_NFUSE_LEVERS="1"))
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- 2026-12-09 (xdirect): FK33_XDIRECT_LEVERS ---------------------------------------------
+# A_X_TAP on the card top, after A_X_WIDE=true (the A levers).  Off: every pin above holds
+# unchanged, and a levers-off render names neither the generic nor the stamp row.
+@pytest.mark.parametrize("name", sorted(_C_OFF_SHA))
+def test_xdirect_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _C_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "FK33_XDIRECT_LEVERS" not in text
+    assert not re.search(r"^\s+A_X_TAP\s+=>", text, re.M)
+
+
+def test_xdirect_on_binds_a_x_tap_after_a_x_wide_and_stamps_only_then(tmp_path):
+    (tmp_path / "on").mkdir()
+    got, on = _stamped_at(tmp_path / "on", "SWG_REAL=true",
+                          **dict(_JC27_TPL, FK33_XDIRECT_LEVERS="1"))
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **_JC27_TPL)
+    assert got != _C_OFF_SHA["jc27_tpl"][0]
+    # A_X_TAP is the wrapper's LAST generic, so A_X_WIDE gains the comma it lost
+    assert re.search(r"^\s+A_X_TAP\s+=> true$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_XDIRECT_LEVERS\s*=\s*1$", on, re.M)
+    assert on.index("A_X_WIDE") < on.index("A_X_TAP")
+    a, b = off.split("\n"), on.split("\n")
+    removed = [l for l in a if l not in b and not l.startswith("--")]
+    code_added = [l for l in b if l not in a and not l.startswith("--")]
+    assert [l.split() for l in removed] == [["A_X_WIDE", "=>", "true"]], removed
+    assert [l.split() for l in code_added] == [["A_X_WIDE", "=>", "true,"],
+                                               ["A_X_TAP", "=>", "true"]], code_added
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(_JC27_TPL, FK33_XDIRECT_LEVERS="0"), "FK33_XDIRECT_LEVERS must be unset or 1"),
+    (dict(FK33_XDIRECT_LEVERS="1"), "FK33_XDIRECT_LEVERS=1 needs FK33_A_LEVERS=1"),
+], ids=["value_0", "without_a_levers"])
+def test_xdirect_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out

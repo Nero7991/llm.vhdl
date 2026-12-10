@@ -57,7 +57,11 @@ entity tb_llama_top_tp is
     RX_DUMP    : string := "";
     -- the weight keys (the tie variant's reference is this row at
     -- llama_top_wkey_tp_tie_b4a2h64.txt; mutate_tp1.sh part 3)
-    WKEY       : string := "llama_top_wkey_tp_b4a2h64.txt");
+    WKEY       : string := "llama_top_wkey_tp_b4a2h64.txt";
+    -- x direct (docs/2026-12-09_xdirect.md): the lever and the table (defaults = this row);
+    -- sim/tb_llama_top_xd_tp.vhd sets both
+    XTAP       : boolean := false;
+    DTBL       : string  := "llama_top_dtbl_tp_b4a2h64.hex");
 end entity;
 
 architecture tb of tb_llama_top_tp is
@@ -79,7 +83,8 @@ begin
       KV_K_BASE_G => 16,
       KV_V_BASE_G => 8192,
       KV_NB_G     => 16384,
-      DTBL_FILE   => "llama_top_dtbl_tp_b4a2h64.hex",
+      DTBL_FILE   => DTBL,
+      A_X_TAP     => XTAP,
       TP_RES3     => true,
       TP_EMU      => true,
       TP_MIN_RES3 => 16,

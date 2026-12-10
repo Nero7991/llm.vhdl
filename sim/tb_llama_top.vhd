@@ -334,6 +334,10 @@ entity tb_llama_top is
     -- carries `tb_llama_top_real`'s landmarks UNCHANGED, which is the whole
     -- point of it: the wide drain has to reproduce them, not re-derive them.
     A_DRAIN_WIDE : boolean := false;
+    -- x direct (docs/2026-12-09_xdirect.md): passed to the DUT.  Rows that set it load a
+    -- table generated with --x-keep --x-tap (FLG_X_TAP on the producers, FLG_X_KEEP on their
+    -- consumers); with it false those flags are ignored and every A job copies.
+    A_X_TAP : boolean := false;
     B_BEHAV   : boolean  := false;
     -- Where subsystem B's ACTIVATION inputs come from.  See the generic of
     -- the same name in `rtl/llama_top.vhd`.  false = the fixed-exponent
@@ -1923,7 +1927,7 @@ begin
       C_K_BASE_CH => KV_GEN_K_CH, C_V_BASE_CH => KV_GEN_V_CH,
       C_KV_ADDR_W => KV_ADDR_W, C_KV_AXI_DW => KV_DW,
       A_MEM_BASE => A_MEM_BASE_C, A_JOB_STRIDE => A_JOB_STRIDE_C,
-      A_DRAIN_WIDE => A_DRAIN_WIDE,
+      A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_TAP => A_X_TAP,
       SMP_EN => SMP_EN, SMP_FIFO => SMP_FIFO,
       TP_RES3 => TP_RES3, TP_EMU => TP_EMU,
       TP_SIM_RX_LAG => TP_SIM_RX_LAG, TP_SIM_REFILL => TP_SIM_REFILL,
@@ -3487,6 +3491,8 @@ begin
     variable nz : natural;
     variable full : boolean;
     variable ncov : natural := 0;
+    -- TOKCYC: the token's cycles, go to tok_done (a measurement line, checks nothing)
+    variable t_go : time := 0 ns;
   begin
     report "tb_llama_top: shape blocks=" & integer'image(SHAPE.blocks)
          & " attn_interval=" & integer'image(SHAPE.attn_interval)
@@ -3600,10 +3606,14 @@ begin
 
         wait until rising_edge(clk);
         go <= '1';
+        t_go := now;
         wait until rising_edge(clk);
         go <= '0';
 
         wait until tok_done = '1' for 1 ms;
+        report "TOKCYC run " & integer'image(run) & " token " & integer'image(t)
+             & " lat " & integer'image(lat) & " cycles "
+             & integer'image((now - t_go) / (2 * CLK_HALF)) severity note;
         assert tok_done = '1'
           report "tb_llama_top: run " & integer'image(run) & " token "
                & integer'image(t) & " (descriptor latency "

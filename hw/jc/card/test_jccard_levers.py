@@ -1066,3 +1066,94 @@ def test_nfuse_build_card_reads_the_stamp_and_refuses_on_a_bad_row():
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers:', i)
     assert 'lappend lever_bad "$g: want $v ($det)"' in t[i:j]
     assert 'puts "JCCARD_NFUSE_LEVERS_OK JC_NFUSE_LEVERS=$_nfu [join $nfu_ok { }]"' in t
+
+
+# ---- 2026-12-09 (xdirect): JC_XDIRECT_LEVERS ------------------------------------------------
+# The REAL off trace (jccard_n2a: no A_X_TAP generic, no a_io elaboration in that excerpt) and an
+# on trace CONSTRUCTED from it in the real line format: the card top's A_X_TAP bind line after
+# A_X_WIDE (its place in the generic list) and one a_io elaboration that binds A_X_TAP.
+_XD_NAMES = ("fk33_llama_top.A_X_TAP", "a_io.A_X_TAP")
+
+
+def _xd(tmp_path, x, text):
+    p = tmp_path / "xd.txt"
+    p.write_text(text)
+    r = subprocess.run(["tclsh", TCL, "xdirect_checks", str(x), str(p)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_XD_NAMES), out
+    return out
+
+
+def _xd_on_card():
+    t = open(_REAL_NF_OFF).read()
+    t = t.replace("\tParameter A_X_WIDE bound to: 1 - type: bool \n",
+                  "\tParameter A_X_WIDE bound to: 1 - type: bool \n"
+                  "\tParameter A_X_TAP bound to: 1 - type: bool \n", 1)
+    t = t.replace("\tParameter A_X_KEEP bound to: 1 - type: bool \n",
+                  "\tParameter A_X_KEEP bound to: 1 - type: bool \n"
+                  "INFO: [Synth 8-638] synthesizing module 'a_io' [/x/src/rtl/a_io.vhd:150]\n"
+                  "\tParameter NREGION bound to: 14 - type: integer \n"
+                  "\tParameter A_X_WIDE bound to: 1 - type: bool \n"
+                  "\tParameter A_X_KEEP bound to: 1 - type: bool \n"
+                  "\tParameter A_X_TAP bound to: 1 - type: bool \n"
+                  "\tParameter X_PIPE bound to: 1 - type: integer \n", 1)
+    assert t.count("A_X_TAP") == 2
+    return t
+
+
+def test_xdirect_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_NF_OFF).read()
+    assert all(v[1] for v in _xd(tmp_path, 0, text).values())
+    assert not any(v[1] for v in _xd(tmp_path, 1, text).values())
+
+
+def test_xdirect_card_trace_passes_on_and_both_rows_refuse_it_off(tmp_path):
+    on = _xd_on_card()
+    assert all(v[1] for v in _xd(tmp_path, 1, on).values())
+    assert not any(v[1] for v in _xd(tmp_path, 0, on).values())
+
+
+@pytest.mark.parametrize("old,new,row", [
+    ("Parameter A_X_WIDE bound to: 1 - type: bool \n\tParameter A_X_TAP bound to: 1",
+     "Parameter A_X_WIDE bound to: 1 - type: bool \n\tParameter A_X_TAP bound to: 0",
+     "fk33_llama_top.A_X_TAP"),
+    ("\tParameter A_X_WIDE bound to: 1 - type: bool \n\tParameter A_X_TAP bound to: 1 - type: bool \n",
+     "\tParameter A_X_WIDE bound to: 1 - type: bool \n", "fk33_llama_top.A_X_TAP"),
+    ("\tParameter A_X_TAP bound to: 1 - type: bool \n\tParameter X_PIPE",
+     "\tParameter A_X_TAP bound to: 0 - type: bool \n\tParameter X_PIPE", "a_io.A_X_TAP"),
+    ("\tParameter A_X_TAP bound to: 1 - type: bool \n\tParameter X_PIPE", "\tParameter X_PIPE",
+     "a_io.A_X_TAP"),
+], ids=["top_0", "top_missing", "unit_0", "unit_missing"])
+def test_xdirect_teeth_one_wrong_line_refuses_exactly_its_row(tmp_path, old, new, row):
+    on = _xd_on_card()
+    assert on.count(old) == 1, old
+    c = _xd(tmp_path, 1, on.replace(old, new))
+    assert not c[row][1], (row, c)
+    assert all(v[1] for n, v in c.items() if n != row), c
+
+
+@pytest.mark.parametrize("cells,ok", [
+    ([], False), (["b0:4", "b1:4"], True), (["b0:4", "b1:0"], False), (["b0:0"], False),
+], ids=["none_found", "all_live", "one_dead", "only_dead"])
+def test_xdirect_we_verdict(cells, ok):
+    r = subprocess.run(["tclsh", TCL, "xdirect_we", "xmem"] + cells, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    v = r.stdout.split()
+    assert v[0] == "VERDICT" and v[1] == str(int(ok)), r.stdout
+
+
+def test_xdirect_build_card_reads_the_stamp_refuses_and_censuses_under_the_lever():
+    t = open(os.path.join(HERE, "build_card.tcl")).read()
+    assert "regexp -line {^#\\s+env\\s+JC_XDIRECT_LEVERS\\s*=\\s*(\\S+)} $_bdlev" in t
+    i = t.index("foreach chk [jccard_xdirect_lever_checks $_xd $logtxt]")
+    k = t.index("foreach c [jccard_xdirect_we_census]", i)
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers:', k)
+    assert 'lappend lever_bad "$g: want $v ($det)"' in t[i:k]
+    assert 'if {!$ok} { lappend lever_bad "x direct write-enable census: $det" }' in t[k:j]
+    assert t.index("open_run synth_1 -name synth_1") < k
+    assert 'puts "JCCARD_XDIRECT_LEVERS_OK JC_XDIRECT_LEVERS=$_xd [join $xd_ok { }]"' in t

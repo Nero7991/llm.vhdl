@@ -676,6 +676,39 @@ foreach chk [jccard_nfuse_lever_checks $_nfu $logtxt] {
     lappend lever_bad "$g: want $v ($det)"
   }
 }
+# 2026-12-09 (xdirect, docs/2026-12-09_xdirect.md): JC_XDIRECT_LEVERS, read from the same
+# GENSTAMP, stamped only when set (an absent line is the lever off), needing the A levers.
+# jccard_xdirect_lever_checks: under the lever the card top and every a_io bind A_X_TAP 1
+# (missing lines refused); off, 0 or absent.  The write-enable census is below, on the netlist.
+set _xd 0
+if {[regexp -line {^#\s+env\s+JC_XDIRECT_LEVERS\s*=\s*(\S+)} $_bdlev -> _xd_t]} {
+  if {$_xd_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_XDIRECT_LEVERS='$_xd_t', not 0/1" }
+  set _xd [expr {$_xd_t eq "1"}]
+}
+puts "JCCARD_XDIRECT_LEVERS_STAMP $_xd"
+if {$_xd && ![regexp -line {^#\s+env\s+JC_A_LEVERS\s*=\s*1$} $_bdlev]} { jcc_fail "JC_XDIRECT_LEVERS=1 on a BD without JC_A_LEVERS=1: x direct is built on the A levers" }
+set xd_ok {}
+foreach chk [jccard_xdirect_lever_checks $_xd $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend xd_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: want $v ($det)"
+  }
+}
+# x direct's write-enable census (CLAUDE.md "never mirror a region from the same write port"):
+# under the lever every region-file bank and A's x memory must keep live write enables in the
+# synthesized netlist (the design is open: open_run synth_1 above).  Off: not run.
+if {$_xd} {
+  foreach c [jccard_xdirect_we_census] {
+    lassign $c cls ok det
+    puts "JCCARD_XDIRECT_WE $cls ok=$ok $det"
+    if {!$ok} { lappend lever_bad "x direct write-enable census: $det" }
+  }
+} else {
+  puts "JCCARD_XDIRECT_WE skipped (JC_XDIRECT_LEVERS off)"
+}
 # plan 2026-12-02-jc-n1-levers Task 17: JC_BW_LEVERS / JC_CW_LEVERS / JC_AH_LEVERS, read from
 # the same GENSTAMP, each stamped only when set (an absent line is the lever off), each needing
 # the norm lever.  jccard_n1_lever_checks: fk33_llama_top's own B_GRP_WIDE / C_GRP_WIDE, every
@@ -801,6 +834,7 @@ puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=$sp_want S
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
 puts "JCCARD_NFUSE_LEVERS_OK JC_NFUSE_LEVERS=$_nfu [join $nfu_ok { }]"
+puts "JCCARD_XDIRECT_LEVERS_OK JC_XDIRECT_LEVERS=$_xd [join $xd_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
 puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
 puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp [join $tp_ok { }]"

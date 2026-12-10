@@ -97,6 +97,10 @@
     signal io_yword : natural range 0 to A_YWORDS-1;
     signal io_ydata : std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
     signal io_xref  : std_logic;
+    -- x direct (A_X_TAP, docs/2026-12-09_xdirect.md): the step D is issuing carries FLG_X_TAP
+    -- and is not an A job, and its destination; a_io opens a tap on it at job_issue
+    signal io_stap  : std_logic;
+    signal io_sdst  : natural range 0 to 255;
     -- F3's fixed port widths are LANES * MANT_W = 128 and LANES = 8 on the card
     constant CHK_A_X_WIDTH : natural :=
       0 - boolean'pos(A_X_WIDE) * (abs (LANES * MANT_W - 128) + abs (LANES - 8));
@@ -175,7 +179,7 @@
         NREGION => NREGION, REGMAX => REGMAX, LANES => LANES, MANT_W => MANT_W,
         GA_W => GA_W, ROWS_IF => A_ROWS_IF, MAXROWS => A_MAXROWS, MAXCOLS => REGMAX,
         A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => A_X_WIDE,
-        X_PIPE => A_X_PIPE)
+        A_X_TAP => A_X_TAP, X_PIPE => A_X_PIPE)
       port map (
         clk => clk, rst => rst, tok_go => go,
         j_src => aj_src, j_dst => aj_dst, j_off => aj_off, j_rows => aj_rows,
@@ -193,11 +197,17 @@
         gw_we => aw_we, gw_reg => aw_reg, gw_addr => aw_addr, gw_be => aw_be,
         gw_data => aw_data,
         t_el_we => el_we, t_el_wreg => el_wreg, t_g_we => w_we, t_g_wreg => cm_regd,
+        t_el_waddr => el_waddr, t_el_wdata => el_wdata, t_g_waddr => w_addr,
+        t_g_wbe => w_be, t_g_wdata => w_data,
+        s_issue => job_issue, s_tap => io_stap, s_dst => io_sdst,
         xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
         xg_we => a_x_gwe, xg_addr => a_x_gaddr, xg_data => a_x_gdata,
         xg_be => a_x_gbe,
         f_xkeep_ref => io_xref, fault_clr => seq_rst);
     err_xkeep_ref <= io_xref;
+    -- FLG_X_TAP is FLG_X_KEEP's bit on a step that is not an A job (llama_map_pkg)
+    io_stap <= job_flags(clog2(FLG_X_TAP)) when to_integer(job_opcode) /= OP_A_JOB else '0';
+    io_sdst <= to_integer(job_dst);
 
     ap : process(clk) is
       type st_t is (S_IDLE, S_XRD, S_GO, S_RUN, S_SDRAIN, S_DRAIN, S_DONE);

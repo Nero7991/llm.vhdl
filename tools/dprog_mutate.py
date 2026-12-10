@@ -391,13 +391,21 @@ def x01_after_norm(p):
                 continue
             _set_field(p, p.steps[i].idx, 0, 16, 8, xn)
             _set_field(p, p.steps[i].idx, 1, 32, 32, d.n_cols)
+            # x direct: on a --x-tap table the norm's FLG_X_TAP would make the keep legal;
+            # the row is about the norm's WRITE, so the norm loses its tap
+            _set_field(p, p.steps[k - 1].idx, 0, 8 + 4, 1, 0)
             return _flag(p, d.idx, _fk())
     raise RuntimeError("no XN consumer right after a norm with an earlier A job")
 
 
 def x02_first_of_token(p):
-    """the token's first A job: nothing was copied before it in this token"""
-    _flag(p, _a_jobs(p)[0].idx, _fk())
+    """the token's first A job: nothing was copied before it in this token (on a --x-tap
+    table the first norm's tap is cleared too, or the keep would be the tap's, legally)"""
+    a0 = _a_jobs(p)[0].idx
+    for d in p.steps:
+        if d.idx < a0 and d.opcode != O.OP_A_JOB:
+            _set_field(p, d.idx, 0, 8 + 4, 1, 0)
+    _flag(p, a0, _fk())
 
 
 def x03_other_ncols(p):
@@ -414,8 +422,10 @@ def x03_other_ncols(p):
 
 
 def x04_on_norm(p):
-    """FLG_X_KEEP on a VEC_NORM, which is not an A job"""
-    _flag(p, next(d.idx for d in p.steps if d.opcode == O.OP_VEC_NORM), _fk())
+    """FLG_X_KEEP's bit on a VEC_RES, which is not an A job.  (It was a VEC_NORM until x
+    direct, docs/2026-12-09_xdirect.md: on a norm the bit is now FLG_X_TAP, legal when the
+    next A job consumes the norm's output, which the first norm's always does.)"""
+    _flag(p, next(d.idx for d in p.steps if d.opcode == O.OP_VEC_RES), _fk())
 
 
 def x05_own_dst(p):
@@ -450,10 +460,67 @@ XKEEP_MUTATIONS = [
     ("x01 flag on an XN consumer after a norm", x01_after_norm,     "C10-xkeep-written"),
     ("x02 flag on the token's first A job",     x02_first_of_token, "C10-xkeep-first"),
     ("x03 flag with a different n_cols",        x03_other_ncols,    "C10-xkeep-ncols"),
-    ("x04 flag on a VEC_NORM",                  x04_on_norm,        "C10-flag-op"),
+    ("x04 flag on a VEC_RES",                   x04_on_norm,        "C10-flag-op"),
     ("x05 previous A job writes the source",    x05_own_dst,        "C10-xkeep-written"),
     ("x06 flag after another region's job",     x06_other_src,      "C10-xkeep-src"),
     ("x07 flag on END_TOKEN",                   x07_on_end,         "C10-flag-op"),
+]
+
+
+# ---- C11 (x direct, docs/2026-12-09_xdirect.md): a FLG_X_TAP the dataflow does not allow.
+# Run only when the control table carries taps (--x-tap); each row must FAIL its clause.
+def _tapped(p):
+    """(index into p.steps of each tapped step, index of the next A job)"""
+    out = []
+    for k, d in enumerate(p.steps):
+        if d.opcode != O.OP_A_JOB and d.flags & O.rtl_flag("FLG_X_TAP"):
+            j = next(i for i in range(k + 1, len(p.steps)) if p.steps[i].opcode == O.OP_A_JOB)
+            out.append((k, j))
+    if not out:
+        raise RuntimeError("no FLG_X_TAP: generate the program with --x-keep --x-tap")
+    return out
+
+
+def t01_consumer_src(p):
+    """a tap whose next A job reads another region"""
+    k, j = _tapped(p)[0]
+    _set_field(p, p.steps[j].idx, 0, 16, 8, O.RID["R_X"])
+
+
+def t02_consumer_ncols(p):
+    """a tap whose next A job reads 32 more columns than the producer wrote"""
+    k, j = _tapped(p)[0]
+    _set_field(p, p.steps[j].idx, 1, 32, 32, p.steps[j].n_cols + 32)
+
+
+def t03_on_res(p):
+    """FLG_X_TAP on a VEC_RES (not a producer the tap may be set on)"""
+    _flag(p, next(d.idx for d in p.steps if d.opcode == O.OP_VEC_RES), O.rtl_flag("FLG_X_TAP"))
+
+
+def t04_tap_dropped(p):
+    """a SwiGLU loses its tap while its consumer keeps: the keep is then of the previous A
+    job's x (ffn_up's R_XN), not the SwiGLU's R_H"""
+    for k, j in _tapped(p):
+        if p.steps[k].opcode == O.OP_VEC_SWG and p.steps[j].flags & _fk():
+            return _set_field(p, p.steps[k].idx, 0, 8 + 4, 1, 0)
+    raise RuntimeError("no tapped SwiGLU with a flagged consumer")
+
+
+def t05_producer_dst(p):
+    """a tapped norm writes R_U instead: its consumer reads R_XN"""
+    for k, j in _tapped(p):
+        if p.steps[k].opcode == O.OP_VEC_NORM:
+            return _set_field(p, p.steps[k].idx, 0, 24, 8, O.RID["R_U"])
+    raise RuntimeError("no tapped norm")
+
+
+XTAP_MUTATIONS = [
+    ("t01 tap consumer reads another region",   t01_consumer_src,   "C11-tap-consumer"),
+    ("t02 tap consumer reads more columns",     t02_consumer_ncols, "C11-tap-consumer"),
+    ("t03 tap on a VEC_RES",                    t03_on_res,         "C10-flag-op"),
+    ("t04 SwiGLU tap dropped, consumer keeps",  t04_tap_dropped,    "C10-xkeep-src"),
+    ("t05 tapped norm writes another region",   t05_producer_dst,   "C11-tap-consumer"),
 ]
 
 
@@ -461,14 +528,15 @@ def xkeep_main(dtbl, only=None):
     import tempfile as _t
     base = O.decode_d_table(O.load_hex_words(dtbl))
     c = O._Ck()
-    f, loose, na, _, _ = O.check_xkeep(base, c.ck)
-    print("CONTROL (unmutated): flagged %d of %d A jobs, %d FAIL -> %s"
-          % (f, na, len(c.fails), "PASS" if not c.fails else "FAIL"))
+    nt = []
+    f, loose, na, _, _ = O.check_xkeep(base, c.ck, taps=nt)
+    print("CONTROL (unmutated): flagged %d of %d A jobs, %d taps, %d FAIL -> %s"
+          % (f, na, nt[0], len(c.fails), "PASS" if not c.fails else "FAIL"))
     if c.fails or f == 0:
         print("control does not pass or carries no flag; the table below would be meaningless")
         return 2
     kills = surv = 0
-    for name, fn, want in XKEEP_MUTATIONS:
+    for name, fn, want in XKEEP_MUTATIONS + (XTAP_MUTATIONS if nt[0] else []):
         if only and only not in name:
             continue
         d = _t.mkdtemp(prefix="dprog_xk_")

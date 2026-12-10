@@ -677,6 +677,23 @@ if NFUSE_LEVERS_ENV == "1":
     _i = ARGS.index("NORM_LANES=8")
     ARGS[_i + 1:_i + 1] = ["--generic", "NORM_FUSE=true"]
 
+# x DIRECT (2026-12-09, docs/2026-12-09_xdirect.md; lever 1 of docs/2026-12-09_job-fixed-cost.md):
+# FK33_XDIRECT_LEVERS=1 binds A_X_TAP => true on the card top, so rtl/a_io.vhd writes A's x memory
+# as a FLG_X_TAP step (norm, SwiGLU) writes its region and the consumer's FLG_X_KEEP skips the
+# copy.  Values are bit-identical (sim/tb_a_io_xtap.vhd on the card's a_io; the llama_top rows
+# tb_llama_top_xd_* against the levers-off references).  Built on the A levers (A_X_KEEP's record
+# and A_X_WIDE's group x port), so it needs FK33_A_LEVERS=1; the Jungle Cat card only
+# (gen_jc_card.py JC_XDIRECT_LEVERS).  Bound after A_X_WIDE=true.  STAMPED ONLY WHEN SET.
+XDIRECT_LEVERS_ENV = os.environ.get("FK33_XDIRECT_LEVERS") or None
+if XDIRECT_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_XDIRECT_LEVERS must be unset or 1, got %r" % XDIRECT_LEVERS_ENV)
+if XDIRECT_LEVERS_ENV == "1" and A_LEVERS_ENV != "1":
+    sys.exit("FK33_XDIRECT_LEVERS=1 needs FK33_A_LEVERS=1: x direct is built on A_X_KEEP and "
+             "A_X_WIDE (JC_XDIRECT_LEVERS needs JC_A_LEVERS=1)")
+if XDIRECT_LEVERS_ENV == "1":
+    _i = ARGS.index("A_X_WIDE=true")
+    ARGS[_i + 1:_i + 1] = ["--generic", "A_X_TAP=true"]
+
 # THE N1 LEVERS (plan docs/superpowers/plans/2026-12-02-jc-n1-levers.md; spec
 # docs/superpowers/specs/2026-12-02-jc-next-fabric-lever-design.md sections 3.2 and 3.3):
 # FK33_BW_LEVERS=1 binds B_GRP_WIDE => true (unit B's adapter on the region file's group ports,
@@ -843,6 +860,8 @@ if NORM_LEVERS_ENV == "1":                    # stamped only when set: see the l
     STAMP_INPUTS.append(("env", "FK33_NORM_LEVERS", NORM_LEVERS_ENV))
 if NFUSE_LEVERS_ENV == "1":                   # stamped only when set: see the norm fuse lever
     STAMP_INPUTS.append(("env", "FK33_NFUSE_LEVERS", NFUSE_LEVERS_ENV))
+if XDIRECT_LEVERS_ENV == "1":                 # stamped only when set: see the x direct lever
+    STAMP_INPUTS.append(("env", "FK33_XDIRECT_LEVERS", XDIRECT_LEVERS_ENV))
 if BW_LEVERS_ENV == "1":                      # stamped only when set: see the N1 levers
     STAMP_INPUTS.append(("env", "FK33_BW_LEVERS", BW_LEVERS_ENV))
 if CW_LEVERS_ENV == "1":

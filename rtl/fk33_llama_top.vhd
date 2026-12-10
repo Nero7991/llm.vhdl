@@ -920,6 +920,19 @@ entity fk33_llama_top is
     -- own configurations are unchanged whatever its value.  DEFAULT FALSE.
     A_X_WIDE : boolean := false;
 
+    -- x DIRECT (docs/2026-12-09_xdirect.md; lever 1 of docs/2026-12-09_job-fixed-cost.md).
+    -- A step that is not an A job and carries FLG_X_TAP opens a TAP on its destination region
+    -- at its issue; until the next issue every write the region file takes for that region is
+    -- also written into A's activation memory, and the next A job reading the region with
+    -- FLG_X_KEEP skips its copy when A's own record confirms the memory holds exactly that x
+    -- (region, n_cols, nothing written since the close).  The card's version is rtl/a_io.vhd
+    -- A_X_TAP in `ga_desc` (with A_X_KEEP and A_X_WIDE).  Here, in `ga_real`, this one
+    -- generic builds the record (F2's rule, which `ga_real` never had) and the tap; `ga_real`
+    -- has no group x port, so a group write to the tapped region breaks the tap and the
+    -- consumer copies.  DEFAULT FALSE: FLG_X_KEEP and FLG_X_TAP are ignored, every A job
+    -- copies, and the file elaborates what it did before the generic existed.
+    A_X_TAP : boolean := false;
+
     -- SUBSYSTEM B's LANE COUNTS.  These are the exact set `sim/tb_gdn_block.vhd`
     -- defaults to and `sim/run_gdn_block.sh` runs, which matters: the minimum
     -- legal `RECUR_SLOTS` in `gdn_recur_pipe` is SHAPE-DEPENDENT, so a smaller
@@ -6512,6 +6525,10 @@ begin
     signal io_yword : natural range 0 to A_YWORDS-1;
     signal io_ydata : std_logic_vector(A_ROWS_IF*MANT_W-1 downto 0);
     signal io_xref  : std_logic;
+    -- x direct (A_X_TAP, docs/2026-12-09_xdirect.md): the step D is issuing carries FLG_X_TAP
+    -- and is not an A job, and its destination; a_io opens a tap on it at job_issue
+    signal io_stap  : std_logic;
+    signal io_sdst  : natural range 0 to 255;
     -- F3's fixed port widths are LANES * MANT_W = 128 and LANES = 8 on the card
     constant CHK_A_X_WIDTH : natural :=
       0 - boolean'pos(A_X_WIDE) * (abs (LANES * MANT_W - 128) + abs (LANES - 8));
@@ -6590,7 +6607,7 @@ begin
         NREGION => NREGION, REGMAX => REGMAX, LANES => LANES, MANT_W => MANT_W,
         GA_W => GA_W, ROWS_IF => A_ROWS_IF, MAXROWS => A_MAXROWS, MAXCOLS => REGMAX,
         A_DRAIN_WIDE => A_DRAIN_WIDE, A_X_KEEP => A_X_KEEP, A_X_WIDE => A_X_WIDE,
-        X_PIPE => A_X_PIPE)
+        A_X_TAP => A_X_TAP, X_PIPE => A_X_PIPE)
       port map (
         clk => clk, rst => rst, tok_go => go,
         j_src => aj_src, j_dst => aj_dst, j_off => aj_off, j_rows => aj_rows,
@@ -6608,11 +6625,17 @@ begin
         gw_we => aw_we, gw_reg => aw_reg, gw_addr => aw_addr, gw_be => aw_be,
         gw_data => aw_data,
         t_el_we => el_we, t_el_wreg => el_wreg, t_g_we => w_we, t_g_wreg => cm_regd,
+        t_el_waddr => el_waddr, t_el_wdata => el_wdata, t_g_waddr => w_addr,
+        t_g_wbe => w_be, t_g_wdata => w_data,
+        s_issue => job_issue, s_tap => io_stap, s_dst => io_sdst,
         xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
         xg_we => a_x_gwe, xg_addr => a_x_gaddr, xg_data => a_x_gdata,
         xg_be => a_x_gbe,
         f_xkeep_ref => io_xref, fault_clr => seq_rst);
     err_xkeep_ref <= io_xref;
+    -- FLG_X_TAP is FLG_X_KEEP's bit on a step that is not an A job (llama_map_pkg)
+    io_stap <= job_flags(clog2(FLG_X_TAP)) when to_integer(job_opcode) /= OP_A_JOB else '0';
+    io_sdst <= to_integer(job_dst);
 
     ap : process(clk) is
       type st_t is (S_IDLE, S_XRD, S_GO, S_RUN, S_SDRAIN, S_DRAIN, S_DONE);
@@ -6906,6 +6929,27 @@ begin
     -- by `n_rows` per FLG_TO_SMP job, so 15 windows produce one index space.
     signal smp_base : unsigned(31 downto 0) := (others => '0');
 
+    -- A_X_TAP: A's record of its activation memory (rtl/a_io.vhd F2's rule) and the tap.
+    -- `xr_*` say the memory holds elements 0..xr_cols-1 of region xr_src, unchanged since
+    -- (xr_dirty); `xt_*` is the open tap (region, cursor, broken).  Inert without A_X_TAP.
+    signal xr_valid : std_logic := '0';
+    signal xr_src   : natural range 0 to 255 := 0;
+    signal xr_cols  : natural range 0 to 65535 := 0;
+    signal xr_dirty : std_logic_vector(NREGION-1 downto 0) := (others => '1');
+    signal xcp_beg, xcp_end : std_logic := '0';
+    signal xt_on, xt_bad : std_logic := '0';
+    signal xt_reg   : natural range 0 to NREGION-1 := 0;
+    signal xt_cur   : natural range 0 to 65535 := 0;
+    signal xt_el    : std_logic;
+    signal j_xkeep  : std_logic := '0';
+    signal j_xsrc   : natural range 0 to 255 := 0;
+    signal j_xcols  : natural range 0 to 65535 := 0;
+    -- SIMULATION EVIDENCE ONLY (reported, read by nothing): the cursor rtl/a_io.vhd would keep
+    -- for the same tap on a card with the group x port (A_X_WIDE), so a bench whose producers
+    -- write through the group port says whether the CARD would confirm their taps.
+    signal xt_gcur  : natural range 0 to 65535 := 0;
+    signal xt_gbad  : std_logic := '0';
+
     -- ==================================================================
     -- THE y BUFFER, ONE BEAT PER WORD.  Identical in shape and in reason to
     -- the `ga_desc` arm's `ybw` in rtl/fk33_llama_top.vhd, and this is the
@@ -6954,6 +6998,107 @@ begin
     attribute ram_style of ybw : signal is "block";
 
   begin
+    -- ---- A_X_TAP: the record and the tap (docs/2026-12-09_xdirect.md).  Element writes to
+    -- the tapped region are mirrored by `ap` below; a group write breaks the tap.
+    xt_el <= '1' when A_X_TAP and xt_on = '1' and el_we = '1' and el_wreg = xt_reg else '0';
+
+    xrec : process(clk) is
+      variable cur, gcur : natural range 0 to 65535;
+      variable gbase     : natural range 0 to 65535 + LANES;
+      variable lo, hi    : natural range 0 to LANES;
+      variable gap       : boolean;
+      variable bad, gbad : std_logic;
+    begin
+      if rising_edge(clk) then
+        if A_X_TAP then
+          if rst = '1' or go = '1' then
+            xr_valid <= '0';
+          elsif xcp_beg = '1' then
+            xr_valid <= '0';
+          elsif xcp_end = '1' then
+            xr_valid <= '1';
+          end if;
+          if xcp_beg = '1' then
+            xr_src  <= j_xsrc;
+            xr_cols <= j_xcols;
+          end if;
+          for r in 0 to NREGION-1 loop
+            if xcp_beg = '1' and j_xsrc = r then
+              xr_dirty(r) <= '0';
+            end if;
+            if (el_we = '1' and el_wreg = r)
+               or (w_we = '1' and to_integer(unsigned(wg_reg(6 downto 0))) = r) then
+              xr_dirty(r) <= '1';
+            end if;
+          end loop;
+          cur := xt_cur;
+          bad := xt_bad;
+          gcur := xt_gcur;
+          gbad := xt_gbad;
+          -- the card's cursor (a_io's rule with A_X_WIDE), evidence only
+          if xt_on = '1' and w_we = '1' and to_integer(unsigned(wg_reg(6 downto 0))) = xt_reg then
+            lo := LANES; hi := 0; gap := false;
+            for i in 0 to LANES-1 loop
+              if w_be(i) = '1' then
+                if lo = LANES then lo := i; end if;
+                if hi /= 0 and hi /= i then gap := true; end if;
+                hi := i + 1;
+              end if;
+            end loop;
+            gbase := to_integer(w_addr) * LANES;
+            if lo = LANES then null;
+            elsif gap or gbase + lo > gcur then gbad := '1';
+            elsif gbase + hi > gcur then gcur := gbase + hi;
+            end if;
+          elsif xt_el = '1' then
+            if el_waddr = gcur then gcur := gcur + 1;
+            elsif el_waddr > gcur then gbad := '1';
+            end if;
+          end if;
+          xt_gcur <= gcur;
+          xt_gbad <= gbad;
+          if xt_on = '1' and w_we = '1' and to_integer(unsigned(wg_reg(6 downto 0))) = xt_reg then
+            bad := '1';                         -- no group x port on matvec_int4
+          elsif xt_el = '1' then
+            if el_waddr = cur then
+              cur := cur + 1;
+            elsif el_waddr > cur then
+              bad := '1';
+            end if;
+          end if;
+          xt_cur <= cur;
+          xt_bad <= bad;
+          if rst = '1' or go = '1' then
+            xt_on <= '0';
+          elsif job_issue = '1' then
+            if xt_on = '1' then
+              report "llama_top: XTAP region " & integer'image(xt_reg) & " elements "
+                   & integer'image(cur) & " broken " & std_logic'image(bad)
+                   & " | card (group x port): elements " & integer'image(gcur)
+                   & " broken " & std_logic'image(gbad) severity note;
+            end if;
+            if xt_on = '1' and bad = '0' then
+              xr_valid <= '1';
+              xr_src   <= xt_reg;
+              xr_cols  <= cur;
+              xr_dirty(xt_reg) <= '0';
+            end if;
+            xt_on <= '0';
+            if to_integer(job_opcode) /= OP_A_JOB and job_flags(clog2(FLG_X_TAP)) = '1'
+               and to_integer(job_dst) < NREGION then
+              xt_on    <= '1';
+              xt_reg   <= to_integer(job_dst);
+              xt_cur   <= 0;
+              xt_bad   <= '0';
+              xt_gcur  <= 0;
+              xt_gbad  <= '0';
+              xr_valid <= '0';
+            end if;
+          end if;
+        end if;
+      end if;
+    end process;
+
     u_ready(U_A) <= rdy;
     u_done(U_A)  <= dn;
     u_err(U_A)   <= uerr or tp_a_err;
@@ -7020,6 +7165,17 @@ begin
         x_we       <= '0';
         mv_start   <= '0';
         smp_be_we  <= '0';
+        xcp_beg    <= '0';
+        xcp_end    <= '0';
+        -- A_X_TAP: a write to the tapped region goes into A's x memory on the next edge.
+        -- A is idle: the tap closes at every issue, A runs only after its own.
+        if A_X_TAP and xt_el = '1' then
+          assert st = S_IDLE
+            report "llama_top: an x tap write while unit A is not idle" severity failure;
+          x_we    <= '1';
+          x_waddr <= std_logic_vector(to_unsigned(el_waddr, 16));
+          x_wdata <= std_logic_vector(el_wdata);
+        end if;
 
         if rst = '1' then
           st := S_IDLE; rdy <= '1'; dn <= '0'; uerr <= '0';
@@ -7038,6 +7194,9 @@ begin
             j_wexp  := to_integer(job_w_exp(15 downto 0));
             j_mode  := job_out_mode(1 downto 0);
             j_step  := to_integer(job_step);
+            j_xkeep <= job_flags(clog2(FLG_X_KEEP));
+            j_xsrc  <= to_integer(job_src);
+            j_xcols <= to_integer(job_n_cols(15 downto 0));
             ep      <= job_epoch;
             uerr    <= '0';
             rdy     <= '0';
@@ -7121,7 +7280,20 @@ begin
             when S_CBGAP =>
               -- ONE dead cycle, so `start` can never share an edge with the
               -- last `cb_we`.  matvec_core drops such a start silently.
-              st := S_XRD;
+              -- A_X_TAP: a FLG_X_KEEP job whose x the record confirms skips the copy
+              -- (k is 0 here, as S_EXP expects); one it does not confirm copies.
+              if A_X_TAP and j_xkeep = '1' and xr_valid = '1' and xr_src = j_src
+                 and xr_cols = j_cols and j_src < NREGION
+                 and xr_dirty(j_src mod NREGION) = '0' then
+                st := S_EXP;
+              else
+                if A_X_TAP and j_xkeep = '1' then
+                  report "llama_top: unit A step " & integer'image(j_step)
+                       & " FLG_X_KEEP not confirmed by the record: copying" severity note;
+                end if;
+                if A_X_TAP then xcp_beg <= '1'; end if;
+                st := S_XRD;
+              end if;
 
             when S_XRD =>
               if k < j_cols then
@@ -7136,6 +7308,7 @@ begin
               end if;
               if k = j_cols+1 then
                 k := 0;
+                if A_X_TAP then xcp_end <= '1'; end if;
                 st := S_EXP;
               else
                 k := k + 1;

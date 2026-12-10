@@ -1387,7 +1387,9 @@ def _refuse_card_levers_mismatch(env=None):
                      # 2026-12-08 (c-levers): C's sweep levers and the C hang word the same way
                      ("FK33_C_LEVERS", "C's levers (C_SWEEP_PIPE, C_SCORE_HDR_TREE, C_DBG_WIN)"),
                      # 2026-12-09 (norm-fuse): the norm's load-time sum of squares the same way
-                     ("FK33_NFUSE_LEVERS", "the norm's load-time sum of squares (NORM_FUSE)")):
+                     ("FK33_NFUSE_LEVERS", "the norm's load-time sum of squares (NORM_FUSE)"),
+                     # 2026-12-09 (xdirect): the producers' write-through into A's x the same way
+                     ("FK33_XDIRECT_LEVERS", "x direct, the producers' tap into A's x (A_X_TAP)")):
         card_v = genstamp.value(rows, "env", lv, default=None)
         env_v = env.get(lv) or None
         if "1" in (card_v, env_v) and (env.get(JC_IMPORT_MARKER) or None) != "1":

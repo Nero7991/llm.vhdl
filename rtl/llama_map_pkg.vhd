@@ -112,6 +112,14 @@ package llama_map_pkg is
   constant FLG_X_KEEP   : natural := 16;
   constant FLG_Y_NARROW : natural := 32;
   constant FLG_X_NARROW : natural := 64;
+  -- x DIRECT (docs/2026-12-09_xdirect.md).  The SAME bit as FLG_X_KEEP, on a step that is NOT
+  -- an A job (the meaning is per opcode, as FLG_TP's is): this step's writes to its destination
+  -- region are also written into A's activation memory (rtl/a_io.vhd A_X_TAP; llama_top's
+  -- `ga_real` A_X_TAP), so the next A job reading that region can keep x instead of copying.
+  -- tools/gen_layer_program.py --x-tap sets it, tools/dprog_oracle.py C10/C11 checks it.  Read
+  -- only by a top built with A_X_TAP; any other top ignores it (the consumer's FLG_X_KEEP is
+  -- then not confirmed: it copies, and the card raises err_xkeep_ref).
+  constant FLG_X_TAP    : natural := 16;
   -- TP phase 1 (plan docs/superpowers/plans/2026-12-03-jc-tp-phase1.md; spec
   -- docs/superpowers/specs/2026-12-02-jc-tensor-parallel-design.md 4.1, 5.3).  THE LAST FREE
   -- FLAG BIT.  Read only by llama_top built with TP_RES3; a card built without it ignores the

@@ -22,6 +22,15 @@
 -- Every failure prints `AIO_FAIL <oracle> ...` (note), so a mutation run can tell an
 -- oracle kill from a range error (sim/mutate_rows.py `kill_re`).
 --
+--   tap    (A_X_TAP, docs/2026-12-09_xdirect.md) every A job is preceded by a step issue
+--          (s_issue), and the "producer" cases issue a non-A step with FLG_X_TAP on a region
+--          and then write it through the region file's ports, as a norm or SwiGLU does.  The
+--          bench's model of the record follows the tap rule (cursor from element 0, a write
+--          past it or a group write without XWIDE breaks it, the close at the next issue
+--          sets (region, cursor)), so `fault` and the skip count are checked against it, and
+--          `x_value` compares every element of a skipped job's x with the region: a tap that
+--          mirrored a wrong value, missed a write, or let a stale x through fails there.
+--          Without TAP the same cases run and every keep after a producer must copy and fault.
 -- Generics select the DUT's levers; the defaults are the card's.  The attribution
 -- controls of sim/mutants/a_io_attr*.json run the same mutations with a lever off.
 library ieee;
@@ -36,7 +45,8 @@ entity tb_a_io is
     WIDE  : boolean := true;    -- A_DRAIN_WIDE
     KEEP  : boolean := true;    -- A_X_KEEP
     XWIDE : boolean := true;    -- A_X_WIDE
-    XPIPE : natural := 1        -- X_PIPE: register stages the card puts on the group port
+    XPIPE : natural := 1;       -- X_PIPE: register stages the card puts on the group port
+    TAP   : boolean := false    -- A_X_TAP (x direct); needs KEEP
   );
 end entity;
 
@@ -74,6 +84,8 @@ architecture sim of tb_a_io is
   signal xw_addr, xw_data, xg_addr : std_logic_vector(15 downto 0);
   signal f_xkeep_ref : std_logic;
   signal fault_clr : std_logic := '0';
+  signal s_issue, s_tap : std_logic := '0';
+  signal s_dst : natural range 0 to 255 := 0;
 
   -- region file, as region_mem sees it (the muxes below are the top's elmux/wgmux)
   signal el_ren, el_we, w_we, r_en : std_logic := '0';
@@ -118,7 +130,8 @@ begin
   dut : entity work.a_io
     generic map(NREGION => NREG, REGMAX => RMAX, LANES => LANES, MANT_W => MANT_W,
                 GA_W => GA_W, ROWS_IF => ROWS_IF, MAXROWS => RMAX, MAXCOLS => RMAX,
-                A_DRAIN_WIDE => WIDE, A_X_KEEP => KEEP, A_X_WIDE => XWIDE, X_PIPE => XPIPE)
+                A_DRAIN_WIDE => WIDE, A_X_KEEP => KEEP, A_X_WIDE => XWIDE, A_X_TAP => TAP,
+                X_PIPE => XPIPE)
     port map(clk => clk, rst => rst, tok_go => tok_go,
              j_src => j_src, j_dst => j_dst, j_off => j_off, j_rows => j_rows,
              j_cols => j_cols, j_xkeep => j_xkeep, j_ynarrow => j_ynar, j_xnarrow => j_xnar,
@@ -130,6 +143,9 @@ begin
              gw_we => gw_we, gw_reg => gw_reg, gw_addr => gw_addr, gw_be => gw_be,
              gw_data => gw_data,
              t_el_we => el_we, t_el_wreg => el_wreg, t_g_we => w_we, t_g_wreg => w_regd,
+             t_el_waddr => el_waddr, t_el_wdata => el_wdata, t_g_waddr => w_addr,
+             t_g_wbe => w_be, t_g_wdata => w_data,
+             s_issue => s_issue, s_tap => s_tap, s_dst => s_dst,
              xw_we => xw_we, xw_addr => xw_addr, xw_data => xw_data,
              xg_we => xg_we, xg_addr => xg_addr, xg_data => xg_data, xg_be => xg_be,
              f_xkeep_ref => f_xkeep_ref, fault_clr => fault_clr);
@@ -196,7 +212,14 @@ begin
     variable b_valid : boolean := false;
     variable b_src, b_cols : natural := 0;
     variable b_dirty : std_logic_vector(NREG-1 downto 0) := (others => '1');
+    -- ... and of the tap (A_X_TAP)
+    variable m_on, m_bad : boolean := false;
+    variable m_reg, m_cur : natural := 0;
+    variable n_skip, n_tapkeep : natural := 0;
+    variable b_tap : boolean := false;     -- the record came from a tap, not a copy
     variable s1, s2 : positive := 7;
+    variable lo, hi : natural;
+    variable gap : boolean;
     variable checks, fails : natural := 0;
     variable cs : natural := 0;
 
@@ -238,6 +261,9 @@ begin
       tick; bw_we <= '0';
       mdl(r)(a) := v;
       b_dirty(r) := '1';
+      if m_on and r = m_reg then
+        if a = m_cur then m_cur := m_cur + 1; elsif a > m_cur then m_bad := true; end if;
+      end if;
     end procedure;
 
     procedure host_grp(r, g : natural; be : std_logic_vector(LANES-1 downto 0); base : integer) is
@@ -255,12 +281,67 @@ begin
         end if;
       end loop;
       b_dirty(r) := '1';
+      if m_on and r = m_reg then
+        lo := LANES; hi := 0; gap := false;
+        for i in 0 to LANES-1 loop
+          if be(i) = '1' then
+            if lo = LANES then lo := i; end if;
+            if hi /= 0 and hi /= i then gap := true; end if;
+            hi := i + 1;
+          end if;
+        end loop;
+        if not XWIDE then m_bad := true;
+        elsif lo = LANES then null;
+        elsif gap or g*LANES + lo > m_cur then m_bad := true;
+        elsif g*LANES + hi > m_cur then m_cur := g*LANES + hi;
+        end if;
+      end if;
+    end procedure;
+
+    -- D issues a step: closes an open tap (the record takes it if it is whole), and with
+    -- tap = true (a non-A step carrying FLG_X_TAP) opens one on dst
+    procedure issue(istap : boolean; dst : natural) is
+    begin
+      s_issue <= '1'; if istap then s_tap <= '1'; else s_tap <= '0'; end if; s_dst <= dst;
+      tick;
+      s_issue <= '0'; s_tap <= '0';
+      if TAP then
+        if m_on and not m_bad then
+          b_valid := true; b_src := m_reg; b_cols := m_cur; b_dirty(m_reg) := '0';
+          b_tap := true;
+        end if;
+        m_on := false;
+        if istap and dst < NREG then
+          m_on := true; m_reg := dst; m_cur := 0; m_bad := false; b_valid := false;
+        end if;
+      end if;
+    end procedure;
+
+    -- a producer step: issue with the tap flag, then write `n` elements of region r from 0
+    -- upward (group writes when grp, element writes otherwise), values from `seed`
+    procedure producer(r, n : natural; grp : boolean; seed : integer) is
+      variable be : std_logic_vector(LANES-1 downto 0);
+    begin
+      issue(true, r);
+      if grp then
+        for g in 0 to (n + LANES - 1) / LANES - 1 loop
+          for i in 0 to LANES-1 loop
+            if g*LANES + i < n then be(i) := '1'; else be(i) := '0'; end if;
+          end loop;
+          host_grp(r, g, be, (seed + g * 131) mod 30000 - 15000);
+        end loop;
+      else
+        for a in 0 to n-1 loop
+          host_el(r, a, (seed + a * 97) mod 30000 - 15000);
+        end loop;
+      end if;
     end procedure;
 
     procedure go_token is
     begin
       tok_go <= '1'; tick; tok_go <= '0';
       b_valid := false;
+      m_on := false;
     end procedure;
 
     -- one A job: copy (or skip), the engine's y beats, drain; every oracle
@@ -271,8 +352,10 @@ begin
       variable dexp : integer;
     begin
       cs := cs + 1;
+      issue(false, 0);
       allowed := b_valid and b_src = src and b_cols = cols and b_dirty(src) = '0';
       skip    := KEEP and xk = '1' and allowed;
+      if skip and b_tap then n_skip := n_skip + 1; end if;
       wide_c  := XWIDE and xn = '0';
       wide_d  := WIDE and yn = '0' and (off mod LANES) = 0;
       fault_clr <= '1'; tick; fault_clr <= '0';
@@ -335,6 +418,7 @@ begin
       end if;
       if not skip then
         b_valid := true; b_src := src; b_cols := cols; b_dirty(src) := '0';
+        b_tap := false;
       end if;
       -- the engine's y beats
       dexp := 0;
@@ -397,6 +481,7 @@ begin
       variable touched : boolean := false;
     begin
       cs := cs + 1;
+      issue(false, 0);
       fault_clr <= '1'; tick; fault_clr <= '0';
       j_src <= src; j_cols <= cols; j_dst <= NONE; j_off <= 0; j_rows <= 0;
       j_xkeep <= xk; j_ynar <= '0'; j_xnar <= '0';
@@ -515,6 +600,72 @@ begin
     job_refused(R_XN, 65535,    '1');
     job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
 
+    -- ---- A_X_TAP (x direct): producers write the region, the next A job keeps.  Run
+    -- with and without TAP; without it every keep below is refused (copy + fault).
+    n_tapkeep := n_skip;
+    producer(R_XN, 5120, true, 101);                                -- T1 a wide norm
+    job(R_XN, 5120, R_KIN, 0, 1024,  '1', '0', '0');
+    job(R_XN, 5120, R_G,   0, 17408, '1', '0', '0');                -- still kept
+    producer(R_H, 17408, false, 202);                               -- T2 element writes
+    job(R_H, 17408, R_ER, 0, 5120, '1', '0', '0');
+    producer(R_U, 5117, true, 303);                                 -- T3 tail lanes
+    job(R_U, 5117, R_ER, 0, 5120, '1', '0', '0');
+    issue(true, R_XN);                                              -- T4 out of order
+    host_grp(R_XN, 1, ones, 11);
+    for g in 0 to 639 loop
+      if g /= 1 then host_grp(R_XN, g, ones, 13 + g); end if;
+    end loop;
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_U, 5117, true, 313);                                 -- T4b a broken tap
+    host_grp(R_U, 700, ones, 5);                                    --    leaves the record
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');                 --    invalid (not XN's)
+    issue(true, R_XN);                                              -- T4c a hole: group 1
+    for g in 0 to 639 loop                                          --    never written
+      if g /= 1 then host_grp(R_XN, g, ones, 19 + g); end if;
+    end loop;
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5000, true, 404);                                -- T5 short
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5120, true, 505);                                -- T13 long
+    job(R_XN, 5117, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5120, true, 606);                                -- T6 written after
+    issue(false, 0);                                                --    the close
+    host_el(R_XN, 5, region_at(R_XN, 5) + 3);
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5120, true, 707);                                -- T7 rewritten inside
+    host_el(R_XN, 7, region_at(R_XN, 7) - 9);                       --    the tap: mirrored
+    host_grp(R_XN, 2, "00011100", 4321);
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5120, true, 808);                                -- T8 a second tap
+    producer(R_G, 5120, true, 909);                                 --    replaces the first
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_G, 5120, true, 111);
+    job(R_G, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5120, true, 222);                                -- T9 token boundary
+    go_token;
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    issue(true, R_XN);                                              -- T10 other regions
+    for g in 0 to 639 loop                                          --    written between
+      host_grp(R_XN, g, ones, 17 * g);
+      if g mod 100 = 0 then host_el(R_U, g, g); end if;
+    end loop;
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    issue(true, R_XN);                                              -- T11 a non-region tap
+    issue(true, NONE);                                              --    closes it
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    producer(R_XN, 5120, false, 333);                               -- T12 element producer,
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');                 --    then a copy job
+    job(R_U, 5120, R_KIN, 0, 1024, '0', '0', '0');
+    job(R_XN, 5120, R_KIN, 0, 1024, '1', '0', '0');
+    n_tapkeep := n_skip - n_tapkeep;
+    report "AIO_TAP skips " & integer'image(n_tapkeep) severity note;
+    checks := checks + 1;
+    if TAP and n_tapkeep < 8 then
+      fail("tap_vacuous", integer'image(n_tapkeep) & " skips in the tap cases, want >= 8");
+    elsif not TAP and n_tapkeep /= 0 then
+      fail("tap_vacuous", integer'image(n_tapkeep) & " skips in the tap cases with TAP off");
+    end if;
+
     -- ---- random interleavings: shapes, host writes and flags right or wrong
     for n in 1 to 30 loop
       case rnd(4) is
@@ -533,6 +684,26 @@ begin
         when 2 => go_token;
         when others => null;
       end case;
+      if rnd(3) /= 0 then fl := '1'; else fl := '0'; end if;
+      job(sh_src, sh_cols, sh_dst, 0, sh_rows, fl, '0', '0');
+    end loop;
+    -- ... and with producers (whole, short, or broken by a write past the cursor)
+    for n in 1 to 20 loop
+      case rnd(3) is
+        when 0      => sh_src := R_XN; sh_cols := 5120;  sh_dst := R_KIN; sh_rows := 1024;
+        when 1      => sh_src := R_H;  sh_cols := 17408; sh_dst := R_ER; sh_rows := 5120;
+        when others => sh_src := R_Y;  sh_cols := 6144;  sh_dst := R_ER; sh_rows := 5120;
+      end case;
+      case rnd(6) is
+        when 0 | 1 | 2 => producer(sh_src, sh_cols, rnd(2) = 1, rnd(30000));
+        when 3 => producer(sh_src, sh_cols - 8 * rnd(3), true, rnd(30000));
+        when 4 =>
+          producer(sh_src, sh_cols, true, rnd(30000));
+          issue(false, 0);                                    -- a step between: closed
+          host_el(sh_src, rnd(sh_cols), rnd(30000));
+        when others => null;
+      end case;
+      if rnd(4) = 0 then host_el(sh_src, rnd(sh_cols), rnd(30000)); end if;
       if rnd(3) /= 0 then fl := '1'; else fl := '0'; end if;
       job(sh_src, sh_cols, sh_dst, 0, sh_rows, fl, '0', '0');
     end loop;

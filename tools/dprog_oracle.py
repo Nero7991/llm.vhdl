@@ -312,26 +312,73 @@ def rtl_flag(name, repo=None):
     return int(m.group(1))
 
 
-def check_xkeep(steps, ck):
+# x DIRECT (docs/2026-12-09_xdirect.md): the producers FLG_X_TAP (FLG_X_KEEP's bit on a non-A
+# step) may be set on.  rtl/a_io.vhd mirrors any writer's writes, so this list is the
+# generator's (--x-tap all), not a property of the RTL.
+X_TAP_OPS = (OP_VEC_NORM, OP_VEC_SWG, OP_B_JOB, OP_C_JOB)
+
+
+def check_xkeep(steps, ck, taps=None):
     """C10: FLG_X_KEEP against the program's own dataflow, from the bytes.  A flag is
     allowed on A job j iff the previous A job of the token had the same src and n_cols
     and no step since names src as its destination; it is refused anywhere else, and
-    any of bits 4..6 on a non-A step is refused.  An allowed job left unflagged is
+    any of bits 5..6 on a non-A step is refused.  An allowed job left unflagged is
     counted, not failed.  Each refusal names the clause that refused it
     (C10-xkeep-first, -src, -ncols, -region, -written) so a mutation row can say
     which clause it expects to kill it.  Returns (flagged, allowed_unflagged,
-    a_jobs, narrow_x, narrow_y)."""
+    a_jobs, narrow_x, narrow_y).
+
+    C11 (x direct, docs/2026-12-09_xdirect.md): bit 4 on a non-A step is FLG_X_TAP.  It is
+    refused (C10-flag-op) on an opcode outside X_TAP_OPS or with no region destination.  A
+    tap leaves A's memory holding (dst, n_rows), exactly as an A job's copy holds (src,
+    n_cols), so the C10 rule above then decides its consumer's FLG_X_KEEP.  And every tap
+    must be CONSUMED (C11-tap-consumer): the next A job of the token reads its destination
+    with n_cols = its n_rows, and no step between names the region as its destination or
+    carries a tap itself.  `taps`, if a list, receives the tap count."""
     fk, fy, fx = (rtl_flag("FLG_X_KEEP"), rtl_flag("FLG_Y_NARROW"),
                   rtl_flag("FLG_X_NARROW"))
+    ft = rtl_flag("FLG_X_TAP")
     last, written = None, set()
-    flagged = loose = na = nx = ny = 0
+    flagged = loose = na = nx = ny = nt = 0
+    pend = None                       # (step idx, region, n_rows) of a tap not yet consumed
+
+    def tap_unused(d, why):
+        ck(False, "C11-tap-consumer", "step %d: FLG_X_TAP on %s -> %s n_rows %d, but %s"
+           % (pend[0], steps_by_idx[pend[0]].opname, d.rname(pend[1]), pend[2], why))
+
+    steps_by_idx = dict((d.idx, d) for d in steps)
     for d in steps:
+        tap = d.opcode != OP_A_JOB and bool(d.flags & ft)
         if d.opcode != OP_A_JOB:
-            ck(not d.flags & (fk | fx | fy), "C10-flag-op",
-               "step %d: an A-only flag (bits 4..6) on a %s" % (d.idx, d.opname))
+            ck(not d.flags & (fx | fy), "C10-flag-op",
+               "step %d: an A-only flag (bits 5..6) on a %s" % (d.idx, d.opname))
+            if tap:
+                ok = ck(d.opcode in X_TAP_OPS and d.dst < len(RNAME), "C10-flag-op",
+                        "step %d: FLG_X_TAP (bit 4) on a %s with destination %s: only a "
+                        "norm, SwiGLU, B or C step writing a region may carry it"
+                        % (d.idx, d.opname, d.rname(d.dst)))
+                tap = tap and ok
+        if pend is not None and d.opcode != OP_A_JOB:
+            if d.opcode == OP_END_TOKEN:
+                tap_unused(d, "no A job follows it in the token")
+                pend = None
+            elif tap or d.dst == pend[1]:
+                tap_unused(d, "step %d (%s) %s before any A job"
+                           % (d.idx, d.opname, "taps" if tap else "writes the region"))
+                pend = None
         if d.opcode == OP_END_TOKEN:
             last, written = None, set()
+        elif tap:
+            nt += 1
+            pend = (d.idx, d.dst, d.n_rows)
+            last, written = (d.dst, d.n_rows), set()
+            continue
         elif d.opcode == OP_A_JOB:
+            if pend is not None:
+                if d.src != pend[1] or d.n_cols != pend[2]:
+                    tap_unused(d, "the next A job (step %d) reads %s n_cols %d"
+                               % (d.idx, d.rname(d.src), d.n_cols))
+                pend = None
             na += 1
             nx += 1 if d.flags & fx else 0
             ny += 1 if d.flags & fy else 0
@@ -357,6 +404,8 @@ def check_xkeep(steps, ck):
             last, written = (d.src, d.n_cols), set()
         if d.opcode != OP_END_TOKEN and d.dst < len(RNAME):
             written.add(d.dst)
+    if isinstance(taps, list):
+        taps.append(nt)
     return flagged, loose, na, nx, ny
 
 
@@ -993,9 +1042,11 @@ def xkeep_main(a):
     for d in steps:
         c.ck(d.pad3 == 0, "C6-pad3", "step %d: word 3 pad is not 0" % d.idx)
         c.ck(d.pad7 == 0, "C6-pad7", "step %d: word 7 is not 0" % d.idx)
-    f, loose, na, nx, ny = check_xkeep(steps, c.ck)
+    nt = []
+    f, loose, na, nx, ny = check_xkeep(steps, c.ck, taps=nt)
     print("DPROG_XKEEP steps %d a_jobs %d flagged %d allowed_unflagged %d "
-          "narrow_x %d narrow_y %d" % (len(steps), na, f, loose, nx, ny))
+          "narrow_x %d narrow_y %d" % (len(steps), na, f, loose, nx, ny)
+          + (" x_tap %d" % nt[0] if nt[0] else ""))
     for tag, msg in c.fails[:a.max_report]:
         print("  FAIL %-14s %s" % (tag, msg))
     print("DPROG_ORACLE: %s" % ("PASS" if not c.fails else "FAIL"))

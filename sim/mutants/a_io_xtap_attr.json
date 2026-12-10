@@ -1,0 +1,95 @@
+{
+ "tb": "tb_a_io",
+ "deps": [
+  "rtl/util_pkg.vhd",
+  "rtl/model_cfg_pkg.vhd",
+  "rtl/llama_map_pkg.vhd",
+  "rtl/region_mem.vhd",
+  "rtl/act_mem_dp.vhd",
+  "rtl/a_io.vhd",
+  "sim/tb_a_io.vhd"
+ ],
+ "stop_time": "50ms",
+ "timeout_s": 1800,
+ "generics": [
+  "-gTAP=false"
+ ],
+ "rows": [
+  {
+   "tag": "Z0",
+   "expect": "PASS"
+  },
+  {
+   "tag": "XA",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "(a) the record ignores writes to the last tapped region: a job whose x was overwritten after the tap closed is skipped",
+   "old": "if (t_el_we = '1' and t_el_wreg = r) or (t_g_we = '1' and to_integer(t_g_wreg) = r) then",
+   "new": "if ((t_el_we = '1' and t_el_wreg = r) or (t_g_we = '1' and to_integer(t_g_wreg) = r)) and not (A_X_TAP and r = tp_reg) then"
+  },
+  {
+   "tag": "XB",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "(b) the tap writes one element wrong into A's x (group 3, lane 0, bit 0)",
+   "old": "          xg_data <= tgd;\n",
+   "new": "          if tap_g = '1' and t_g_waddr = 3 then xg_data <= tgd(LANES*MANT_W-1 downto 1) & not tgd(0); else xg_data <= tgd; end if;\n"
+  },
+  {
+   "tag": "XB2",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "(b) an element-port tap writes element 5 off by one",
+   "old": "tgd((i+1)*MANT_W-1 downto i*MANT_W) := std_logic_vector(t_el_wdata);",
+   "new": "tgd((i+1)*MANT_W-1 downto i*MANT_W) := std_logic_vector(t_el_wdata + boolean'pos(t_el_waddr = 5));"
+  },
+  {
+   "tag": "XC",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the tap mirrors element writes to every region, not only the tapped one",
+   "old": "tap_el <= '1' when A_X_TAP and tp_on = '1' and t_el_we = '1' and t_el_wreg = tp_reg else '0';",
+   "new": "tap_el <= '1' when A_X_TAP and tp_on = '1' and t_el_we = '1' else '0';"
+  },
+  {
+   "tag": "XD",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the close does not clear the tapped region's dirty bit (every tap-fed keep copies: liveness, not values)",
+   "old": "            dirty(tp_reg) <= '0';\n",
+   "new": "            null;\n"
+  },
+  {
+   "tag": "XE",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "opening a tap does not invalidate the record: a broken tap leaves the previous record over a changed memory",
+   "old": "            t_valid <= '0';                       -- A's memory starts to change now",
+   "new": "            null;"
+  },
+  {
+   "tag": "XF",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "XS_KEEP does not wait for in-flight tap writes: unreachable here (x_go is >= 3 cycles after the closing issue in this bench and 1 cycle after it on the card, X_PIPE 1); a guard, reported as a survivor",
+   "old": "if k >= 1 and tp_fly <= 1 then",
+   "new": "if k >= 1 then"
+  },
+  {
+   "tag": "XH",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the tap ignores a group write's lane enables and writes all eight lanes",
+   "old": "            tgbe := t_g_wbe;",
+   "new": "            tgbe := (others => '1');"
+  },
+  {
+   "tag": "XI",
+   "expect": "PASS",
+   "file": "rtl/a_io.vhd",
+   "why": "the cursor accepts a group whose lowest lane is past it",
+   "old": "elsif gap or base + lo > cur then",
+   "new": "elsif gap then"
+  }
+ ]
+}

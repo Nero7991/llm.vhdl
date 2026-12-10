@@ -42,6 +42,35 @@
 --                 does not confirm is copied anyway and sets the sticky f_xkeep_ref.
 --   A_X_WIDE      F3: LANES elements per cycle through the region file's group read port
 --                 into the activation memory's group write port, when j_xnarrow = '0'.
+--   A_X_TAP       x DIRECT (docs/2026-12-09_xdirect.md; lever 1 of
+--                 docs/2026-12-09_job-fixed-cost.md).  Needs A_X_KEEP.  A step that is NOT an
+--                 A job and carries FLG_X_TAP (llama_map_pkg) opens a TAP on its destination
+--                 region at its issue (s_issue with s_tap): from then until the next issue of
+--                 any step, every write the region file takes for that region (element port
+--                 or group port, any writer) is ALSO written, same address, same mantissa,
+--                 into A's activation memory, by this entity's own x write ports.  So the
+--                 producer (norm, SwiGLU, ...) writes x as it writes the region, and the next
+--                 A job's FLG_X_KEEP is confirmed by the record instead of copying.
+--                 THE RECORD IS STILL THE ONLY AUTHORITY.  The tap tracks a cursor: element 0
+--                 upward, each write at or below the cursor (a group: contiguous lanes whose
+--                 lowest is at or below it).  A write past the cursor, an element and a group
+--                 write to the region in one cycle, or a group write on a card without the
+--                 group x port (A_X_WIDE false) BREAKS the tap.  At the closing issue an
+--                 unbroken tap sets the record to (region, cursor) and clears the region's
+--                 dirty bit; a broken one leaves the record invalid (it was invalidated at the
+--                 opening issue, when A's memory started to change).  So a skip still needs
+--                 t_src = j_src, t_cols = j_cols (every element 0..j_cols-1 was mirrored and
+--                 none beyond) and no write to the region since the close.  Anything else
+--                 copies, and a flagged job that copies raises f_xkeep_ref as before.
+--                 NOT A MIRROR OF THE REGION FILE (CLAUDE.md "never mirror a region from the
+--                 same write port"): the region file's write ports are only READ here, the
+--                 activation memory is a separate memory with one writer (this entity), and
+--                 its contents are whatever the last copy or tap left, not a copy of any one
+--                 region.  The card build checks both memories' write enables in the netlist
+--                 (hw/jc/card/jccard_levers.tcl jccard_xdirect_we_census).
+--                 Timing: a tap write goes out on the edge after the region write, through the
+--                 group port (X_PIPE stages) when A_X_WIDE, else the element port; XS_KEEP
+--                 holds x_done until the last one has landed, so the x_done contract holds.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -59,6 +88,7 @@ entity a_io is
     A_DRAIN_WIDE : boolean  := false;
     A_X_KEEP     : boolean  := false;
     A_X_WIDE     : boolean  := false;
+    A_X_TAP      : boolean  := false;
     X_PIPE       : natural  := 1
   );
   -- every output has an initial value, so an arm that is not built (a lever off) presents
@@ -103,6 +133,16 @@ entity a_io is
     t_el_wreg : in  natural range 0 to NREGION-1;
     t_g_we    : in  std_logic;
     t_g_wreg  : in  unsigned(7 downto 0);
+    -- A_X_TAP: the rest of the two write ports (address and data), and D's step issue.
+    -- Defaults so an instantiation that predates the lever is unchanged.
+    t_el_waddr : in natural range 0 to REGMAX-1 := 0;
+    t_el_wdata : in signed(MANT_W-1 downto 0) := (others => '0');
+    t_g_waddr  : in unsigned(GA_W-1 downto 0) := (others => '0');
+    t_g_wbe    : in std_logic_vector(LANES-1 downto 0) := (others => '0');
+    t_g_wdata  : in std_logic_vector(LANES*MANT_W-1 downto 0) := (others => '0');
+    s_issue    : in std_logic := '0';     -- D issued a step (any unit): job_issue
+    s_tap      : in std_logic := '0';     -- ... a non-A step carrying FLG_X_TAP
+    s_dst      : in natural range 0 to 255 := 0;   -- ... and its destination region
     -- A's activation memory: element write and group write
     xw_we     : out std_logic := '0';
     xw_addr   : out std_logic_vector(15 downto 0) := (others => '0');
@@ -142,6 +182,15 @@ architecture rtl of a_io is
   signal t_ok    : std_logic;
   signal cp_beg, cp_end : std_logic := '0';
   signal f_ref   : std_logic := '0';
+  -- A_X_TAP: the open tap (region, cursor, broken) and this cycle's mirrored writes
+  constant CHK_TAP : natural := 0 - boolean'pos(A_X_TAP and not A_X_KEEP);
+  signal tp_on   : std_logic := '0';
+  signal tp_reg  : natural range 0 to NREGION-1 := 0;
+  signal tp_cur  : natural range 0 to 65535 := 0;
+  signal tp_bad  : std_logic := '0';
+  signal tap_el, tap_g : std_logic;
+  -- tap writes still in flight to the activation memory (XS_KEEP waits for them)
+  signal tp_fly  : natural range 0 to X_PIPE + 1 := 0;
 begin
   f_xkeep_ref <= f_ref;
 
@@ -161,6 +210,10 @@ begin
           else '0';
 
   tg : process(clk) is
+    variable cur, base : natural range 0 to 65535 + LANES;
+    variable lo, hi    : natural range 0 to LANES;
+    variable gap       : boolean;
+    variable bad       : std_logic;
   begin
     if rising_edge(clk) then
       if rst = '1' or tok_go = '1' then
@@ -184,8 +237,66 @@ begin
           dirty(r) <= '1';
         end if;
       end loop;
+      -- A_X_TAP.  After the loop: the close's clear of the tapped region wins over a write
+      -- on the closing edge, which the tap mirrored (tp_on is still '1' in that cycle).
+      if A_X_TAP then
+        cur := tp_cur;
+        bad := tp_bad;
+        if tap_el = '1' and tap_g = '1' then
+          bad := '1';
+        elsif tap_el = '1' then
+          if t_el_waddr = cur then
+            cur := cur + 1;
+          elsif t_el_waddr > cur then
+            bad := '1';
+          end if;
+        elsif tap_g = '1' then
+          lo := LANES; hi := 0; gap := false;
+          for i in 0 to LANES-1 loop
+            if t_g_wbe(i) = '1' then
+              if lo = LANES then lo := i; end if;
+              if hi /= 0 and hi /= i then gap := true; end if;
+              hi := i + 1;
+            end if;
+          end loop;
+          base := to_integer(t_g_waddr) * LANES;
+          if not A_X_WIDE then
+            bad := '1';                           -- no group x port to mirror it into
+          elsif lo = LANES then
+            null;                                 -- no lane written
+          elsif gap or base + lo > cur then
+            bad := '1';
+          elsif base + hi > cur then
+            cur := base + hi;
+          end if;
+        end if;
+        tp_cur <= cur;
+        tp_bad <= bad;
+        if tok_go = '1' or rst = '1' then      -- (operand order keeps M11's anchor unique)
+          tp_on <= '0';
+        elsif s_issue = '1' then
+          if tp_on = '1' and bad = '0' then
+            t_valid <= '1';
+            t_src   <= tp_reg;
+            t_cols  <= cur;
+            dirty(tp_reg) <= '0';
+          end if;
+          tp_on <= '0';
+          if s_tap = '1' and s_dst < NREGION then
+            tp_on  <= '1';
+            tp_reg <= s_dst;
+            tp_cur <= 0;
+            tp_bad <= '0';
+            t_valid <= '0';                       -- A's memory starts to change now
+          end if;
+        end if;
+      end if;
     end if;
   end process;
+
+  tap_el <= '1' when A_X_TAP and tp_on = '1' and t_el_we = '1' and t_el_wreg = tp_reg else '0';
+  tap_g  <= '1' when A_X_TAP and tp_on = '1' and t_g_we = '1'
+                     and to_integer(t_g_wreg) = tp_reg else '0';
 
   -- ---------------------------------------------------------------- copy-in
   cp : process(clk) is
@@ -195,6 +306,8 @@ begin
     variable ng   : natural range 0 to MAXCOLS / LANES + 1 := 0;
     variable fl   : natural range 0 to X_PIPE := 0;
     variable fl_n : natural range 0 to X_PIPE := 0;
+    variable tgd  : std_logic_vector(LANES*MANT_W-1 downto 0);
+    variable tgbe : std_logic_vector(LANES-1 downto 0);
   begin
     if rising_edge(clk) then
       er_en  <= '0';
@@ -207,6 +320,40 @@ begin
       cp_end <= '0';
       if fault_clr = '1' then
         f_ref <= '0';
+      end if;
+      if tp_fly > 0 then
+        tp_fly <= tp_fly - 1;
+      end if;
+      -- A_X_TAP: mirror this cycle's write to the tapped region into the activation memory.
+      -- A tap is open only between a non-A step's issue and the next issue, and a copy runs
+      -- only after an A job's issue, so the x write ports are free here (asserted).
+      if A_X_TAP and (tap_el = '1' or tap_g = '1') then
+        assert xs = XS_IDLE
+          report "a_io: a tap write while a copy runs (the tap must close at every issue)"
+          severity failure;
+        if tap_el = '1' and not A_X_WIDE then
+          xw_we   <= '1';
+          xw_addr <= std_logic_vector(to_unsigned(t_el_waddr, 16));
+          xw_data <= std_logic_vector(t_el_wdata);
+          tp_fly  <= 1;
+        elsif A_X_WIDE then
+          if tap_el = '1' then
+            -- one element through the group port: its group, its lane, the value replicated
+            for i in 0 to LANES-1 loop
+              tgd((i+1)*MANT_W-1 downto i*MANT_W) := std_logic_vector(t_el_wdata);
+              if t_el_waddr mod LANES = i then tgbe(i) := '1'; else tgbe(i) := '0'; end if;
+            end loop;
+            xg_addr <= std_logic_vector(to_unsigned(t_el_waddr / LANES, 16));
+          else
+            tgd  := t_g_wdata;
+            tgbe := t_g_wbe;
+            xg_addr <= std_logic_vector(resize(t_g_waddr, 16));
+          end if;
+          xg_we   <= '1';
+          xg_data <= tgd;
+          xg_be   <= tgbe;
+          tp_fly  <= X_PIPE + 1;
+        end if;
       end if;
       if rst = '1' then
         xs := XS_IDLE;
@@ -237,11 +384,13 @@ begin
           when XS_IDLE => null;
 
           when XS_KEEP =>
-            if k = 1 then
+            -- tp_fly <= 1: no tap write is still on its way (it lands on this edge at the
+            -- latest); always 0 without A_X_TAP, so the skip is 2 cycles as before
+            if k >= 1 and tp_fly <= 1 then
               x_done <= '1';
               xs := XS_IDLE;
-            else
-              k := k + 1;
+            elsif k = 0 then
+              k := 1;
             end if;
 
           when XS_RD =>

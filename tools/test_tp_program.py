@@ -88,6 +88,7 @@ def test_tp_slot_policy_parameter():
 
 
 REPO = os.path.normpath(os.path.join(HERE, ".."))
+XD = ["--x-keep", "--x-tap", "norm_swg"]
 TABLES = {
     "sim/llama_top_dtbl_pp_b4a4.hex": ["--blocks", "4", "--attn-int", "4"],
     "sim/llama_top_dtbl_tp_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd", "64",
@@ -96,6 +97,14 @@ TABLES = {
                                               "64", "--tp-die", "0"],
     "sim/llama_top_dtbl_tp3_d1_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd",
                                               "64", "--tp-die", "1"],
+    # x direct (docs/2026-12-09_xdirect.md): the same tables with --x-keep --x-tap norm_swg
+    "sim/llama_top_dtbl_pp_xd_b4a4.hex": ["--blocks", "4", "--attn-int", "4"] + XD,
+    "sim/llama_top_dtbl_tp_xd_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2", "--attn-hd",
+                                             "64", "--tp-emu"] + XD,
+    "sim/llama_top_dtbl_tp3_d0_xd_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2",
+                                                 "--attn-hd", "64", "--tp-die", "0"] + XD,
+    "sim/llama_top_dtbl_tp3_d1_xd_b4a2h64.hex": ["--blocks", "4", "--attn-int", "2",
+                                                 "--attn-hd", "64", "--tp-die", "1"] + XD,
 }
 
 

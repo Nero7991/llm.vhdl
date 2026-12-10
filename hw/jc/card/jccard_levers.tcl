@@ -464,6 +464,54 @@ proc jccard_nfuse_lever_checks {f text} {
                [jccard_n1_mod_check {rmsnorm_bf_mem(?:__parameterized[0-9]+)?} FUSE_SSQ $f $text]]
 }
 
+# ---- 2026-12-09 (xdirect): JC_XDIRECT_LEVERS -------------------------------------------------
+# jccard_xdirect_lever_checks <x 0|1> <text>: JC_XDIRECT_LEVERS (docs/2026-12-09_xdirect.md).
+#   fk33_llama_top.A_X_TAP   x   (jccard_n1_mod_check: under the lever >= 1 elaboration and every
+#                                 one bound 1; off, 0 or absent: a tree before the generic existed)
+#   a_io.A_X_TAP             x   (the same rule on the unit that implements the tap)
+proc jccard_xdirect_lever_checks {x text} {
+  return [list [jccard_n1_mod_check {fk33_llama_top(?:__parameterized[0-9]+)?} A_X_TAP $x $text] \
+               [jccard_n1_mod_check {a_io(?:__parameterized[0-9]+)?} A_X_TAP $x $text]]
+}
+
+# jccard_xdirect_we_verdict <class> <list of {cell live_pins}>: {ok detail} for one memory class
+# of the x direct write-enable census.  CLAUDE.md "never mirror a region from the same write
+# port": builds 15/17 grounded every write enable of the region's own BRAMs beside a second array
+# written from the same port, and no bench could see it.  Under x direct A's x memory takes the
+# region file's writes, so BOTH memories are censused in the synthesized netlist: refused when the
+# class has no block RAM at all (unchecked) or any RAM has every write-enable pin on a constant.
+proc jccard_xdirect_we_verdict {cls cells} {
+  if {[llength $cells] == 0} { return [list 0 "$cls: no block RAM found (unchecked)"] }
+  set dead {}
+  foreach c $cells { lassign $c n live; if {$live == 0} { lappend dead $n } }
+  if {[llength $dead] > 0} {
+    return [list 0 "$cls: [llength $dead] of [llength $cells] block RAMs have every write enable on a constant ([join $dead { }])"]
+  }
+  return [list 1 "$cls: [llength $cells] block RAMs, every one with live write enables"]
+}
+
+# jccard_xdirect_we_census: in an OPEN synthesized design (build_card.tcl, after open_run
+# synth_1).  Returns {{regmem ok detail} {xmem ok detail}}.  The cell patterns are the RTL
+# instance names: rtl/region_mem.vhd's per-region `bank` (g_region[r]) and rtl/mv4i_tcore.vhd's
+# `xmem` (rtl/act_mem_dp.vhd's `mem`).  NOT RUN ON A REAL NETLIST YET (2026-12-09): the first
+# x direct build is its first use; a zero count refuses rather than passes.
+proc jccard_xdirect_we_census {} {
+  set out {}
+  foreach {cls pat} {regmem {*u_regmem/g_region[*].bank_reg*} xmem {*/xmem/mem_reg*}} {
+    set cells {}
+    foreach c [get_cells -hier -quiet -filter "NAME =~ \"$pat\" && REF_NAME =~ RAMB*"] {
+      set live 0
+      foreach pin [get_pins -quiet -of $c -filter {REF_PIN_NAME =~ WEBWE* || REF_PIN_NAME =~ WEA*}] {
+        set n [get_nets -of $pin -quiet]
+        if {$n ne "" && [get_property TYPE $n] ne "GROUND" && [get_property TYPE $n] ne "POWER"} { incr live }
+      }
+      lappend cells [list [file tail $c] $live]
+    }
+    lappend out [concat $cls [jccard_xdirect_we_verdict $cls $cells]]
+  }
+  return $out
+}
+
 # jccard_gt_loc_verdict <tpl> <channel LOCs> <COMMON LOCs>: {ok detail}.  Without the TP link: one
 # GTYE4_CHANNEL at GTYE4_CHANNEL_X0Y0 (the PP lane, spec 1b.2).  Under it: exactly the eight measured
 # channels GTYE4_CHANNEL_X0Y0, Y2, .., Y14 and one GTYE4_COMMON per quad, X0Y0..X0Y3 (the four
@@ -530,6 +578,20 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     lassign $argv - bg f
     set fh [open $f]; set text [read $fh]; close $fh
     foreach c [jccard_n2_lever_checks $bg $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
+  # `tclsh jccard_levers.tcl xdirect_checks <x 0|1> <file>`: one CHECK line per check (2026-12-09)
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "xdirect_checks"} {
+    lassign $argv - x fn
+    set fh [open $fn]; set text [read $fh]; close $fh
+    foreach chk [jccard_xdirect_lever_checks $x $text] { puts "CHECK [join $chk { }]" }
+    exit 0
+  }
+  # `tclsh jccard_levers.tcl xdirect_we <class> <name:live ...>`: the census verdict (2026-12-09)
+  if {[llength $argv] >= 2 && [lindex $argv 0] eq "xdirect_we"} {
+    set cells {}
+    foreach a [lrange $argv 2 end] { lappend cells [split $a :] }
+    puts "VERDICT [join [jccard_xdirect_we_verdict [lindex $argv 1] $cells] { }]"
     exit 0
   }
   # `tclsh jccard_levers.tcl nfuse_checks <f 0|1> <file>`: one CHECK line per check (2026-12-09)

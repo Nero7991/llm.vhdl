@@ -70,6 +70,11 @@ entity tb_llama_top_pair3 is
     --     RX_REF equality.
     CARD_NORM   : boolean := false;
     NFUSE       : boolean := false;
+    --   XTAP (2026-12-09, docs/2026-12-09_xdirect.md): x direct on both dies, each loading its
+    --     phase 3 program generated with --x-keep --x-tap norm_swg
+    --     (sim/llama_top_dtbl_tp3_d{0,1}_xd_b4a2h64.hex).  Rows tb_llama_top_xd_pair3 and
+    --     tb_llama_top_xd_nfuse_pair.  Default false: the gate row unchanged.
+    XTAP        : boolean := false;
     DN_AT       : time    := 20 us;
     DN_LEN      : time    := 4 us);
 end entity;
@@ -109,6 +114,10 @@ architecture tb of tb_llama_top_pair3 is
   function dfile(d : natural) return string is
   begin
     if d = 0 and D0_TBL /= "" then return D0_TBL; end if;
+    if XTAP then
+      if d = 0 then return "llama_top_dtbl_tp3_d0_xd_b4a2h64.hex"; end if;
+      return "llama_top_dtbl_tp3_d1_xd_b4a2h64.hex";
+    end if;
     if d = 0 then return "llama_top_dtbl_tp3_d0_b4a2h64.hex"; end if;
     return "llama_top_dtbl_tp3_d1_b4a2h64.hex";
   end function;
@@ -165,6 +174,7 @@ begin
         KV_V_BASE_G => 8192,
         KV_NB_G     => 16384,
         DTBL_FILE   => dfile(d),
+        A_X_TAP     => XTAP,
         WKEY_FILE   => kfile(d),
         TP_RES3     => true,
         TP_EMU      => false,
