@@ -2084,3 +2084,26 @@ unexpected endpoint's source named.
   term); (2) whether the extra falls cause the scatter (per-GO events are cumulative counters; the
   last-GO cost of a fall is not isolated).
 - Results: hw/jc/card/results/jccard_clev1_2026-12-09/silicon/.
+
+## 2026-12-10 jccard_x1 on silicon (main session, autonomous)
+
+- Build: x1 0d811a06 (c-levers + link-diag counters v3 + norm-fuse, JC_NFUSE_LEVERS=1 with JC_NORM_LEVERS=1),
+  clev1 environment otherwise. WNS +0.061 clk_core, +0.15 aclk_a, +0.13 bclk.
+- Programmed 00:50 ET, weights loaded 02:55, relink clean (B rx1 was down before relink; all eight cores up after).
+- S5 N500 input x2 PASS (500 GOs each, ids equal tp1b). Peak SLR: A 58.5 C, B 76.7 C (fabric), no OT/alarm.
+- S7 4x4, three sweeps, last-GO cycles (MEASURED seam counter; tok/s DERIVED at 125 MHz):
+  p1 7.198/7.524/7.542M (best 17.37); p125 8.015/7.425/8.146M; p250 8.398/8.070/7.827M; p375 8.370/8.326/8.396M;
+  p500 8.324/8.282/8.426M (15.09 best, 14.98 mean) vs clev1 p500 15.39 mean. p500 id 3575 EQUAL every sweep.
+- Result: NOT faster than clev1. The norm-fuse saving (~83k cycles/token DERIVED) is under the scatter, and the
+  link got worse: ms-scale exchange stalls (ex_hist 1-10 ms bin) per GO are 2.8-4.3 on all 12 x1 runs vs 1.4-2.5 on
+  all 12 clev1 runs. About 1.2 extra stalls x ~1.3 ms is ~0.2M cycles/token, which cancels the lever.
+- v3 counters (first silicon readings): p500 rxdn_n 2033-2384 per die (about 4 whole-direction RX outages per
+  token), mean ~1.3 ms, max 1.96-3.0 ms; rxdn time ~2.6-3.0 s of a ~43 s run. p1 runs (2 GOs) already show 8-10
+  outages. dn_edges: die B TX lanes 0,1 fall 2-3x more than lanes 2,3; die A even. RESEND unattributed is ~99.6% of
+  resent (expected ~0): likely a units mismatch (beats vs chunks), under investigation.
+- Pattern across builds: each bitstream with more fabric activity (clev1, then x1) raises under-load falls.
+- Ruling: the link outage is now the throughput item (~5-8% of the token). Dispatched link-rxinit (sim/code only):
+  why RX re-init takes ms, why lanes fall together, smallest change that turns a whole-direction outage into a
+  single-lane fall. x2 (x1 + xdirect, + lever 2 if verified) holds until that agent reports, so one build can carry
+  both compute levers and a link change.
+- Results: hw/jc/card/results/jccard_x1_2026-12-10/silicon/.

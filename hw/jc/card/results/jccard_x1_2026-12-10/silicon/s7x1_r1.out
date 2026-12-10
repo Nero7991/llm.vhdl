@@ -1,0 +1,33 @@
+S7 start 2026-12-10T01:00:46-07:00: configs 4x4|0xF|0xF, positions 0 and 500, clk_core 125 MHz, row base 0,120960
+TEMPS s7 before 2026-12-10T01:00:46-07:00
+TEMP die=A ts=2026-12-10T03:00:43.386-05:00 slr0=54.2396 slr1=52.9961 vrm=51 vrm_a=10
+TEMP die=B ts=2026-12-10T03:00:43.386-05:00 slr0=72.7358 slr1=70.7929 vrm=66 vrm_a=12.5
+S7 4x4_p500 run 01:01:42: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 500
+[4x4_p500] JCLOOP_TEMP run=s7_4x4_p500 die=A max_slr0=56.5 max_slr1=55.6 slr_from=fabric(8) vrm_max=52 vrm_a_max=17.50 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=4.12 samples=8 missing=0 span_s=43 fab=8 fab_max_slr0=59.2 fab_max_slr1=57.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[4x4_p500] JCLOOP_TEMP run=s7_4x4_p500 die=B max_slr0=75.6 max_slr1=73.0 slr_from=fabric(8) vrm_max=66 vrm_a_max=20.50 vccint_min=0.848 sysmon_vccint_min=0.846 hbm_a_max=4.88 samples=8 missing=0 span_s=43 fab=8 fab_max_slr0=78.4 fab_max_slr1=75.7 fab_vccint_min=0.821 fab_ot=0 fab_alarm=0
+[4x4_p500] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=4x4 ab=0xF ba=0xF pos=500 gos=501 cyc_A=8324333 cyc_B=8324306 skew=27 tok_s=15.016 tok_s_A=15.016 tok_s_B=15.016 a_job_per_go_A=2760602 a_job_per_go_B=2768327 id=3575 ref=EQUAL
+S7 4x4_p1 run 01:03:17: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 1
+[4x4_p1] JCLOOP_TEMP run=s7_4x4_p1 die=A max_slr0=55.1 max_slr1=54.2 slr_from=fabric(4) vrm_max=51 vrm_a_max=11.00 vccint_min=0.848 sysmon_vccint_min=0.853 hbm_a_max=0.50 samples=4 missing=0 span_s=9 fab=4 fab_max_slr0=59.2 fab_max_slr1=57.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[4x4_p1] JCLOOP_TEMP run=s7_4x4_p1 die=B max_slr0=74.0 max_slr1=73.1 slr_from=fabric(4) vrm_max=67 vrm_a_max=12.75 vccint_min=0.848 sysmon_vccint_min=0.846 hbm_a_max=1.25 samples=4 missing=0 span_s=9 fab=4 fab_max_slr0=78.4 fab_max_slr1=75.7 fab_vccint_min=0.821 fab_ot=0 fab_alarm=0
+[4x4_p1] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=4x4 ab=0xF ba=0xF pos=1 gos=2 cyc_A=7197514 cyc_B=7197562 skew=48 tok_s=17.367 tok_s_A=17.367 tok_s_B=17.367 a_job_per_go_A=2760186 a_job_per_go_B=2768392 id=220 ref=NONE
+S7 4x4_p125 run 01:04:18: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 125
+[4x4_p125] JCLOOP_TEMP run=s7_4x4_p125 die=A max_slr0=55.1 max_slr1=54.1 slr_from=fabric(6) vrm_max=51 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.854 hbm_a_max=4.62 samples=6 missing=0 span_s=17 fab=6 fab_max_slr0=59.2 fab_max_slr1=57.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[4x4_p125] JCLOOP_TEMP run=s7_4x4_p125 die=B max_slr0=75.2 max_slr1=73.0 slr_from=fabric(6) vrm_max=66 vrm_a_max=19.75 vccint_min=0.848 sysmon_vccint_min=0.849 hbm_a_max=4.88 samples=6 missing=0 span_s=17 fab=6 fab_max_slr0=78.4 fab_max_slr1=75.7 fab_vccint_min=0.821 fab_ot=0 fab_alarm=0
+[4x4_p125] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=4x4 ab=0xF ba=0xF pos=125 gos=126 cyc_A=8014540 cyc_B=8014510 skew=30 tok_s=15.597 tok_s_A=15.597 tok_s_B=15.597 a_job_per_go_A=2760732 a_job_per_go_B=2768317 id=198 ref=NONE
+S7 4x4_p250 run 01:05:30: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 250
+[4x4_p250] JCLOOP_TEMP run=s7_4x4_p250 die=A max_slr0=55.7 max_slr1=54.3 slr_from=fabric(7) vrm_max=51 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.837 hbm_a_max=3.75 samples=7 missing=0 span_s=24 fab=7 fab_max_slr0=59.2 fab_max_slr1=57.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[4x4_p250] JCLOOP_TEMP run=s7_4x4_p250 die=B max_slr0=75.5 max_slr1=72.7 slr_from=fabric(7) vrm_max=66 vrm_a_max=23.25 vccint_min=0.848 sysmon_vccint_min=0.846 hbm_a_max=7.62 samples=7 missing=0 span_s=24 fab=7 fab_max_slr0=78.4 fab_max_slr1=75.7 fab_vccint_min=0.820 fab_ot=0 fab_alarm=0
+[4x4_p250] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=4x4 ab=0xF ba=0xF pos=250 gos=251 cyc_A=8397921 cyc_B=8397902 skew=19 tok_s=14.885 tok_s_A=14.885 tok_s_B=14.885 a_job_per_go_A=2761147 a_job_per_go_B=2768331 id=2600 ref=NONE
+S7 4x4_p375 run 01:07:03: lanes A->B 0xF B->A 0xF, max-new 2, last GO at position 375
+[4x4_p375] JCLOOP_TEMP run=s7_4x4_p375 die=A max_slr0=56.8 max_slr1=54.9 slr_from=fabric(10) vrm_max=52 vrm_a_max=17.75 vccint_min=0.848 sysmon_vccint_min=0.842 hbm_a_max=4.50 samples=10 missing=0 span_s=55 fab=10 fab_max_slr0=59.2 fab_max_slr1=57.3 fab_vccint_min=0.828 fab_ot=0 fab_alarm=0
+[4x4_p375] JCLOOP_TEMP run=s7_4x4_p375 die=B max_slr0=76.3 max_slr1=73.2 slr_from=fabric(10) vrm_max=68 vrm_a_max=20.75 vccint_min=0.848 sysmon_vccint_min=0.833 hbm_a_max=5.50 samples=10 missing=0 span_s=55 fab=10 fab_max_slr0=79.0 fab_max_slr1=76.0 fab_vccint_min=0.820 fab_ot=0 fab_alarm=0
+[4x4_p375] JCLOOP_DONE ids=2 reason=MAX_NEW tp3=ok
+S7_ROW cfg=4x4 ab=0xF ba=0xF pos=375 gos=376 cyc_A=8370094 cyc_B=8370107 skew=13 tok_s=14.934 tok_s_A=14.934 tok_s_B=14.934 a_job_per_go_A=2760936 a_job_per_go_B=2768322 id=458 ref=NONE
+TEMPS s7 after 2026-12-10T01:08:07-07:00
+TEMP die=A ts=2026-12-10T03:08:05.127-05:00 slr0=53.7422 slr1=54.5038 vrm=52 vrm_a=10
+TEMP die=B ts=2026-12-10T03:08:05.127-05:00 slr0=73.8238 slr1=74.1502 vrm=67 vrm_a=13
+S7_DONE 2026-12-10T01:08:08-07:00 5 runs: tok_s = 125 MHz / max(cyc_A, cyc_B) of the last GO (DERIVED, fabric-bound)
