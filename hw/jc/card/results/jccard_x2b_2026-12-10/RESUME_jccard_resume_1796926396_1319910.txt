@@ -1,0 +1,8 @@
+head=12de8b2e3f79f4ae8daa95eaee2dcbda0be29732
+nonce=jccard_resume_1796926396_1319910
+dcp=/mnt/storage/fk33_builds/jccard_x2b/proj/jc_card_routed.dcp
+dcp_sha256=198144e027628746876f61b42aee1d213c0df397c4c58b5dbf602b88dd973781
+stamp=/mnt/storage/fk33_builds/jccard_x2b/src/hw/jc/card/jc_card_bd.tcl
+stamp_sha256=a4c17167c00afd9a757dbefab2db4801861438091b7eeb1d5548d9b697f5da12
+clk_core_mhz=125
+jc_b_levers=1

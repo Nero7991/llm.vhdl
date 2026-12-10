@@ -1,0 +1,23 @@
+JCCARD_RESUMED_FROM /mnt/storage/fk33_builds/jccard_x2b/proj/jc_card_routed.dcp 198144e027628746876f61b42aee1d213c0df397c4c58b5dbf602b88dd973781
+JCCARD_RESUME_BUILD head=111a8c29590bf99eaa887ae948d4c1803ce29f45 jc_a_tiled=1 jc_a_clk_split=1 jc_a_levers=1 jc_b_levers=1 jc_b_nb_eng=1 b_place=slr0 impl=explore overconstrain_ns=2.15 clk_core_mhz=125 aclk_a_mhz=400 bclk_mhz=200 (PROVENANCE.txt)
+JCCARD_RESUME_PLAN dcp=/mnt/storage/fk33_builds/jccard_x2b/proj/jc_card_routed.dcp stamp=/mnt/storage/fk33_builds/jccard_x2b/src/hw/jc/card/jc_card_bd.tcl jc_b_levers=1 clk_core_mhz=125 src=/mnt/storage/fk33_builds/jccard_x2b/resume_src_jccard_resume_1796926396_1319910 (git archive HEAD) log=/mnt/storage/fk33_builds/jccard_x2b/resume_jccard_resume_1796926396_1319910.log checks=post-route(link_exc,a450_start,b_bcdc,bus_skew,report_cdc+B scan,route_status,WNS/WHS,WNS_CLK,bscan) then write_bitstream+ltx+reports, sentinel JCCARD_DONE after this nonce
+JCCARD_RUN root=/mnt/storage/fk33_builds/jccard_x2b part=xcvu35p-fsvh2104-2L-e clk_core_mhz=125 mem_high=24G swap_kill_bytes=32212254720 allow_neg=allow_neg nonce=jccard_resume_1796926396_1319910
+JCCARD_IMPL_DIRECTIVES impl=explore opt=ExploreWithRemap place=ExtraTimingOpt phys_opt=AggressiveExplore route=AggressiveExplore post_route_phys_opt=AggressiveExplore
+JCCARD_OVERCONSTRAIN ns=2.15
+JCCARD_B_PLACE b_place=slr0
+JCCARD_MEMORY_BUDGET MemAvailable=21357223936 SwapFree=57190158336 requested_cap=24G swap_kill=32212254720 run_capped=/home/orencollaco/GitHub/llama.vhdl-x2/hw/jc/loader/run_capped.sh vivado=/tools/Xilinx/2023.2/Vivado/2023.2/bin/vivado
++ bash /home/orencollaco/GitHub/llama.vhdl-x2/hw/jc/loader/run_capped.sh jccard_resume_1796926396_1319910 24G 32212254720 /mnt/storage/fk33_builds/jccard_x2b /tools/Xilinx/2023.2/Vivado/2023.2/bin/vivado -mode batch -nojournal -log /mnt/storage/fk33_builds/jccard_x2b/resume_jccard_resume_1796926396_1319910.log -source /mnt/storage/fk33_builds/jccard_x2b/resume_src_jccard_resume_1796926396_1319910/hw/jc/card/build_card.tcl -tclargs /mnt/storage/fk33_builds/jccard_x2b/proj xcvu35p-fsvh2104-2L-e allow_neg -clk_mhz 125 -impl explore -nonce jccard_resume_1796926396_1319910 -overconstrain 2.15 -bplace slr0 -resume_routed /mnt/storage/fk33_builds/jccard_x2b/proj/jc_card_routed.dcp -bdstamp /mnt/storage/fk33_builds/jccard_x2b/src/hw/jc/card/jc_card_bd.tcl
+Running as unit: jccard_resume_1796926396_1319910.service
+unit=jccard_resume_1796926396_1319910.service cgroup=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/jccard_resume_1796926396_1319910.service requested_cap=24G swap_kill=32212254720
+readback MemoryHigh=25769803776
+readback memory.high=25769803776
+Finished with result: success
+Main processes terminated with: code=exited/status=0
+Service runtime: 13min 58.417s
+CPU time consumed: 43min 56.597s
+sampled_peak_current=14463991808 sampled_peak_swap=7403233280 last_memory.peak=14588657664 sys_min_MemAvailable=7371112448 sys_min_SwapFree=49440944128
+RC=0
+JCCARD_SYSMON_CHECKED JCCARD_SYSMON_OK stage=pre_write_bitstream want=1 n=2 u_sm0=SYSMONE4_X0Y0 u_sm1=SYSMONE4_X0Y1
+JCCARD_IDLEPWR_CHECKED JCCARD_IDLEPWR_OK stage=pre_write_bitstream want=0 n=0
+JCCARD_TOK_CONT_CHECKED JCCARD_TOK_CONT_RESUMED JC_TOK_CONT=0 (resume: /mnt/storage/fk33_builds/jccard_x2b/src/hw/jc/card/jc_card_bd.tcl)
+JCCARD_DONE
