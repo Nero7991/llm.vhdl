@@ -103,7 +103,7 @@ def compare(t, m):
         bad.append("GT reset %r / layout %r" % (m["gt_reset"], m["gt_layout"]))
     if t.GT_FIELD != dict(txdiff=(0, 5), txpre=(8, 5), txpost=(16, 5), rxlpmen=(24, 1)):
         bad.append("GT fields")
-    if t.ID_VERSIONS.get(m["id"]) != 3:
+    if t.ID_VERSIONS.get(m["id"]) != 4:
         bad.append("ID version")
     lk = {"q_fell": t.LOCK_BIT["qpll_fell"], "q_lvl": t.LOCK_BIT["qpll_lvl"],
           "gtg_fell": t.LOCK_BIT["gtg_fell"], "gtg_lvl": t.LOCK_BIT["gtg_lvl"]}
@@ -842,3 +842,17 @@ def test_soak_sums_the_diagnostics_per_core(rig, tmp_path):
     assert re.search(r"^JCTP3_SOAK_RXDIAG die=A core=6 ch=12 hard_err=0 lane_up_falls=5 ", out, re.M), out
     assert re.search(r"^JCTP3_SOAK_RXDIAG die=B core=7 ch=14 hard_err=2 ", out, re.M), out
     assert re.search(r"^JCTP3_SOAK_LOCKS die=A qpll_fell_any_run=0x0 gtg_fell_any_run=0$", out, re.M), out
+
+
+def test_down_histogram_edges_follow_the_page_version():
+    # 2026-12-10: version 4 (0x54503304) bins RX downs at 50, 250, 500, 750, 1000, 1800, 2600 us;
+    # versions 1-3 at 1 us .. 100 ms.  The same raw words decode under the version's own names.
+    w = {T.CP_DNH + b: 10 + b for b in range(8)}
+    for ver, edges in ((3, T.DN_EDGES_V3), (4, T.DN_EDGES)):
+        d = T.decode_page(w, 4, 4, 125, role=0, version=ver)
+        h = d["rx_lanes"][0]["dn_hist"]
+        assert list(h) == T.bin_names(edges), (ver, list(h))
+        assert [h[b] for b in T.bin_names(edges)] == [10 + b for b in range(8)]
+    assert T.dn_edges(4) == (50, 250, 500, 750, 1000, 1800, 2600)
+    assert T.dn_edges(3) == (1, 4, 16, 100, 1000, 10000, 100000)
+    assert T.ID_VERSIONS[0x54503304] == 4 and T.ID_MAGIC == 0x54503304

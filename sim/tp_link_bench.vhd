@@ -56,7 +56,8 @@ entity tp_link_bench is
     TRTO   : natural := 500;
     SOAK   : natural := 0;           -- extra messages in the soak case
     LONGDN : natural := 0;           -- 1: add the two 50 ms downs (12.5M cycles, ~10 min)
-    CHECK_MASK : natural := 511);
+    CHECK_MASK : natural := 511;
+    RSID       : natural := 1);      -- 1: the per-cycle resend-cause identity check (2026-12-10); 0 = off
 end entity;
 
 architecture sim of tp_link_bench is
@@ -130,6 +131,9 @@ architecture sim of tp_link_bench is
   signal k_dnh : chist2;
   signal k_exh : c82;
   signal k_rto, k_hb, k_fo, k_pro, k_tcu, k_mtx, k_mrx, k_exm : u32_2;
+  -- LINK DIAG resend causes (rtl/tp_link.vhd c_rs_*) and the identity monitor's tallies
+  signal q_rs1, q_rs2, q_rs3, q_rs4 : u32_2;
+  signal rsid_bad, rsid_seen : natural := 0;
   -- channel controls, index d*NL + l = die d's TX lane l
   signal p_burst, p_drop, p_ackdrop : real_c := (others => 0.0);
   signal burst_max : pos_c := (others => 8);
@@ -153,6 +157,26 @@ begin
   rx_tdata(1) <= inj_tdata when inj_on = '1' else ch_tdata(1);
   rx_tlast(1) <= inj_tlast when inj_on = '1' else ch_tlast(1);
   rx_tvalid(1) <= inj_tvalid when inj_on = '1' else ch_tvalid(1);
+
+  -- RESEND-CAUSE IDENTITY (2026-12-10, docs/debugging/2026-12-10_tp-rx-reinit.md): on every cycle,
+  -- each die's c_rs_rto + c_rs_fo + c_rs_reup + c_rs_drop equals the sum of its c_tx_resent (the
+  -- identity jc_tp3.py prints as `unattributed=`; ~99.6% of resends on jccard_x1 silicon).  Both
+  -- sides are registered from the same cycle's variables, so they must agree on every cycle, not
+  -- only at the end of a case.  rsid_seen: cycles on which some resend had been counted (the check
+  -- was exercised with a nonzero sum).
+  rsid_mon : process(clk)
+    variable t, u : natural;
+  begin
+    if rising_edge(clk) then
+      for d in 0 to 1 loop
+        t := 0;
+        for l in 0 to NL-1 loop t := t + to_integer(k_txr(d)(l)); end loop;
+        u := to_integer(q_rs1(d)) + to_integer(q_rs2(d)) + to_integer(q_rs3(d)) + to_integer(q_rs4(d));
+        if t /= u then rsid_bad <= rsid_bad + 1; end if;
+        if t > 0 then rsid_seen <= rsid_seen + 1; end if;
+      end loop;
+    end if;
+  end process;
 
   gen_die : for d in 0 to 1 generate
     dut : entity work.tp_link
@@ -184,7 +208,8 @@ begin
         c_rx_dup => k_rxd(d), c_rx_stale => k_rxs(d), c_rx_dnhist => k_dnh(d),
         c_rto => k_rto(d), c_hb => k_hb(d), c_failover => k_fo(d), c_proto => k_pro(d),
         c_third_cu => k_tcu(d), c_msg_tx => k_mtx(d), c_msg_rx => k_mrx(d), c_ex_max => k_exm(d),
-        c_ex_hist => k_exh(d));
+        c_ex_hist => k_exh(d),
+        c_rs_rto => q_rs1(d), c_rs_fo => q_rs2(d), c_rs_reup => q_rs3(d), c_rs_drop => q_rs4(d));
 
     gen_lane : for l in 0 to NL-1 generate
       ch : entity work.tp_link_chan_model
@@ -851,8 +876,8 @@ begin
         tick(400);
         finish_case("C10 two 50 ms downs", 5, tmo, true);
         thrash_check("C10", 2);
-        chk(to_integer(k_dnh(1)(6)) = 1 and to_integer(k_dnh(0)(6)) = 1,
-            "C10 down histograms: one 10-100 ms down on each receiver");
+        chk(to_integer(k_dnh(1)(7)) = 1 and to_integer(k_dnh(0)(7)) = 1,
+            "C10 down histograms: one >= 2.6 ms down on each receiver (page version 4 edges)");
       end if;
     end if;
 
@@ -963,6 +988,11 @@ begin
     end if;
 
     chk(tot_msgs > 0, "SENTINEL: messages were delivered");
+    if RSID = 1 then
+      chk(rsid_bad = 0, "RSID: each die's resends by cause sum to its c_tx_resent on every cycle ("
+          & integer'image(rsid_bad) & " die-cycles differ)");
+    end if;
+    chk(rsid_seen > 0, "SENTINEL: RSID was exercised (some resend counted)");
     if e = 0 then
       report "PASS: " & NAME & " checks=" & integer'image(c) & " cases=" & integer'image(ncase)
         & " messages=" & integer'image(tot_msgs) & " faults=" & integer'image(tot_faults) severity note;

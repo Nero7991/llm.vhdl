@@ -110,10 +110,11 @@ GT_RESET = 0x00000018                     # TXDIFFCTRL 11000, cursors 0, RXLPMEN
 # both dies.  configure() leaves TXPOL as it is (the reset, or what `relink --txpol` set) unless
 # given a value (soak --txpol DIE=MASK); every snapshot records it.
 TXPOL_RESET = 0
-ID_MAGIC = 0x54503303                     # ID_V: "TP", 3, version 3 (LINK DIAG counters, 2026-12-09)
+ID_MAGIC = 0x54503304                     # ID_V: "TP", 3, version 4 (sub-ms down-histogram edges, 2026-12-10)
 # every page version this tool reads: version 1 (jccard_tp3g) has no GT registers and no RX diagnostics;
 # version 2 (jccard_tp3h) has no LINK DIAG counters (outages, lane_dn edges, resend causes)
-ID_VERSIONS = {0x54503301: 1, 0x54503302: 2, 0x54503303: 3}
+# version 3 (jccard_x1) has the old down-histogram edges (DN_EDGES_V3)
+ID_VERSIONS = {0x54503301: 1, 0x54503302: 2, 0x54503303: 3, 0x54503304: 4}
 CTRL_BIT = dict(START=0, SOAK=1, LINK_RST=2, PMA_INIT=3)
 STATUS_BIT = dict(running=0, ready=1, fatal=2, peer_abort=3, proto_err=4, ord_err=5, wrap_err=6,
                   soak_done=7, diverge=8, err_tp=9, gtg_locked=10)
@@ -156,7 +157,13 @@ WERR_BIT = dict(tap_overrun=0, done_without_tap=1, gearbox_incomplete=2, arm_ove
                 argx_while_pending=7)
 
 # ---------------------------------------------------------------- rtl/tp_link.vhd
-DN_EDGES = (1, 4, 16, 100, 1000, 10000, 100000)   # us: the per-RX-lane down-duration bins
+DN_EDGES = (50, 250, 500, 750, 1000, 1800, 2600)   # us: the per-RX-lane down-duration bins (version 4)
+DN_EDGES_V3 = (1, 4, 16, 100, 1000, 10000, 100000)  # us: the same bins on page versions 1-3
+
+
+def dn_edges(version):
+    """The RX down histogram's edges a page of this version was binned with."""
+    return DN_EDGES if version >= 4 else DN_EDGES_V3
 EX_EDGES = (1, 4, 16, 64, 256, 1024, 10000)       # us: the exchange-time bins
 
 
@@ -275,7 +282,7 @@ def decode_page(w, n_tx, n_rx, clk_mhz, role=None, version=1, ncore=8):
     for i in range(n_rx):
         e = {f: w.get(CP_RX + CP_STRIDE * i + k, 0) for k, f in enumerate(RX_FIELDS)}
         e["lane"] = i
-        e["dn_hist"] = dict(zip(bin_names(DN_EDGES), [w.get(CP_DNH + CP_STRIDE * i + b, 0) for b in range(8)]))
+        e["dn_hist"] = dict(zip(bin_names(dn_edges(version)), [w.get(CP_DNH + CP_STRIDE * i + b, 0) for b in range(8)]))
         e["open"] = e["falls"] - sum(e["dn_hist"].values())
         if role is not None:
             e["ch"] = RX_CH[role][i]; e["core"] = RX_CH[role][i] // 2
@@ -860,10 +867,13 @@ def soak_totals(runs, gens, roles):
                     x[f] += e[f]
             for e in p["rx_lanes"]:
                 x = t["rx"].setdefault(e["lane"], dict(lane=e["lane"], ch=e.get("ch"), core=e.get("core"),
-                                                       dn_hist={b: 0 for b in bin_names(DN_EDGES)},
+                                                       dn_hist={b: 0 for b in e["dn_hist"]},
                                                        **{f: 0 for f in RX_FIELDS}))
                 for f in RX_FIELDS:
                     x[f] += e[f]
+                if set(x["dn_hist"]) != set(e["dn_hist"]):
+                    raise SystemExit("ABORT: soak totals over pages with different down-histogram edges "
+                                     "(%s vs %s)" % (list(x["dn_hist"]), list(e["dn_hist"])))
                 for b, v in e["dn_hist"].items():
                     x["dn_hist"][b] += v
                 x["open_max"] = max(x.get("open_max", 0), e.get("open", 0))

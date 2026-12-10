@@ -225,7 +225,7 @@ begin
     for i in 0 to 3 loop wait until rising_edge(aclk); end loop;
 
     -- 1. constants and reset values
-    expect(16#000#, x"54503303", "ID");
+    expect(16#000#, x"54503304", "ID");
     expect(16#004#, std_logic_vector(to_unsigned(CLK_MHZ, 16)) & x"0844", "GEN");
     expect(16#008#, x"00000000", "CTRL at reset");
     for i in RW'range loop
@@ -254,7 +254,7 @@ begin
     wr(16#024#, x"AABBCCDD", "0010");                 -- byte lane 1 only
     expect(16#024#, x"1122CC44", "byte-strobed T_RTO");
     wr(16#000#, x"FFFFFFFF");
-    expect(16#000#, x"54503303", "ID after a write");
+    expect(16#000#, x"54503304", "ID after a write");
     expect(16#04C#, x"00000000", "unmapped 0x04C");
     expect(16#FFC#, x"00000000", "unmapped 0xFFC");
     -- 5. ROW_BASE drives tpl_row_base

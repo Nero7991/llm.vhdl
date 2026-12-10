@@ -291,7 +291,11 @@ architecture rtl of tp_link is
 
   -- 8-bin log histogram; edges in microseconds
   type edges_t is array (0 to 6) of natural;
-  constant DN_EDGES : edges_t := (1, 4, 16, 100, 1000, 10000, 100000);   -- 1 us .. 100 ms
+  -- 2026-12-10 (page version 4, docs/debugging/2026-12-10_tp-rx-reinit.md): sub-ms edges, so one
+  -- run separates the RX re-init models (block-sync window ~0.78 ms, + the CB wait up to 1.02 ms,
+  -- and the short-window levers' tens of us).  Was (1, 4, 16, 100, 1000, 10000, 100000) through
+  -- version 3; no silicon fall was ever binned below 100 us.
+  constant DN_EDGES : edges_t := (50, 250, 500, 750, 1000, 1800, 2600);  -- 50 us .. 2.6 ms
   constant EX_EDGES : edges_t := (1, 4, 16, 64, 256, 1024, 10000);      -- 1 us .. 10 ms
   function bin_of(cyc : u32; e : edges_t) return natural is
   begin

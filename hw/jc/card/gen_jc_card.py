@@ -167,6 +167,9 @@ def stamp_inputs(env=None):
     swg += [("env", NFUSE_LEVERS_ENV, "1")] if nfuse_levers(env) else []
     # x direct the same way (2026-12-09, xdirect)
     swg += [("env", XDIRECT_LEVERS_ENV, "1")] if xdirect_levers(env) else []
+    # the TP cores' block-sync window the same way (2026-12-10, link-rxinit): stamped only when set
+    swg += [("env", AUR_SHCNT_ENV, str(aur_shcnt(env)))] if aur_shcnt(env) is not None else []
+    swg += [("env", AUR_CBPERIOD_ENV, str(aur_cbperiod(env)))] if aur_cbperiod(env) is not None else []
     # the token loop's CONTINUE mode the same way (2026-12-03, prompt cache)
     swg += [("env", TOK_CONT_ENV, "1")] if tok_cont(env) else []
     # the fabric SYSMON readout the same way (2026-12-03): stamped only when set
@@ -667,6 +670,66 @@ def tp_link(env=None):
                  "backlog bench measured (tb_tp_card_link BKLOG; tp1-ledger.md floor ruling)"
                  % (TP_LINK_ENV, CLK_CORE_ENV, TP_LINK_MIN_MHZ, clk_core_mhz(env)))
     return lv
+
+
+# JC_AUR_SHCNT=<n> (2026-12-10, docs/debugging/2026-12-10_tp-rx-reinit.md): the TP link cores' RX
+# block-sync window, SH_CNT_MAX, from the generated 60000 to n (64 <= n < 60000).  A lane that lost
+# block lock is down for at least one whole clean window, 2 x 60000 RX user clocks = 0.745 ms; the
+# silicon outages (1.25-1.47 ms mean, none under 100 us) sit on that floor.  No RTL: build_card.tcl
+# rewrites the one literal in each generated wrapper between generate_target and the IP synthesis
+# runs and checks it after them (hw/jc/link/aurora_shcnt.tcl).  Needs JC_TP_LINK=1 (the eight
+# aurtp cores).  Stamped only when set, so every card without it is byte-identical.
+AUR_SHCNT_ENV = "JC_AUR_SHCNT"
+AUR_SHCNT_HW = 60000
+
+
+def aur_shcnt(env=None):
+    """None (lever off) or the SH_CNT_MAX the build patches into the eight TP cores."""
+    env = os.environ if env is None else env
+    v = env.get(AUR_SHCNT_ENV) or ""
+    if v == "":
+        return None
+    if not v.isdigit() or str(int(v)) != v:
+        sys.exit("ABORT: %s=%r; it is a decimal integer, 64 <= n < %d" % (AUR_SHCNT_ENV, v, AUR_SHCNT_HW))
+    n = int(v)
+    if n < 64 or n >= AUR_SHCNT_HW:
+        sys.exit("ABORT: %s=%d outside 64..%d (64 is the window the IP uses in simulation; the "
+                 "lever off is no stamp, not %d)" % (AUR_SHCNT_ENV, n, AUR_SHCNT_HW - 1, AUR_SHCNT_HW))
+    if not tp_link(env):
+        sys.exit("ABORT: %s needs %s=1: it patches the eight TP link cores (aurtp0..7)"
+                 % (AUR_SHCNT_ENV, TP_LINK_ENV))
+    return n
+
+
+# JC_AUR_CBPERIOD=<n> (2026-12-10, the same record, CORRECTION section): the TP cores' TX periodic
+# channel-bond interval, PERIODIC_CB_COUNT, from the generated 163839 to n (6080 <= n < 163839;
+# 6080 is the IP's own simulation value).  After every RX lane reset the CBCC FIFO accepts nothing
+# until the peer's next CB sequence, so rx_channel_up waits U(0, (n + 1) user clocks) after block
+# lock; a sequence costs ~608 user clocks of TX tready low, ~608 / (n + 1) of the lane.  Same
+# mechanism and guards as JC_AUR_SHCNT (hw/jc/link/aurora_shcnt.tcl, <core>_core.v).  Needs
+# JC_TP_LINK=1.  Stamped only when set.
+AUR_CBPERIOD_ENV = "JC_AUR_CBPERIOD"
+AUR_CBPERIOD_HW, AUR_CBPERIOD_MIN = 163839, 6080
+
+
+def aur_cbperiod(env=None):
+    """None (lever off) or the PERIODIC_CB_COUNT the build patches into the eight TP cores."""
+    env = os.environ if env is None else env
+    v = env.get(AUR_CBPERIOD_ENV) or ""
+    if v == "":
+        return None
+    if not v.isdigit() or str(int(v)) != v:
+        sys.exit("ABORT: %s=%r; it is a decimal integer, %d <= n < %d"
+                 % (AUR_CBPERIOD_ENV, v, AUR_CBPERIOD_MIN, AUR_CBPERIOD_HW))
+    n = int(v)
+    if n < AUR_CBPERIOD_MIN or n >= AUR_CBPERIOD_HW:
+        sys.exit("ABORT: %s=%d outside %d..%d (%d is the IP's simulation value; the lever off is no "
+                 "stamp, not %d)" % (AUR_CBPERIOD_ENV, n, AUR_CBPERIOD_MIN, AUR_CBPERIOD_HW - 1,
+                                     AUR_CBPERIOD_MIN, AUR_CBPERIOD_HW))
+    if not tp_link(env):
+        sys.exit("ABORT: %s needs %s=1: it patches the eight TP link cores (aurtp0..7)"
+                 % (AUR_CBPERIOD_ENV, TP_LINK_ENV))
+    return n
 
 
 # ---- the fabric SYSMON readout (2026-12-03, Oren: die temperatures during runs) ----------

@@ -253,7 +253,7 @@ def test_built_record_round_trips_through_jc_tp3_decode():
     """The hand-built page reaches the decoded fields through the real snapshot path."""
     r = record("input_r1")
     assert r["counters"]["B"]["page"]["rx_lanes"][0]["falls"] == 7
-    assert r["counters"]["B"]["page"]["rx_lanes"][0]["dn_hist"]["lt100us"] == 3
+    assert r["counters"]["B"]["page"]["rx_lanes"][0]["dn_hist"][BINS[3]] == 3
     assert r["counters"]["A"]["page"]["tx_lanes"][0]["dn_coinc"] == 2
     assert r["counters"]["A"]["page"]["rx_lanes"][3]["falls"] == 0
 
@@ -349,8 +349,8 @@ SRC = open(TOOL).read()
 MUTANTS = {
     "drop_last_lane": ("for i in sorted(set(tx) | set(rx)):", "for i in sorted(set(tx) | set(rx))[:-1]:"),
     "tx_falls_as_downs": ('tx_falls=t["falls"], downs=x["falls"]', 'tx_falls=t["falls"], downs=t["falls"]'),
-    "hist_shift": ('hist={b: x["dn_hist"].get(b, 0) for b in BINS}',
-                   'hist=dict(zip(BINS, [0] + [x["dn_hist"].get(b, 0) for b in BINS][:-1]))'),
+    "hist_shift": ('hist=dict(x["dn_hist"])',
+                   'hist=dict(zip(bins_of(x["dn_hist"]), [0] + [x["dn_hist"][b] for b in bins_of(x["dn_hist"])][:-1]))'),
     "coinc_wrong_die": ('dn_coinc_rx=x["dn_coinc"]', 'dn_coinc_rx=t["dn_coinc"]'),
     "ba_from_die0": ('DIRS = (("AB", 0), ("BA", 1))', 'DIRS = (("AB", 0), ("BA", 0))'),
     "rate_wrong_duration": ("else n / dur", "else n / (dur + 1)"),

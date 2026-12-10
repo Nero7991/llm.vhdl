@@ -2573,3 +2573,62 @@ def test_xdirect_reaches_jc_card_env_and_the_stamp_and_needs_the_a_levers():
     with pytest.raises(SystemExit) as e:
         G.xdirect_levers({"JC_XDIRECT_LEVERS": "1"})
     assert "needs JC_A_LEVERS=1" in str(e.value), e.value
+
+
+# ---- 2026-12-10 (link-rxinit): JC_AUR_SHCNT ---------------------------------------------------
+def test_aur_shcnt_unset_cards_are_byte_identical_to_before():
+    # the lever off is "no variable": every TP-link output equals the same env's without it
+    for env in (_TPLON, _TP3H):
+        a, b = _outputs(dict(env)), _outputs(dict(env, JC_AUR_SHCNT=""))
+        assert a == b
+
+
+def test_aur_shcnt_on_differs_only_in_the_stamp():
+    on, off = _outputs(dict(_TP3H, JC_AUR_SHCNT="1024")), _outputs(_TP3H)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in added + removed), (kind, added, removed)
+        assert any(re.search(r"env\s+JC_AUR_SHCNT\s*=\s*1024$", l) for l in added), (kind, added)
+
+
+def test_aur_shcnt_validation():
+    assert G.aur_shcnt({}) is None and G.aur_shcnt(_TP3H) is None
+    assert G.aur_shcnt(dict(_TP3H, JC_AUR_SHCNT="64")) == 64
+    assert G.aur_shcnt(dict(_TP3H, JC_AUR_SHCNT="59999")) == 59999
+    assert ("env", "JC_AUR_SHCNT", "1024") in G.stamp_inputs(dict(_TP3H, JC_AUR_SHCNT="1024"))
+    assert all(n != "JC_AUR_SHCNT" for _, n, _ in G.stamp_inputs(_TP3H))
+    for bad, why in (("63", "outside 64..59999"), ("60000", "outside 64..59999"),
+                     ("1e3", "decimal integer"), ("01024", "decimal integer"), ("-1", "decimal integer")):
+        with pytest.raises(SystemExit) as e:
+            G.aur_shcnt(dict(_TP3H, JC_AUR_SHCNT=bad))
+        assert why in str(e.value), (bad, e.value)
+    with pytest.raises(SystemExit) as e:
+        G.aur_shcnt({"JC_AUR_SHCNT": "1024"})
+    assert "needs JC_TP_LINK=1" in str(e.value), e.value
+
+
+def test_aur_cbperiod_stamp_and_validation():
+    on, off = _outputs(dict(_TP3H, JC_AUR_CBPERIOD="16383")), _outputs(_TP3H)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in added + removed), (kind, added, removed)
+        assert any(re.search(r"env\s+JC_AUR_CBPERIOD\s*=\s*16383$", l) for l in added), (kind, added)
+    assert _outputs(dict(_TP3H, JC_AUR_CBPERIOD="")) == off
+    assert G.aur_cbperiod(_TP3H) is None
+    assert G.aur_cbperiod(dict(_TP3H, JC_AUR_CBPERIOD="6080")) == 6080
+    assert G.aur_cbperiod(dict(_TP3H, JC_AUR_CBPERIOD="163838")) == 163838
+    both = dict(_TP3H, JC_AUR_CBPERIOD="16383", JC_AUR_SHCNT="1024")
+    ins = G.stamp_inputs(both)
+    assert ("env", "JC_AUR_CBPERIOD", "16383") in ins and ("env", "JC_AUR_SHCNT", "1024") in ins
+    for bad, why in (("6079", "outside 6080..163838"), ("163839", "outside 6080..163838"),
+                     ("16k", "decimal integer"), ("016383", "decimal integer")):
+        with pytest.raises(SystemExit) as e:
+            G.aur_cbperiod(dict(_TP3H, JC_AUR_CBPERIOD=bad))
+        assert why in str(e.value), (bad, e.value)
+    with pytest.raises(SystemExit) as e:
+        G.aur_cbperiod({"JC_AUR_CBPERIOD": "16383"})
+    assert "needs JC_TP_LINK=1" in str(e.value), e.value

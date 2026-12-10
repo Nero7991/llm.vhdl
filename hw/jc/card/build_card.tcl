@@ -427,6 +427,35 @@ puts "JCCARD_27B package $pkgf"
 
 generate_target all [get_files jcc.bd]
 make_wrapper -files [get_files jcc.bd] -top -import
+# 2026-12-10 (link-rxinit, docs/debugging/2026-12-10_tp-rx-reinit.md): the Aurora patch levers
+# JC_AUR_SHCNT (RX block-sync window SH_CNT_MAX) and JC_AUR_CBPERIOD (TX PERIODIC_CB_COUNT), read
+# from the BD's GENSTAMP (each stamped only when set; absent = off, and then no file is touched).
+# Each rewrites one literal in the eight TP cores' generated sources here, between generate_target
+# and the IP synthesis runs, with the IP cache disabled (the cache is keyed by the IP
+# configuration, not by file contents: a cached run would skip the patched source), and is
+# verified after them (hw/jc/link/aurora_shcnt.tcl).
+source $repo/hw/jc/link/aurora_shcnt.tcl
+set _shf [open $here/jc_card_bd.tcl]; set _sht [read $_shf]; close $_shf
+set _aurlev {}
+foreach {_lv _env} {shcnt JC_AUR_SHCNT cbp JC_AUR_CBPERIOD} {
+  if {[regexp -line "^#\\s+env\\s+${_env}\\s*=\\s*(\\S+)\\s*\$" $_sht -> _t]} {
+    if {[catch {jc_lever_check_value $_lv $_t} e]} { jcc_fail "jc_card_bd.tcl stamps ${_env}='$_t': $e" }
+    if {!$::tplink} { jcc_fail "${_env}=$_t on a BD without JC_TP_LINK=1: there are no aurtp cores to patch" }
+    dict set _aurlev $_lv $_t
+  }
+}
+set _shcnt [expr {[dict exists $_aurlev shcnt] ? [dict get $_aurlev shcnt] : 0}]
+set _shgen [file join [get_property DIRECTORY [current_project]] "[current_project].gen"]
+if {[dict size $_aurlev] > 0} {
+  if {[catch {config_ip_cache -disable_cache} e]} { jcc_fail "Aurora patch levers: config_ip_cache -disable_cache: $e" }
+  puts "JCCARD_AUR_IP_CACHE disabled"
+  # eight cores aurtp0..7 (gen_jc_card.py TP_NCORE)
+  dict for {_lv _v} $_aurlev {
+    if {[catch {jc_lever_patch_files $_lv $_shgen 8 $_v} e]} { jcc_fail $e }
+  }
+}
+puts "JCCARD_AUR_SHCNT_STAMP [expr {$_shcnt ? $_shcnt : {off}}]"
+puts "JCCARD_AUR_CBPERIOD_STAMP [expr {[dict exists $_aurlev cbp] ? [dict get $_aurlev cbp] : {off}}]"
 add_files -norecurse $here/jc_card_top.vhd
 add_files -fileset constrs_1 -norecurse $here/jc_card.xdc
 set_property top jc_card_top [current_fileset]
@@ -455,6 +484,24 @@ foreach r $synth_runs {
 }
 if {[llength $uncapped] > 0} { jcc_fail "synth hook not applied (not maximum of 2 processes): $uncapped" }
 puts "JCCARD_SYNTH_HOOK verified"
+if {[dict size $_aurlev] > 0} {
+  # the Aurora patch levers: each IP run synthesized its patched source after the patch, and the
+  # file still holds the value
+  set _shvds {}; set _shmt {}
+  for {set k 0} {$k < 8} {incr k} {
+    set r [get_runs -quiet jcc_aurtp${k}_0_synth_1]
+    if {[llength $r] != 1} { jcc_fail "Aurora patch levers: [llength $r] runs named jcc_aurtp${k}_0_synth_1" }
+    set f [file join [get_property DIRECTORY $r] jcc_aurtp${k}_0.vds]
+    if {![file exists $f]} { jcc_fail "Aurora patch levers: no $f" }
+    set fh [open $f]; dict set _shvds $k [read $fh]; close $fh
+    dict set _shmt $k [file mtime $f]
+  }
+  dict for {_lv _v} $_aurlev {
+    if {[catch {jc_lever_verify $_lv $_shgen 8 $_v $_shvds $_shmt} e]} { jcc_fail $e }
+    puts "JCCARD_AUR_LEVER_OK lever=$_lv value=$_v cores=8"
+  }
+  if {$_shcnt} { puts "JCCARD_AUR_SHCNT_OK SH_CNT_MAX=$_shcnt cores=8" }
+}
 puts "JCCARD_SYNTH_DONE"
 open_run synth_1 -name synth_1
 

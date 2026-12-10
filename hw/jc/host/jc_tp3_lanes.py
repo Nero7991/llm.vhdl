@@ -47,7 +47,18 @@ sys.path.insert(0, HERE)
 import jc_tp3 as T  # noqa: E402  (the counter page map; test_jc_tp3 checks it against the RTL)
 
 DIRS = (("AB", 0), ("BA", 1))        # direction, index in `dies` of its TX die
-BINS = T.bin_names(T.DN_EDGES)
+BINS = T.bin_names(T.DN_EDGES)     # the current RTL's bins; a record's own bins come from its pages
+
+
+def bins_of(h):
+    """The bin names of one histogram in page order (page versions 1-3 and 4 have different edges;
+    a JSON record may hold the keys sorted by name): lt<e>us by e, then the one ge<e>us."""
+    def key(b):
+        m = re.match(r"^(lt|ge)(\d+)us$", b)
+        if not m:
+            raise Bad("down-histogram bin %r is not lt<N>us / ge<N>us" % b)
+        return (m.group(1) == "ge", int(m.group(2)))
+    return sorted(h, key=key)
 CTX_END = re.compile(r"^CTXTEST_RUN (\S+) end \S+: rc -?\d+, [^,]*, (\d+) s,", re.M)
 
 
@@ -89,7 +100,7 @@ def check_raw(snap, die):
             a = T.CP_RX + T.CP_STRIDE * i + T.RX_FIELDS.index(f)
             if raw.get(a, 0) != e[f]:
                 raise Bad("die %s rx lane %d %s %d != page_raw[%d] %d" % (die, i, f, e[f], a, raw.get(a, 0)))
-        for b, name in enumerate(BINS):
+        for b, name in enumerate(bins_of(e["dn_hist"])):
             a = T.CP_DNH + T.CP_STRIDE * i + b
             if raw.get(a, 0) != e["dn_hist"].get(name):
                 raise Bad("die %s rx lane %d dn_hist %s %s != page_raw[%d] %d"
@@ -155,7 +166,7 @@ def lanes_of(r, warn):
             out.append(dict(dir=dname, lane=i, tx_die=txd, rx_die=rxd, tx_ch=t.get("ch"), tx_core=t.get("core"),
                             rx_ch=x.get("ch"), rx_core=x.get("core"), tx_falls=t["falls"], downs=x["falls"],
                             dn_coinc_tx=t["dn_coinc"], dn_coinc_rx=x["dn_coinc"],
-                            hist={b: x["dn_hist"].get(b, 0) for b in BINS}))
+                            hist=dict(x["dn_hist"])))
     return out
 
 
@@ -172,12 +183,12 @@ def frac(a, b):
 
 
 def tail(h):
-    occ = [b for b in BINS if h[b]]
+    occ = [b for b in bins_of(h) if h[b]]
     return occ[-1] if occ else "none"
 
 
 def hist_s(h):
-    return " ".join("%s=%d" % (b, h[b]) for b in BINS)
+    return " ".join("%s=%d" % (b, h[b]) for b in bins_of(h))
 
 
 def durations(a):
@@ -232,8 +243,10 @@ def emit_scope(scope, lanes, dur, warn, res):
                         "open at the snapshot)" % (scope, e["dir"], e["lane"], e["downs"], sum(e["hist"].values()), o))
         for d in ("AB", "BA", "all"):
             if d == "all" or e["dir"] == d:
-                h = hs.setdefault(d, {b: 0 for b in BINS})
-                for b in BINS:
+                h = hs.setdefault(d, {b: 0 for b in bins_of(e["hist"])})
+                if bins_of(h) != bins_of(e["hist"]):
+                    raise Bad("scope=%s mixes down-histogram edges (page versions)" % scope)
+                for b in bins_of(h):
                     h[b] += e["hist"][b]
     for d in ("AB", "BA", "all"):
         if d in hs:
@@ -286,13 +299,15 @@ def main(argv=None):
                 k = (e["dir"], e["lane"])
                 if k not in total:
                     total[k] = dict(e, tx_falls=0, downs=0, dn_coinc_tx=0, dn_coinc_rx=0,
-                                    hist={b: 0 for b in BINS}, files=0)
+                                    hist={b: 0 for b in bins_of(e["hist"])}, files=0)
                 t = total[k]
                 if (t["tx_die"], t["rx_die"], t["tx_core"], t["rx_core"]) != (e["tx_die"], e["rx_die"], e["tx_core"], e["rx_core"]):
                     raise Bad("dir=%s lane=%d maps to different dies/cores across files" % k)
                 for f in ("tx_falls", "downs", "dn_coinc_tx", "dn_coinc_rx"):
                     t[f] += e[f]
-                for b in BINS:
+                if bins_of(t["hist"]) != bins_of(e["hist"]):
+                    raise Bad("dir=%s lane=%d: files with different down-histogram edges (page versions)" % k)
+                for b in bins_of(t["hist"]):
                     t["hist"][b] += e["hist"][b]
                 t["files"] += 1
         if len(recs) > 1:
@@ -316,7 +331,8 @@ def main(argv=None):
             print("JCTP3_LANES_WARN %s" % w)
         if a.json:
             with open(a.json, "w") as f:
-                json.dump(dict(files=files, scopes=res, warnings=warn, dn_win_us_rtl=win, bins=BINS),
+                json.dump(dict(files=files, scopes=res, warnings=warn, dn_win_us_rtl=win,
+                               bins=(bins_of(next(iter(total.values()))["hist"]) if total else BINS)),
                           f, indent=1, sort_keys=True)
         print("JCTP3_LANES_DONE files=%d lanes=%d duration=%s warnings=%d"
               % (len(recs), len(total), "all" if all_dur is not None else

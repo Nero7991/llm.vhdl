@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TP_LINK JC_C_LEVERS JC_NFUSE_LEVERS JC_XDIRECT_LEVERS JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TP_LINK JC_C_LEVERS JC_NFUSE_LEVERS JC_XDIRECT_LEVERS JC_AUR_SHCNT JC_AUR_CBPERIOD JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -444,6 +444,26 @@ if [ "${JC_XDIRECT_LEVERS:-0}" = 1 ]; then
   [ "${JC_A_LEVERS:-0}" = 1 ] || jccard_fail "JC_XDIRECT_LEVERS=1 needs JC_A_LEVERS=1: x direct is built on the A levers (A_X_KEEP, A_X_WIDE)"
   echo "JCCARD_XDIRECT_PLAN generics=A_X_TAP:1 check=every_occurrence(refuse) a_io=A_X_TAP:1 we_census=regmem,xmem(refuse) program=--x-keep --x-tap norm_swg"
 fi
+# 2026-12-10 (link-rxinit, docs/debugging/2026-12-10_tp-rx-reinit.md): the TP cores' RX block-sync
+# window SH_CNT_MAX, 60000 as generated, n under JC_AUR_SHCNT=n (64 <= n < 60000; unset = off).
+# No RTL: build_card.tcl patches the literal in the eight generated wrappers after generate_target
+# and refuses the build unless every IP synthesis run read the patched file (hw/jc/link/aurora_shcnt.tcl).
+[ "$RESUME" = 1 ] || echo "JCCARD_AUR_SHCNT JC_AUR_SHCNT=${JC_AUR_SHCNT:-(unset)}"
+if [ -n "${JC_AUR_SHCNT:-}" ]; then
+  case "$JC_AUR_SHCNT" in ''|*[!0-9]*|0*) jccard_fail "JC_AUR_SHCNT=${JC_AUR_SHCNT} is a decimal integer 64..59999" ;; esac
+  { [ "$JC_AUR_SHCNT" -ge 64 ] && [ "$JC_AUR_SHCNT" -lt 60000 ]; } || jccard_fail "JC_AUR_SHCNT=${JC_AUR_SHCNT} outside 64..59999"
+  [ "${JC_TP_LINK:-0}" = 1 ] || jccard_fail "JC_AUR_SHCNT needs JC_TP_LINK=1: it patches the eight TP link cores"
+  echo "JCCARD_AUR_SHCNT_PLAN SH_CNT_MAX=${JC_AUR_SHCNT} cores=aurtp0..7 check=patched_after_generate,verified_after_ip_synth(refuse) ip_cache=disabled"
+fi
+# JC_AUR_CBPERIOD (2026-12-10, the same record): the TP cores' TX PERIODIC_CB_COUNT, 163839 as
+# generated, n under JC_AUR_CBPERIOD=n (6080 <= n < 163839; unset = off).  Same patch and checks.
+[ "$RESUME" = 1 ] || echo "JCCARD_AUR_CBPERIOD JC_AUR_CBPERIOD=${JC_AUR_CBPERIOD:-(unset)}"
+if [ -n "${JC_AUR_CBPERIOD:-}" ]; then
+  case "$JC_AUR_CBPERIOD" in ''|*[!0-9]*|0*) jccard_fail "JC_AUR_CBPERIOD=${JC_AUR_CBPERIOD} is a decimal integer 6080..163838" ;; esac
+  { [ "$JC_AUR_CBPERIOD" -ge 6080 ] && [ "$JC_AUR_CBPERIOD" -lt 163839 ]; } || jccard_fail "JC_AUR_CBPERIOD=${JC_AUR_CBPERIOD} outside 6080..163838"
+  [ "${JC_TP_LINK:-0}" = 1 ] || jccard_fail "JC_AUR_CBPERIOD needs JC_TP_LINK=1: it patches the eight TP link cores"
+  echo "JCCARD_AUR_CBPERIOD_PLAN PERIODIC_CB_COUNT=${JC_AUR_CBPERIOD} cores=aurtp0..7 ip_cache=disabled check=patched_after_generate,verified_after_ip_synth(refuse)"
+fi
 # 2026-12-03 (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md): the token loop's
 # CONTINUE mode (tok_loop VERSION 2: START_POS, CTRL bit 5, RUN_COUNT; the prompt cache), the
 # tok cell's CONFIG.TOK_CONTINUE, set by gen_jc_card.py's BD tcl. Independent of the other levers.
@@ -593,6 +613,8 @@ else
     echo "jc_c_levers=${JC_C_LEVERS:-(unset)}"
     echo "jc_nfuse_levers=${JC_NFUSE_LEVERS:-(unset)}"
     echo "jc_xdirect_levers=${JC_XDIRECT_LEVERS:-(unset)}"
+    echo "jc_aur_shcnt=${JC_AUR_SHCNT:-(unset)}"
+    echo "jc_aur_cbperiod=${JC_AUR_CBPERIOD:-(unset)}"
     echo "jc_tok_cont=${JC_TOK_CONT:-(unset)}"
     echo "jc_sysmon=${JC_SYSMON:-(unset)}"
     echo "jc_idle_pwr=${JC_IDLE_PWR:-(unset)}"
