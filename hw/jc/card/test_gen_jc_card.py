@@ -2489,3 +2489,45 @@ def test_c_levers_card_is_jc_compares_with_the_stamp_row_present_only_when_on(tm
         f = tmp_path / "c.vhd"
         f.write_text("-- GENERATED\n" + genstamp.stamp(["python3", "x"], rows, comment="--") + "\n")
         assert G.card_is_jc(str(f), env)[0] is want, (env, want)
+
+
+# ---- 2026-12-09 (norm-fuse): JC_NFUSE_LEVERS ------------------------------------------------
+@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
+def test_nfuse_off_cards_are_byte_identical_to_before(value):
+    envs = (list(_OFF_ENVS.items()) + [("swgon", _SWGON), ("normon", _NORMON), ("n1on", _N1ON),
+            ("n2on", _N2ON), ("tp1on", _TP1ON), ("tplon", _TPLON), ("tp3h", _TP3H)])
+    for name, env in envs:
+        e = dict(env) if value is None else dict(env, JC_NFUSE_LEVERS=value)
+        for kind, t in _outputs(e).items():
+            want = (_OFF_SHA.get((name, kind)) or _SWG_OFF_SHA.get((name, kind))
+                    or _NORM_OFF_SHA.get((name, kind)) or _N1_OFF_SHA.get((name, kind))
+                    or _N2_OFF_SHA.get((name, kind)) or _TP_OFF_SHA.get((name, kind))
+                    or _TPL_OFF_SHA.get((name, kind)) or _C_OFF_SHA[(name, kind)])
+            assert _sha16(t) == want, (name, kind, value)
+
+
+def test_nfuse_on_differs_only_in_the_stamp():
+    on, off = _outputs(dict(_TP3H, JC_NFUSE_LEVERS="1")), _outputs(_TP3H)
+    for kind in on:
+        a, b = off[kind].split("\n"), on[kind].split("\n")
+        added = [l for l in b if l not in a]
+        removed = [l for l in a if l not in b]
+        assert all(re.match(r"^(#|--)", l) for l in added + removed), (kind, added, removed)
+        assert any(re.search(r"env\s+JC_NFUSE_LEVERS\s*=\s*1$", l) for l in added), (kind, added)
+
+
+def test_nfuse_reaches_jc_card_env_and_the_stamp_and_needs_the_norm_lever():
+    assert G.nfuse_levers({}) is False and G.nfuse_levers(_TP3H) is False
+    for env in (_TP3H, _N2ON, _NORMON):
+        on_env = dict(env, JC_NFUSE_LEVERS="1")
+        assert G.nfuse_levers(on_env) is True
+        on, off = G.jc_card_env(on_env), G.jc_card_env(env)
+        assert on.pop("FK33_NFUSE_LEVERS") == "1" and on == off
+        assert ("env", "JC_NFUSE_LEVERS", "1") in G.stamp_inputs(on_env)
+        assert all(n != "JC_NFUSE_LEVERS" for _, n, _ in G.stamp_inputs(env))
+    with pytest.raises(SystemExit) as e:
+        G.nfuse_levers({"JC_NFUSE_LEVERS": "2"})
+    assert "JC_NFUSE_LEVERS='2'; it is 0 or 1" in str(e.value), e.value
+    with pytest.raises(SystemExit) as e:
+        G.nfuse_levers({"JC_NFUSE_LEVERS": "1"})
+    assert "needs JC_NORM_LEVERS=1" in str(e.value), e.value

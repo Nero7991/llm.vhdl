@@ -1726,3 +1726,60 @@ def test_c_levers_build_card_checks_the_trace_before_levers_ok():
     assert t.index('puts "JCCARD_C_LEVERS_STAMP $_c"') < i < j < t.index('puts "JCCARD_C_LEVERS_OK')
     # the stamp is read before the shared SWEEP_PIPE/SCORE_EARLY token check that uses it
     assert t.index("set sp_want") < t.index("foreach {lv want} [list NWIDE $nw_want SWEEP_PIPE $sp_want")
+
+
+# ---- 2026-12-09 (norm-fuse): JC_NFUSE_LEVERS ------------------------------------------------
+def _dry_nf(root, env, flags=("--clk-mhz", "125")):
+    e = dict(env)
+    e.setdefault("JC_C_LEVERS", "")
+    e.setdefault("JC_NFUSE_LEVERS", "")
+    return _dry_tpl(root, e, flags)
+
+
+def test_nfuse_reaches_gen_fk33_card_with_its_plan_line(tmp_path):
+    r = _dry_nf(str(tmp_path / "a"), dict(_TPL_ON, JC_C_LEVERS="1", JC_NFUSE_LEVERS="1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"^JCCARD_NFUSE_LEVERS JC_NFUSE_LEVERS=1$", r.stdout, re.M), r.stdout
+    assert re.search(r"^JCCARD_NFUSE_PLAN generics=NORM_FUSE:1 check=every_occurrence\(refuse\) "
+                     r"rmsnorm_bf_mem=FUSE_SSQ:1$", r.stdout, re.M), r.stdout
+    assert re.search(r"FK33_C_LEVERS=1 FK33_NFUSE_LEVERS=1 python3 hw/fk33/gen_fk33_card\.py",
+                     r.stdout), r.stdout
+
+
+def test_nfuse_off_adds_nothing_but_the_knob_line(tmp_path):
+    for n, v in enumerate(("", "0")):
+        r = _dry_nf(str(tmp_path / ("o%d" % n)), dict(_TPL_ON, JC_NFUSE_LEVERS=v))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "JCCARD_NFUSE_PLAN" not in r.stdout and "FK33_NFUSE_LEVERS=1" not in r.stdout
+
+
+def test_nfuse_refusals(tmp_path):
+    for n, v in enumerate(("2", "yes")):
+        r = _dry_nf(str(tmp_path / ("r%d" % n)), dict(_TPL_ON, JC_NFUSE_LEVERS=v))
+        assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_NFUSE_LEVERS=%s is 0 or 1" % v,
+                                               r.stdout, re.M), r.stdout
+        assert "gen_fk33_card.py" not in r.stdout, r.stdout
+    # the norm lever is a prerequisite
+    r = _dry_nf(str(tmp_path / "plain"), {"JC_NFUSE_LEVERS": "1"}, flags=())
+    assert r.returncode != 0 and re.search(r"^JCCARD_FAIL JC_NFUSE_LEVERS=1 needs JC_NORM_LEVERS=1",
+                                           r.stdout, re.M), r.stdout
+
+
+def test_nfuse_unset_in_both_generator_commands_recorded_and_refused_on_resume(tmp_path):
+    r = _dry_nf(str(tmp_path / "e"), {})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"-u FK33_NFUSE_LEVERS\b.*python3 hw/fk33/gen_fk33_card\.py", r.stdout)
+    assert re.search(r"-u FK33_NFUSE_LEVERS\b.*python3 hw/jc/card/gen_jc_card\.py", r.stdout)
+    t = _run_card_text()
+    assert 'echo "jc_nfuse_levers=${JC_NFUSE_LEVERS:-(unset)}"' in t
+    assert re.search(r"for v in [^\n]*\bJC_NFUSE_LEVERS\b[^\n]*; do\n\s+\[ -z \"\$\{!v:-\}\" \] \|\| "
+                     r"\{ echo \"JCCARD_FAIL --resume-routed with \$v set", t)
+
+
+def test_nfuse_build_card_checks_the_trace_before_levers_ok():
+    t = _build_card_text()
+    i = t.index("foreach chk [jccard_nfuse_lever_checks $_nfu $logtxt] {")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }')
+    assert (t.index('puts "JCCARD_NFUSE_LEVERS_STAMP $_nfu"') < i < j
+            < t.index('puts "JCCARD_NFUSE_LEVERS_OK'))
+    assert t.index("set _nlv 0") < t.index("set _nfu 0")

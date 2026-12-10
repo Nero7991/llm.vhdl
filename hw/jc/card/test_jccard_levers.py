@@ -990,3 +990,79 @@ def test_c_build_card_reads_the_stamp_and_refuses_on_a_bad_row():
     j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers:', i)
     assert 'lappend lever_bad "$g: want $v ($det)"' in t[i:j]
     assert 'puts "JCCARD_C_LEVERS_OK JC_C_LEVERS=$_c [join $c_ok { }]"' in t
+
+
+# ---- 2026-12-09 (norm-fuse): JC_NFUSE_LEVERS ------------------------------------------------
+# The REAL off trace: jccard_n2a's (fk33_llama_top's bind lines, no NORM_FUSE: the tree before the
+# generic existed; one rmsnorm_bf_mem elaboration).  The on trace is CONSTRUCTED from it in the
+# real line format: the card top's NORM_FUSE bind line and the unit's bind lines with FUSE_SSQ.
+_NF_NAMES = ("fk33_llama_top.NORM_FUSE", "rmsnorm_bf_mem.FUSE_SSQ")
+_REAL_NF_OFF = os.path.join(DATA, "vds_jccard_n2a_tp_off.txt")
+
+
+def _nf(tmp_path, f, text):
+    p = tmp_path / "nf.txt"
+    p.write_text(text)
+    r = subprocess.run(["tclsh", TCL, "nfuse_checks", str(f), str(p)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for l in r.stdout.splitlines():
+        _, name, val, ok, det = l.split(" ", 4)
+        out[name] = (val, ok == "1", det)
+    assert set(out) == set(_NF_NAMES), out
+    return out
+
+
+def _nf_on_card():
+    t = open(_REAL_NF_OFF).read()
+    t = t.replace("\tParameter NORM_HBM bound to: 1 - type: bool \n",
+                  "\tParameter NORM_HBM bound to: 1 - type: bool \n"
+                  "\tParameter NORM_FUSE bound to: 1 - type: bool \n", 1)
+    t = t.replace("rmsnorm_bf_mem.vhd:279]\n",
+                  "rmsnorm_bf_mem.vhd:279]\n"
+                  "\tParameter N bound to: 5120 - type: integer \n"
+                  "\tParameter LANES bound to: 8 - type: integer \n"
+                  "\tParameter WIDE_IO bound to: 1 - type: bool \n"
+                  "\tParameter FUSE_SSQ bound to: 1 - type: bool \n", 1)
+    assert t.count("NORM_FUSE") == 1 and t.count("FUSE_SSQ") == 1
+    return t
+
+
+def test_nfuse_real_off_trace_passes_off_and_is_refused_on(tmp_path):
+    text = open(_REAL_NF_OFF).read()
+    c = _nf(tmp_path, 0, text)
+    assert all(v[1] for v in c.values()), c
+    c = _nf(tmp_path, 1, text)
+    assert not any(v[1] for v in c.values()), c
+
+
+def test_nfuse_card_trace_passes_on_and_both_rows_refuse_it_off(tmp_path):
+    on = _nf_on_card()
+    c = _nf(tmp_path, 1, on)
+    assert all(v[1] for v in c.values()), c
+    c = _nf(tmp_path, 0, on)
+    assert not any(v[1] for v in c.values()), c
+
+
+@pytest.mark.parametrize("old,new,row", [
+    ("Parameter NORM_FUSE bound to: 1", "Parameter NORM_FUSE bound to: 0", "fk33_llama_top.NORM_FUSE"),
+    ("\tParameter NORM_FUSE bound to: 1 - type: bool \n", "", "fk33_llama_top.NORM_FUSE"),
+    ("Parameter FUSE_SSQ bound to: 1", "Parameter FUSE_SSQ bound to: 0", "rmsnorm_bf_mem.FUSE_SSQ"),
+    ("\tParameter FUSE_SSQ bound to: 1 - type: bool \n", "", "rmsnorm_bf_mem.FUSE_SSQ"),
+], ids=["top_0", "top_missing", "unit_0", "unit_missing"])
+def test_nfuse_teeth_one_wrong_line_refuses_exactly_its_row(tmp_path, old, new, row):
+    on = _nf_on_card()
+    assert on.count(old) == 1, old
+    c = _nf(tmp_path, 1, on.replace(old, new))
+    assert not c[row][1], (row, c)
+    assert all(v[1] for n, v in c.items() if n != row), c
+
+
+def test_nfuse_build_card_reads_the_stamp_and_refuses_on_a_bad_row():
+    t = open(os.path.join(HERE, "build_card.tcl")).read()
+    assert "regexp -line {^#\\s+env\\s+JC_NFUSE_LEVERS\\s*=\\s*(\\S+)} $_bdlev" in t
+    i = t.index("foreach chk [jccard_nfuse_lever_checks $_nfu $logtxt]")
+    j = t.index('if {[llength $lever_bad] > 0} { jcc_fail "levers:', i)
+    assert 'lappend lever_bad "$g: want $v ($det)"' in t[i:j]
+    assert 'puts "JCCARD_NFUSE_LEVERS_OK JC_NFUSE_LEVERS=$_nfu [join $nfu_ok { }]"' in t

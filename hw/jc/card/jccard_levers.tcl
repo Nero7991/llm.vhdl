@@ -453,6 +453,17 @@ proc jccard_c_lever_checks {c text} {
   return $out
 }
 
+# ---- 2026-12-09 (norm-fuse): JC_NFUSE_LEVERS ---------------------------------------------------
+# jccard_nfuse_lever_checks <f 0|1> <text>: JC_NFUSE_LEVERS (docs/2026-12-09_norm-fuse.md).
+#   fk33_llama_top.NORM_FUSE   f   (jccard_n1_mod_check: under the lever >= 1 elaboration and every
+#                                   one bound 1; off, 0 or absent: a tree before the generic existed)
+#   rmsnorm_bf_mem.FUSE_SSQ    f   (the same rule on the unit's own bind lines: the sum is taken at
+#                                   load time exactly when asked for, in every norm unit built)
+proc jccard_nfuse_lever_checks {f text} {
+  return [list [jccard_n1_mod_check {fk33_llama_top(?:__parameterized[0-9]+)?} NORM_FUSE $f $text] \
+               [jccard_n1_mod_check {rmsnorm_bf_mem(?:__parameterized[0-9]+)?} FUSE_SSQ $f $text]]
+}
+
 # jccard_gt_loc_verdict <tpl> <channel LOCs> <COMMON LOCs>: {ok detail}.  Without the TP link: one
 # GTYE4_CHANNEL at GTYE4_CHANNEL_X0Y0 (the PP lane, spec 1b.2).  Under it: exactly the eight measured
 # channels GTYE4_CHANNEL_X0Y0, Y2, .., Y14 and one GTYE4_COMMON per quad, X0Y0..X0Y3 (the four
@@ -519,6 +530,13 @@ if {[info exists ::argv0] && [file normalize $::argv0] eq [file normalize [info 
     lassign $argv - bg f
     set fh [open $f]; set text [read $fh]; close $fh
     foreach c [jccard_n2_lever_checks $bg $text] { puts "CHECK [join $c { }]" }
+    exit 0
+  }
+  # `tclsh jccard_levers.tcl nfuse_checks <f 0|1> <file>`: one CHECK line per check (2026-12-09)
+  if {[llength $argv] == 3 && [lindex $argv 0] eq "nfuse_checks"} {
+    lassign $argv - f fn
+    set fh [open $fn]; set text [read $fh]; close $fh
+    foreach chk [jccard_nfuse_lever_checks $f $text] { puts "CHECK [join $chk { }]" }
     exit 0
   }
   # `tclsh jccard_levers.tcl c_checks <c 0|1> <file>`: one CHECK line per check (2026-12-08)

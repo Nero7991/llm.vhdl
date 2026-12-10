@@ -215,7 +215,17 @@ entity rmsnorm_bf_mem is
     -- the narrow write faces are what they were, and the wide ports are unread.  The two
     -- write faces are exclusive by construction (one of two generates).  The state machine,
     -- S_ACC's sum order, every rounding site and the `done` cycle are not touched by it.
-    WIDE_IO : boolean := false
+    WIDE_IO : boolean := false;
+    -- FUSE_SSQ (2026-12-09, docs/2026-12-09_norm-fuse.md): the sum of squares is accumulated
+    -- AS x IS WRITTEN into the `x` bank (either face), so pass 1 of 3 (S_ACC, NB + 3 cycles)
+    -- is skipped and the run goes from `start` to the rsqrt in S_FWAIT's two cycles.  The sum
+    -- is the same exact integer sum over the same N int16 words S_ACC reads back, so S, and
+    -- everything after it, is bit-identical (an exact integer sum is order-independent).
+    -- CONTRACT: every element of `x` is written exactly once between two `start`s.  The unit
+    -- counts the elements written; a count other than N falls back to S_ACC (`fuse_miss`), so
+    -- a parent that breaks the contract costs cycles, not values.  FALSE is the shipping unit
+    -- exactly: every signal below that FUSE_SSQ adds is a constant.
+    FUSE_SSQ : boolean := false
   );
   port(
     clk    : in  std_logic;
@@ -272,7 +282,12 @@ entity rmsnorm_bf_mem is
     -- state register that already exists; drives nothing inside this unit;
     -- safe to leave unassociated.  IT IS NOT A HANDSHAKE: it reports, it
     -- does not stall.
-    w_active : out std_logic
+    w_active : out std_logic;
+    -- FUSE_SSQ only (constant '0' otherwise): one-cycle pulses when an op leaves S_FWAIT,
+    -- `fused` = it took the load-time sum, `fuse_miss` = the element count was not N and it
+    -- fell back to S_ACC.  Observation; safe to leave unassociated.
+    fused     : out std_logic;
+    fuse_miss : out std_logic
   );
 end entity;
 
@@ -354,7 +369,8 @@ architecture rtl of rmsnorm_bf_mem is
                    S_INV1, S_INV2, S_INV3, S_INV4, S_INV5, S_INV6,
                    S_SEED1, S_SEED2,
                    S_RQ, S_RQ_RT1, S_RQ_RT2, S_RQ_FOLD, S_RQ_FIN1, S_RQ_FIN2, S_RQ_FIN3, S_RQ_CLAMP,
-                   S_RAW, S_SHIFT1, S_SHIFT2, S_EMIT);
+                   S_RAW, S_SHIFT1, S_SHIFT2, S_EMIT,
+                   S_FWAIT);   -- FUSE_SSQ only
   signal state : state_t := S_IDLE;
 
   -- Newton walks a step counter rather than 12 named states.  Two cycles per
@@ -583,7 +599,23 @@ architecture rtl of rmsnorm_bf_mem is
   -- form is what rmsnorm_bf already computed -- p3_sum -> shift -> clamp ->
   -- write, in one cycle -- with only the assignment TARGET changed.
   signal o_wd : std_logic_vector(LANES*16-1 downto 0) := (others => '0');
+
+  -- ---- FUSE_SSQ: the load-time sum of squares (constants when FUSE_SSQ is false) --------
+  -- The same three stages S_ACC has, fed by the write face instead of the bank read:
+  --   fv0/fd   the written word(s), registered (S_ACC's stage A is the RAM output register)
+  --   fv1/fsq  the LANES squares, 16x16 -> 32 (S_ACC's stage B, the same narrowing)
+  --   facc     the accumulate of their sum, alone (S_ACC's stage C, the same expression)
+  -- A narrow-face write carries its word in lane 0 and zeros elsewhere: a zero squares to 0.
+  signal fv0, fv1 : std_logic := '0';
+  signal fd       : s16a := (others => (others => '0'));
+  signal fsq      : s32a := (others => (others => '0'));
+  signal facc     : signed(63 downto 0) := (others => '0');
+  signal fcnt     : natural range 0 to N + 1 := 0;     -- elements written, saturating at N+1
+  signal fused_r, fmiss_r : std_logic := '0';
 begin
+
+  fused     <= fused_r;
+  fuse_miss <= fmiss_r;
 
   -- The emit stage's saturate-and-place, verbatim, as combinational logic.
   -- This is the SAME expression rmsnorm_bf's sequential process evaluates;
@@ -735,8 +767,57 @@ begin
         state <= S_IDLE; done <= '0'; v1 <= '0'; v2m <= '0'; v2 <= '0';
         vt <= (others => '0');
         S <= (others => '0'); max_raw <= (others => '0');
+        if FUSE_SSQ then
+          fv0 <= '0'; fv1 <= '0'; facc <= (others => '0'); fcnt <= 0;
+          fused_r <= '0'; fmiss_r <= '0';
+        end if;
       else
         done <= '0';
+
+        -- ---- FUSE_SSQ: the load-time sum of squares.  See the declarations. -----------
+        if FUSE_SSQ then
+          fused_r <= '0';
+          fmiss_r <= '0';
+          -- stage 0: the written word(s), registered, and the element count
+          if WIDE_IO then
+            fv0 <= x_gwe;
+            for k in 0 to LANES-1 loop
+              fd(k) <= signed(x_gdata((k+1)*16-1 downto k*16));
+            end loop;
+            if x_gwe = '1' then
+              if fcnt + LANES > N then fcnt <= N + 1; else fcnt <= fcnt + LANES; end if;
+            end if;
+          else
+            fv0 <= x_we;
+            fd(0) <= signed(x_wdata);
+            for k in 1 to LANES-1 loop
+              fd(k) <= (others => '0');
+            end loop;
+            if x_we = '1' then
+              if fcnt + 1 > N then fcnt <= N + 1; else fcnt <= fcnt + 1; end if;
+            end if;
+          end if;
+          -- stage 1: square from a registered operand
+          fv1 <= fv0;
+          for k in 0 to LANES-1 loop
+            fsq(k) <= resize(fd(k) * fd(k), 32);
+          end loop;
+          -- stage 2: the accumulate, alone (S_ACC's stage C expression)
+          if fv1 = '1' then
+            sq_sum := (others => '0');
+            for k in 0 to LANES-1 loop
+              sq_sum := sq_sum + resize(fsq(k), 64);
+            end loop;
+            facc <= facc + sq_sum;
+          end if;
+          -- pragma translate_off
+          assert not ((x_gwe = '1' or x_we = '1') and state /= S_IDLE)
+            report "rmsnorm_bf_mem: FUSE_SSQ: x was written while an op was running.  The "
+                 & "load-time sum belongs to the NEXT op and this op's x bank moved under it."
+            severity failure;
+          -- pragma translate_on
+        end if;
+
         case state is
 
           when S_IDLE =>
@@ -746,7 +827,32 @@ begin
               xe <= x_exp; we <= w_exp;
               idx <= 0; va <= '0'; vb <= '0';
               v1 <= '0'; v2 <= '0'; vf <= '0'; vt <= (others => '0');
-              state <= S_ACC;
+              if FUSE_SSQ then state <= S_FWAIT;
+              else             state <= S_ACC; end if;
+            end if;
+
+          -- ---- FUSE_SSQ: take the load-time sum instead of pass 1 -----------
+          -- Waits for the three-stage pipeline above to drain (the last word written can be
+          -- in flight when `start` arrives: llama_top's `r_go` is one edge after the last
+          -- bank write), then takes facc as S and clears it for the next op.  With exactly N
+          -- elements written since the last take, facc is S_ACC's S exactly; otherwise fall
+          -- back to S_ACC with S = 0, which is what S_IDLE set.
+          when S_FWAIT =>
+            if fv0 = '0' and fv1 = '0' then
+              facc <= (others => '0');
+              fcnt <= 0;
+              if fcnt = N then
+                S <= facc;
+                fused_r <= '1';
+                assert facc >= 0 and facc <= shift_left(to_signed(1, 64), 30 + LOG2N)
+                  report "rmsnorm_bf_mem: sum of squares out of the assumed range"
+                  severity failure;
+                if NPOW2 then state <= S_INV1;
+                else          state <= S_NRM1; end if;
+              else
+                fmiss_r <= '1';
+                state <= S_ACC;
+              end if;
             end if;
 
           -- ---- pass 1 of 3: sum of squares, LANES per cycle ---------------

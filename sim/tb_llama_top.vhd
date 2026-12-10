@@ -395,6 +395,18 @@ entity tb_llama_top is
     -- Defaults are llama_top's, so a row that does not set them is the row it was.
     NORM_LANES  : positive := 4;
     NORM_WIDE   : boolean := false;
+    -- llama_top's NORM_FUSE (2026-12-09, docs/2026-12-09_norm-fuse.md): the norm's sum of
+    -- squares at load time.  Default false, so a row that does not set it is the row it was.
+    NORM_FUSE   : boolean := false;
+    -- STIM_FATAL (2026-12-09, docs/2026-12-09_norm-fuse.md): false counts the two STIMULUS
+    -- properties -- degenerate residuals (an operand exponent gap over MANT_W-2) and P12b (a KV
+    -- record byte-identical to the previous position's) -- and reports them as notes instead
+    -- of failing the run on them.  ONLY for rows whose verdict is an RX_REF equality between
+    -- two arms of the same stimulus (the norm fuse TP rows): the TP half shape with the real
+    -- norm and the arithmetic weight image trips both in BOTH arms (MEASURED 2026-12-09 on the
+    -- levers-off tree: 24 degenerate residuals and 16 P12b records), which is the stimulus,
+    -- identical on each side of the comparison, not the lever.  Default true.
+    STIM_FATAL  : boolean := true;
     -- The `bst_*` slave's read latency, AR accept to first R beat, PIPELINED (up to four
     -- ARs in flight).  0 is the original slave, statement for statement.  A nonzero value
     -- moves cycles, never values, so a row that sets it carries its parent's landmarks.
@@ -1242,6 +1254,8 @@ architecture tb of tb_llama_top is
   signal obs_res_take : std_logic;
   signal obs_res_ea, obs_res_eb : signed(EXP_W-1 downto 0);
   signal n_bad_res : natural := 0;
+  signal n_gap_res : natural := 0;   -- STIM_FATAL false: counted, not failed
+  signal n_gap_pos : natural := 0;   -- STIM_FATAL false: P12b, counted, not failed
   signal obs_cmp_exp : signed(EXP_W-1 downto 0);
   signal obs_wsum    : unsigned(31 downto 0);
   -- Task 2 of docs/superpowers/plans/2026-09-21-two-card-pipeline.md: the
@@ -1899,7 +1913,7 @@ begin
       NORM_HBM => NORM_HBM,
       SWG_REAL => SWG_REAL,
       SWG_LANES => SWG_LANES, SWG_WIDE => SWG_WIDE,
-      NORM_LANES => NORM_LANES, NORM_WIDE => NORM_WIDE,
+      NORM_LANES => NORM_LANES, NORM_WIDE => NORM_WIDE, NORM_FUSE => NORM_FUSE,
       C_REAL => C_REAL, B_STATE_AXI => B_STATE_AXI, B_NB_ENG => B_NB_ENG,
       B_CLK_SPLIT => B_CLK_SPLIT, B_RECUR_LANES => B_RECUR_LANES, B_NWIDE => B_NWIDE,
       B_GRP_WIDE => B_GRP_WIDE, C_GRP_WIDE => C_GRP_WIDE, B_BG_MOVE => B_BG_MOVE,
@@ -3292,7 +3306,14 @@ begin
                & " gap " & integer'image(d)
             severity note;
         end if;
-        if d > MANT_W-2 then
+        if d > MANT_W-2 and not STIM_FATAL then
+          n_gap_res <= n_gap_res + 1;
+          report "tb_llama_top: RESGAP_COUNTED step " & integer'image(n_issue)
+               & " exponents " & integer'image(to_integer(obs_res_ea))
+               & " and " & integer'image(eyb) & " (" & integer'image(d)
+               & " apart; STIM_FATAL false, counted, not failed)"
+            severity note;
+        elsif d > MANT_W-2 then
           n_bad_res <= n_bad_res + 1;
           report "tb_llama_top: the residual at step " & integer'image(n_issue)
                & " has operand exponents " & integer'image(to_integer(obs_res_ea))
@@ -3856,7 +3877,14 @@ begin
                    /= kvm.shr(kv_slot(rg,l,h,t-1)*KV_REC_B + KV_CH_B + d)
                 then nz := nz + 1; end if;
               end loop;
-              if nz = 0 then
+              if nz = 0 and not STIM_FATAL then
+                n_gap_pos <= n_gap_pos + 1;
+                wait for 0 ns;
+                report "tb_llama_top: P12B_COUNTED (region " & integer'image(rg)
+                     & ", layer " & integer'image(l) & ", head " & integer'image(h)
+                     & ", pos " & integer'image(t) & ") equals pos " & integer'image(t-1)
+                     & " (STIM_FATAL false, counted, not failed)" severity note;
+              elsif nz = 0 then
                 n_bad_pos <= n_bad_pos + 1;
                 wait for 0 ns;
                 report "tb_llama_top: P12b -- the record at (region "
@@ -4230,6 +4258,8 @@ begin
     report "tb_llama_top: schedule mismatches=" & integer'image(n_bad_sched)
          & " skew differences=" & integer'image(n_bad_skew)
          & " degenerate residuals=" & integer'image(n_bad_res)
+         & " (counted, STIM_FATAL false: " & integer'image(n_gap_res)
+         & " residuals, " & integer'image(n_gap_pos) & " P12b records)"
          & " token position faults=" & integer'image(n_bad_pos)
          & " KV sticky errors=" & integer'image(n_bad_kverr)
          & " KV faults=" & integer'image(kv_bad_wr + kv_bad_rd + kv_bad_dat

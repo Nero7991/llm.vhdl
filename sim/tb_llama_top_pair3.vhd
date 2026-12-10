@@ -60,6 +60,16 @@ entity tb_llama_top_pair3 is
     --     U1a, the attribution control of its tooth U1).
     RES_META_CHK : boolean := true;
     FAULTS      : boolean := true;
+    --   CARD_NORM (2026-12-09, docs/2026-12-09_norm-fuse.md): both dies run the card's norm
+    --     (NORM_REAL, NORM_HBM with the 9-row ramp gain, NORM_WIDE at NORM_LANES 8) instead of
+    --     the behavioural stand-in, against sim/tb_llama_top_nfuse_off.vhd's reference (phase
+    --     1 with the same norm, NORM_FUSE off); NFUSE sets NORM_FUSE on both dies.  Rows
+    --     sim/tb_llama_top_nfuse_pair_{off,on}.vhd.  Defaults false: the gate row unchanged.
+    --     CARD_NORM also counts degenerate residuals and P12b records instead of failing on
+    --     them (STIM_FATAL false, sim/tb_llama_top_nfuse_off.vhd's reason): the verdict is the
+    --     RX_REF equality.
+    CARD_NORM   : boolean := false;
+    NFUSE       : boolean := false;
     DN_AT       : time    := 20 us;
     DN_LEN      : time    := 4 us);
 end entity;
@@ -115,8 +125,19 @@ architecture tb of tb_llama_top_pair3 is
   function rfile return string is
   begin
     if not RXREF_ON then return ""; end if;
+    if CARD_NORM then return "llama_top_nfuse_rxref_b4a2h64.txt"; end if;
     if LM_TIE then return "llama_top_tp_rxref_tie_b4a2h64.txt"; end if;
     return "llama_top_tp_rxref_b4a2h64.txt";
+  end function;
+  function nwimg return string is
+  begin
+    if CARD_NORM then return "llama_top_nw_b4_ramp.hex"; end if;
+    return "";
+  end function;
+  function nlanes return positive is
+  begin
+    if CARD_NORM then return 8; end if;
+    return 4;
   end function;
   function cfile(d : natural) return string is
   begin
@@ -154,7 +175,15 @@ begin
         TP_MIN_RES3 => 16,
         TP_CAPTURE  => cfile(d),
         RX_REF      => rfile,
-        RES_META_CHK => RES_META_CHK)
+        RES_META_CHK => RES_META_CHK,
+        NORM_REAL    => CARD_NORM,
+        NORM_ANCHOR  => not CARD_NORM,
+        NORM_W_IMAGE => nwimg,
+        NORM_HBM     => CARD_NORM,
+        NORM_WIDE    => CARD_NORM,
+        NORM_LANES   => nlanes,
+        NORM_FUSE    => NFUSE,
+        STIM_FATAL   => not CARD_NORM)
       port map(
         aur_tx_clk => aur_tx_clk(d), aur_tx_tdata => aur_tx_tdata(d),
         aur_tx_tlast => aur_tx_tlast(d), aur_tx_tvalid => aur_tx_tvalid(d),

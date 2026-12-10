@@ -1508,7 +1508,10 @@ SLOW_TBS="sim:tb_gdn_block sim:tb_gdn_block_vec sim:tb_gdn_emit_chain
           sim:tb_llama_top_bsplit_c100 sim:tb_llama_top_bsplit_rst
           sim:tb_llama_top_bsplit_seq
           sim:tb_llama_top_bwide sim:tb_llama_top_cwide sim:tb_llama_top_n1_jc
-          sim:tb_llama_top_n1_jc0 sim:tb_fk33_cardtop_n1 sim:tb_matvec_fk33_desc_tiled_shf"
+          sim:tb_llama_top_n1_jc0 sim:tb_fk33_cardtop_n1 sim:tb_matvec_fk33_desc_tiled_shf
+          sim:tb_llama_top_nfuse_off sim:tb_llama_top_nfuse_on sim:tb_llama_top_nfuse_n2_on
+          sim:tb_llama_top_nfuse_pair_off sim:tb_llama_top_nfuse_pair_on
+          sim:tb_rmsnorm_bf_mem_vec_fuse_l8 sim:tb_rmsnorm_bf_mem_vec_fuse_n4"
 # NORMALISED to single-space separated, and this is load bearing.  SLOW_TBS is
 # written across several lines for readability, so the separator between the
 # last entry on one line and the first on the next is a NEWLINE.  A membership

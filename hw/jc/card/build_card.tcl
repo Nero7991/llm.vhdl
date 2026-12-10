@@ -655,6 +655,27 @@ foreach chk [jccard_norm_lever_checks $_nlv $logtxt] {
     lappend lever_bad "$g: $v ($det)"
   }
 }
+# 2026-12-09 (norm-fuse, docs/2026-12-09_norm-fuse.md): JC_NFUSE_LEVERS, read from the same
+# GENSTAMP, stamped only when set (an absent line is the lever off), needing the norm lever.
+# jccard_nfuse_lever_checks: under the lever the card top binds NORM_FUSE 1 and every
+# rmsnorm_bf_mem binds FUSE_SSQ 1 (missing lines refused); off, 0 or absent.
+set _nfu 0
+if {[regexp -line {^#\s+env\s+JC_NFUSE_LEVERS\s*=\s*(\S+)} $_bdlev -> _nfu_t]} {
+  if {$_nfu_t ni {0 1 (unset)}} { jcc_fail "jc_card_bd.tcl stamps JC_NFUSE_LEVERS='$_nfu_t', not 0/1" }
+  set _nfu [expr {$_nfu_t eq "1"}]
+}
+puts "JCCARD_NFUSE_LEVERS_STAMP $_nfu"
+if {$_nfu && !$_nlv} { jcc_fail "JC_NFUSE_LEVERS=1 on a BD without JC_NORM_LEVERS=1: the norm fuse lever is built on top of the norm lever" }
+set nfu_ok {}
+foreach chk [jccard_nfuse_lever_checks $_nfu $logtxt] {
+  lassign $chk g v ok det
+  if {$ok} {
+    puts "JCCARD_LEVER $g $v ($det)"
+    lappend nfu_ok "$g=$v"
+  } else {
+    lappend lever_bad "$g: want $v ($det)"
+  }
+}
 # plan 2026-12-02-jc-n1-levers Task 17: JC_BW_LEVERS / JC_CW_LEVERS / JC_AH_LEVERS, read from
 # the same GENSTAMP, each stamped only when set (an absent line is the lever off), each needing
 # the norm lever.  jccard_n1_lever_checks: fk33_llama_top's own B_GRP_WIDE / C_GRP_WIDE, every
@@ -779,6 +800,7 @@ if {[llength $lever_bad] > 0} { jcc_fail "levers: [join $lever_bad {; }]" }
 puts "JCCARD_LEVERS_OK NWIDE=$nw_want RECUR_LANES=$rl_want SWEEP_PIPE=$sp_want SCORE_EARLY=off SCORE_HDR_TREE=$ht_want NB_ENG=$nb_want CLK_SPLIT=$cs_want"
 puts "JCCARD_SWG_LEVERS_OK JC_SWG_LEVERS=$_slv [join $swg_ok { }]"
 puts "JCCARD_NORM_LEVERS_OK JC_NORM_LEVERS=$_nlv [join $norm_ok { }]"
+puts "JCCARD_NFUSE_LEVERS_OK JC_NFUSE_LEVERS=$_nfu [join $nfu_ok { }]"
 puts "JCCARD_N1_LEVERS_OK JC_BW_LEVERS=$_n1(BW) JC_CW_LEVERS=$_n1(CW) JC_AH_LEVERS=$_n1(AH) [join $n1_ok { }]"
 puts "JCCARD_N2_LEVERS_OK JC_BG_LEVERS=$_n2bg [join $n2_ok { }]"
 puts "JCCARD_TP_LEVERS_OK JC_TP_LEVERS=$_tp [join $tp_ok { }]"

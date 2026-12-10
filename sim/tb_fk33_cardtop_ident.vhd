@@ -402,6 +402,18 @@ entity tb_fk33_cardtop_ident is
     -- Defaults are llama_top's, so a row that does not set them is the row it was.
     NORM_LANES  : positive := 4;
     NORM_WIDE   : boolean := false;
+    -- llama_top's NORM_FUSE (2026-12-09, docs/2026-12-09_norm-fuse.md): the norm's sum of
+    -- squares at load time.  Default false, so a row that does not set it is the row it was.
+    NORM_FUSE   : boolean := false;
+    -- STIM_FATAL (2026-12-09, docs/2026-12-09_norm-fuse.md): false counts the two STIMULUS
+    -- properties -- degenerate residuals (an operand exponent gap over MANT_W-2) and P12b (a KV
+    -- record byte-identical to the previous position's) -- and reports them as notes instead
+    -- of failing the run on them.  ONLY for rows whose verdict is an RX_REF equality between
+    -- two arms of the same stimulus (the norm fuse TP rows): the TP half shape with the real
+    -- norm and the arithmetic weight image trips both in BOTH arms (MEASURED 2026-12-09 on the
+    -- levers-off tree: 24 degenerate residuals and 16 P12b records), which is the stimulus,
+    -- identical on each side of the comparison, not the lever.  Default true.
+    STIM_FATAL  : boolean := true;
     -- The `bst_*` slave's read latency, AR accept to first R beat, PIPELINED (up to four
     -- ARs in flight).  0 is the original slave, statement for statement.  A nonzero value
     -- moves cycles, never values, so a row that sets it carries its parent's landmarks.
@@ -809,6 +821,8 @@ entity tb_fk33_cardtop_ident is
     -- and the residual-CRC divergence latch into the verdict, and expects only this die's
     -- logits (TP_ROW_BASE .. + vocab/2).  The wrapper is started once, after run 0's reset:
     -- the pair runs NRUNS = 1.
+    -- RES_META_CHK (TP_LINK only): the residual CRC input metavalue check (see tpchk); false
+    -- only as its attribution control (sim/mutate_tp1.sh part 3 row U1a).
     -- ==================================================================
     WKEY_FILE       : string  := "";
     RX_DUMP         : string  := "";
@@ -818,7 +832,8 @@ entity tb_fk33_cardtop_ident is
     TP_ROW_BASE     : natural := 0;
     TP_LINK_EPOCH   : natural := 90;
     TP_T_RTO        : natural := 1500;
-    TP_T_FATAL      : natural := 2000000
+    TP_T_FATAL      : natural := 2000000;
+    RES_META_CHK    : boolean := true
   );
   port(
     -- TP_LINK: the wrapper's eight Aurora cores (core k on GT channel 2k).  Unused otherwise.
@@ -1261,6 +1276,8 @@ architecture tb of tb_fk33_cardtop_ident is
   signal obs_res_take : std_logic;
   signal obs_res_ea, obs_res_eb : signed(EXP_W-1 downto 0);
   signal n_bad_res : natural := 0;
+  signal n_gap_res : natural := 0;   -- STIM_FATAL false: counted, not failed
+  signal n_gap_pos : natural := 0;   -- STIM_FATAL false: P12b, counted, not failed
   signal obs_cmp_exp : signed(EXP_W-1 downto 0);
   signal obs_wsum    : unsigned(31 downto 0);
   -- Task 2 of docs/superpowers/plans/2026-09-21-two-card-pipeline.md: the
@@ -1320,6 +1337,8 @@ architecture tb of tb_fk33_cardtop_ident is
   signal tp_hreg  : natural range 0 to NREGION-1 := 0;
   signal tp_haddr : natural range 0 to REGMAX-1 := 0;
   signal n_tp_res3, n_tp_res2, n_tp_bad, n_tp_rec : natural := 0;
+  -- TP_LINK: elements / exponents fed to llama_top's residual CRC (D5) that held a metavalue
+  signal n_tp_meta : natural := 0;
   signal tp_rx_pend : std_logic := '0';
   signal tp_rx_lastexp : integer := 0;
   signal n_tp_part_gap : natural := 0;
@@ -1916,7 +1935,7 @@ begin
       NORM_HBM => NORM_HBM,
       SWG_REAL => SWG_REAL,
       SWG_LANES => SWG_LANES, SWG_WIDE => SWG_WIDE,
-      NORM_LANES => NORM_LANES, NORM_WIDE => NORM_WIDE,
+      NORM_LANES => NORM_LANES, NORM_WIDE => NORM_WIDE, NORM_FUSE => NORM_FUSE,
       C_REAL => C_REAL, B_STATE_AXI => B_STATE_AXI,
       A_DESC => A_DESC, A_N_JOBS => A_N_JOBS, B_NB_ENG => B_NB_ENG,
       B_CLK_SPLIT => B_CLK_SPLIT, B_RECUR_LANES => B_RECUR_LANES, B_NWIDE => B_NWIDE,
@@ -3292,7 +3311,14 @@ begin
                & " gap " & integer'image(d)
             severity note;
         end if;
-        if d > MANT_W-2 then
+        if d > MANT_W-2 and not STIM_FATAL then
+          n_gap_res <= n_gap_res + 1;
+          report "tb_llama_top: RESGAP_COUNTED step " & integer'image(n_issue)
+               & " exponents " & integer'image(to_integer(obs_res_ea))
+               & " and " & integer'image(eyb) & " (" & integer'image(d)
+               & " apart; STIM_FATAL false, counted, not failed)"
+            severity note;
+        elsif d > MANT_W-2 then
           n_bad_res <= n_bad_res + 1;
           report "tb_llama_top: the residual at step " & integer'image(n_issue)
                & " has operand exponents " & integer'image(to_integer(obs_res_ea))
@@ -3856,7 +3882,14 @@ begin
                    /= kvm.shr(kv_slot(rg,l,h,t-1)*KV_REC_B + KV_CH_B + d)
                 then nz := nz + 1; end if;
               end loop;
-              if nz = 0 then
+              if nz = 0 and not STIM_FATAL then
+                n_gap_pos <= n_gap_pos + 1;
+                wait for 0 ns;
+                report "tb_llama_top: P12B_COUNTED (region " & integer'image(rg)
+                     & ", layer " & integer'image(l) & ", head " & integer'image(h)
+                     & ", pos " & integer'image(t) & ") equals pos " & integer'image(t-1)
+                     & " (STIM_FATAL false, counted, not failed)" severity note;
+              elsif nz = 0 then
                 n_bad_pos <= n_bad_pos + 1;
                 wait for 0 ns;
                 report "tb_llama_top: P12b -- the record at (region "
@@ -4167,7 +4200,7 @@ begin
           + n_bad_dtbl
           -- TP phase 3: the reference R_X / id, the wrapper's sticky errors and the DUT's
           -- residual-CRC divergence latch
-          + n_bad_ref
+          + n_bad_ref + n_tp_meta
           + boolean'pos(TP_LINK and (tpl_fatal = '1' or wl_pab = '1' or wl_perr = '1'
                                      or wl_oerr = '1' or wl_werr = '1' or tpl_diverge = '1'));
     if TP_LINK then
@@ -4175,7 +4208,8 @@ begin
            & std_logic'image(tpl_fatal) & " peer_abort " & std_logic'image(wl_pab)
            & " proto_err " & std_logic'image(wl_perr) & " ord_err " & std_logic'image(wl_oerr)
            & " wrap_err " & std_logic'image(wl_werr) & " diverge " & std_logic'image(tpl_diverge)
-           & ", RX_REF differences " & integer'image(n_bad_ref) severity note;
+           & ", RX_REF differences " & integer'image(n_bad_ref)
+           & ", residual CRC input metavalues " & integer'image(n_tp_meta) severity note;
     end if;
     wait for 0 ns;
     if TP_RES3 then
@@ -4229,6 +4263,8 @@ begin
     report "tb_llama_top: schedule mismatches=" & integer'image(n_bad_sched)
          & " skew differences=" & integer'image(n_bad_skew)
          & " degenerate residuals=" & integer'image(n_bad_res)
+         & " (counted, STIM_FATAL false: " & integer'image(n_gap_res)
+         & " residuals, " & integer'image(n_gap_pos) & " P12b records)"
          & " token position faults=" & integer'image(n_bad_pos)
          & " KV sticky errors=" & integer'image(n_bad_kverr)
          & " KV faults=" & integer'image(kv_bad_wr + kv_bad_rd + kv_bad_dat
@@ -4649,6 +4685,8 @@ begin
     variable three : boolean;
     variable mism : natural;
     variable ncase : natural := 0;
+    variable nmeta, nmx, fmi : natural := 0;          -- residual CRC input metavalues
+    variable fmw : std_logic_vector(MANT_W-1 downto 0);
     procedure snapr(reg : natural; nn : natural; variable r : out res_t) is
     begin
       tp_own  <= '1';
@@ -4750,6 +4788,46 @@ begin
           wait for CAP_SETTLE;
           snapr(R_X, n, xo);
           snapr(R_ER, n, y0);
+          -- TP_LINK: THE RESIDUAL CRC INPUT METAVALUE CHECK (the 'U' audit, 2026-12-05,
+          -- docs/debugging/2026-12-05_soak-beyond-k1-x-crc.md).  llama_top's D5 CRC folds this
+          -- add's output writes (vw_data on enabled lanes) and its exponent through crc16_step,
+          -- whose `(r(0) xor d(i)) = '1'` is FALSE for a 'U'/'X' data bit: in GHDL a metavalue
+          -- erases CRC state, and both dies of a mutant erase it alike, so the divergence latch
+          -- agrees on data nobody defined.  Silicon has no metavalues; this keeps a row from
+          -- passing or failing for a reason that exists only in the simulator.  GHDL 1.0 has no
+          -- external names (MEASURED: "translate_name: cannot handle
+          -- IIR_KIND_EXTERNAL_SIGNAL_NAME", a GHDL bug report), so the bench cannot sample
+          -- vw_data at the write strobe; it reads what the add wrote instead: every element of
+          -- R_X (the add's destination, raw bits through the host read port) and the add's
+          -- exponent (obs_cmp_exp), at the add's completion.  Limit: a metavalue word that the
+          -- same add overwrote with a defined one before its done is not seen.
+          if TP_LINK and three and RES_META_CHK then
+            nmx := 0;
+            tp_own  <= '1';
+            tp_hreg <= R_X;
+            for i in 0 to n-1 loop
+              tp_haddr <= i;
+              wait for 0 ns; wait for 0 ns; wait for 0 ns;
+              if is_x(std_logic_vector(hr_data)) then
+                if nmx = 0 then fmi := i; fmw := std_logic_vector(hr_data); end if;
+                nmx := nmx + 1;
+              end if;
+            end loop;
+            tp_own <= '0';
+            wait for 0 ns;
+            if nmx /= 0 or is_x(std_logic_vector(obs_cmp_exp)) then
+              nmeta := nmeta + nmx + boolean'pos(is_x(std_logic_vector(obs_cmp_exp)));
+              n_tp_meta <= nmeta;
+              if nmx = 0 then fmi := 0; fmw := (others => '0'); end if;
+              report "tb_llama_top: residual CRC input metavalue: the VEC_RES3 at step "
+                   & integer'image(stp) & " (slot " & integer'image(sl) & ") wrote "
+                   & integer'image(nmx) & " of " & integer'image(n)
+                   & " R_X elements with a bit not '0'/'1' (first: element "
+                   & integer'image(fmi) & " = " & to_string(fmw) & "), exponent "
+                   & to_string(std_logic_vector(obs_cmp_exp))
+                severity error;
+            end if;
+          end if;
           if ea /= exprev then
             n_tp_bad <= n_tp_bad + 1;
             report "tb_llama_top: TP check: the residual add at step " & integer'image(stp)

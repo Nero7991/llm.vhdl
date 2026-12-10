@@ -658,6 +658,25 @@ if NORM_LEVERS_ENV == "1":
     ARGS[_i + 1:_i + 1] = ["--generic", "NORM_WIDE=true",
                            "--generic", "NORM_LANES=8"]
 
+# THE NORM FUSE LEVER (2026-12-09, docs/2026-12-09_norm-fuse.md; lever 2 of
+# docs/2026-12-08_tp3-overhead-attribution.md section 3): FK33_NFUSE_LEVERS=1 binds NORM_FUSE =>
+# true on the card top, so rmsnorm_bf_mem (FUSE_SSQ) sums x^2 as the norm adapter loads x and
+# skips its own pass 1 (NB + 2 = 642 cycles per norm op at N = 5120, NORM_LANES 8, MEASURED by
+# sim/tb_rmsnorm_bf_mem_vec_fuse_l8.vhd).  Values are bit-identical (sim/tb_llama_top_nfuse_on.vhd
+# and _nfuse_pair_on.vhd against the levers-off reference).  Built on the norm lever (the
+# benches ran at NORM_WIDE / NORM_LANES 8), so it needs FK33_NORM_LEVERS=1; the Jungle Cat card
+# only (gen_jc_card.py JC_NFUSE_LEVERS).  Bound after NORM_LANES=8.  STAMPED ONLY WHEN SET, for
+# FK33_SWG_LEVERS's reason.
+NFUSE_LEVERS_ENV = os.environ.get("FK33_NFUSE_LEVERS") or None
+if NFUSE_LEVERS_ENV not in (None, "1"):
+    sys.exit("FK33_NFUSE_LEVERS must be unset or 1, got %r" % NFUSE_LEVERS_ENV)
+if NFUSE_LEVERS_ENV == "1" and NORM_LEVERS_ENV != "1":
+    sys.exit("FK33_NFUSE_LEVERS=1 needs FK33_NORM_LEVERS=1: the norm fuse lever is built on "
+             "the norm lever (JC_NFUSE_LEVERS needs JC_NORM_LEVERS=1)")
+if NFUSE_LEVERS_ENV == "1":
+    _i = ARGS.index("NORM_LANES=8")
+    ARGS[_i + 1:_i + 1] = ["--generic", "NORM_FUSE=true"]
+
 # THE N1 LEVERS (plan docs/superpowers/plans/2026-12-02-jc-n1-levers.md; spec
 # docs/superpowers/specs/2026-12-02-jc-next-fabric-lever-design.md sections 3.2 and 3.3):
 # FK33_BW_LEVERS=1 binds B_GRP_WIDE => true (unit B's adapter on the region file's group ports,
@@ -822,6 +841,8 @@ if SWG_LEVERS_ENV == "1":                     # stamped only when set: see the l
     STAMP_INPUTS.append(("env", "FK33_SWG_LEVERS", SWG_LEVERS_ENV))
 if NORM_LEVERS_ENV == "1":                    # stamped only when set: see the lever above
     STAMP_INPUTS.append(("env", "FK33_NORM_LEVERS", NORM_LEVERS_ENV))
+if NFUSE_LEVERS_ENV == "1":                   # stamped only when set: see the norm fuse lever
+    STAMP_INPUTS.append(("env", "FK33_NFUSE_LEVERS", NFUSE_LEVERS_ENV))
 if BW_LEVERS_ENV == "1":                      # stamped only when set: see the N1 levers
     STAMP_INPUTS.append(("env", "FK33_BW_LEVERS", BW_LEVERS_ENV))
 if CW_LEVERS_ENV == "1":

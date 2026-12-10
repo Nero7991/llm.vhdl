@@ -86,7 +86,17 @@ entity tb_rmsnorm_bf_mem_vec is
            -- The `done` latency, pinned when >= 0.  WIDE_IO moves the LOADS, never
            -- the unit, so the wide rows pin the narrow rows' MEASURED latencies
            -- (3,897 at LANES 4, 1,978 at LANES 8; spike 2026-12-02).
-           EXP_DONE : integer := -1 );
+           EXP_DONE : integer := -1;
+           -- FUSE_SSQ (2026-12-09, docs/2026-12-09_norm-fuse.md): the unit sums x^2 as x is
+           -- written and skips pass 1.  Every case must then report `fused` exactly once and
+           -- `fuse_miss` never, so a unit that silently fell back to pass 1 (right values,
+           -- old latency) fails here and not only on EXP_DONE.
+           FUSE_SSQ : boolean := false;
+           -- FUSE_SSQ only: on this case, x's first element (narrow) or beat (wide) is
+           -- written TWICE, so the unit counts more than N elements and must fall back to
+           -- pass 1 (`fuse_miss`), with the values still bit-exact.  Its latency is the
+           -- unfused one, so it is exempt from the constant-latency check.  -1 = never.
+           FUSE_DUP_CASE : integer := -1 );
 end entity;
 
 architecture sim of tb_rmsnorm_bf_mem_vec is
@@ -111,6 +121,8 @@ architecture sim of tb_rmsnorm_bf_mem_vec is
   signal x_ga, w_ga     : std_logic_vector(AW-1 downto 0) := (others => '0');
   signal x_gd, w_gd     : std_logic_vector(LANES*16-1 downto 0) := (others => '0');
   signal o_gd           : std_logic_vector(LANES*16-1 downto 0);
+  signal d_fused, d_fmiss : std_logic;
+  signal n_fused, n_fmiss : natural := 0;
 
   type i_arr is array (natural range <>) of integer;
 
@@ -138,7 +150,8 @@ begin
   clk <= '0' when done_sim else not clk after 1 ns;
 
   dut : entity work.rmsnorm_bf_mem
-    generic map(N => N, LANES => LANES, Q => Q, EPS => EPS, WIDE_IO => WIDE_IO)
+    generic map(N => N, LANES => LANES, Q => Q, EPS => EPS, WIDE_IO => WIDE_IO,
+                FUSE_SSQ => FUSE_SSQ)
     port map(clk=>clk, rst=>rst, start=>start,
              x_we=>x_we, x_waddr=>x_wa, x_wdata=>x_wd, x_exp=>xe,
              w_we=>w_we, w_waddr=>w_wa, w_wdata=>w_wd, w_exp=>we,
@@ -146,7 +159,16 @@ begin
              w_gwe=>w_gwe, w_gaddr=>w_ga, w_gdata=>w_gd,
              done=>d_done,
              o_raddr=>o_ra, o_rdata=>o_rd, o_gdata=>o_gd, o_exp=>d_oe,
-             w_active=>d_wact);
+             w_active=>d_wact, fused=>d_fused, fuse_miss=>d_fmiss);
+
+  -- the unit's fuse pulses, counted (one process owns each counter)
+  fcount : process(clk) is
+  begin
+    if rising_edge(clk) then
+      if d_fused = '1' then n_fused <= n_fused + 1; end if;
+      if d_fmiss = '1' then n_fmiss <= n_fmiss + 1; end if;
+    end if;
+  end process;
 
   drive : process
     file fh : text; variable ln : line;
@@ -170,6 +192,7 @@ begin
     variable c_worst_case : integer := -1;
     variable fit : real;
     variable acc_bad : natural := 0;
+    variable dup : boolean := false;
   begin
     file_open(fh, VECS, read_mode);
     readline(fh, ln);
@@ -197,9 +220,16 @@ begin
       readline(fh, ln); for i in 0 to N-1 loop read(ln, vx(i)); end loop;
       readline(fh, ln); for i in 0 to N-1 loop read(ln, vw(i)); end loop;
       readline(fh, ln); for i in 0 to N-1 loop read(ln, vo(i)); end loop;
+      dup := FUSE_SSQ and c = FUSE_DUP_CASE;
 
       if not WIDE_IO then
       -- load x then w, one word per edge, through the unit's write ports
+      if dup then
+        x_we <= '1';
+        x_wa <= std_logic_vector(to_unsigned(0, AW));
+        x_wd <= std_logic_vector(to_signed(vx(0), 16));
+        wait until rising_edge(clk);
+      end if;
       for i in 0 to N-1 loop
         x_we <= '1';
         x_wa <= std_logic_vector(to_unsigned(i, AW));
@@ -217,6 +247,15 @@ begin
       else
       -- WIDE_IO: LANES consecutive elements per beat, lane k = element g*LANES + k,
       -- x and w on the same beat (the two faces are independent banks)
+      if dup then
+        x_gwe <= '1';
+        x_ga <= std_logic_vector(to_unsigned(0, AW));
+        for k in 0 to LANES-1 loop
+          x_gd((k+1)*16-1 downto k*16) <= std_logic_vector(to_signed(vx(k), 16));
+        end loop;
+        wait until rising_edge(clk);
+        x_gwe <= '0';
+      end if;
       for g in 0 to N/LANES-1 loop
         x_gwe <= '1'; w_gwe <= '1';
         x_ga <= std_logic_vector(to_unsigned(g*LANES, AW));
@@ -243,7 +282,11 @@ begin
                & ": never finished" severity failure;
       end loop;
       -- The latency is data independent: one constant for the whole run.
-      if c = 0 then done_cyc0 := cyc;
+      if dup then
+        report "tb_rmsnorm_bf_mem_vec case " & integer'image(c)
+             & ": FUSE_DUP_CASE, done after " & integer'image(cyc)
+             & " cycles (the fallback to pass 1)" severity note;
+      elsif c = 0 then done_cyc0 := cyc;
       elsif cyc /= done_cyc0 then
         report "tb_rmsnorm_bf_mem_vec BAD case " & integer'image(c)
              & ": done after " & integer'image(cyc) & " cycles, case 0 took "
@@ -373,6 +416,28 @@ begin
            & integer'image(ACC_CFIT_PPM) & " ppm).  A uniform gain"
            & " error is the signature of a wrong mean divisor." severity error;
       acc_bad := acc_bad + 1;
+    end if;
+
+    -- FUSE_SSQ: every case fused except the duplicate-write case, which must miss.
+    if FUSE_SSQ then
+      ncheck := ncheck + 1;
+      if (FUSE_DUP_CASE >= 0 and FUSE_DUP_CASE < NCASE
+          and (n_fused /= NCASE - 1 or n_fmiss /= 1))
+         or ((FUSE_DUP_CASE < 0 or FUSE_DUP_CASE >= NCASE)
+          and (n_fused /= NCASE or n_fmiss /= 0)) then
+        report "tb_rmsnorm_bf_mem_vec BAD: FUSE_SSQ fused " & integer'image(n_fused)
+             & " and missed " & integer'image(n_fmiss) & " of " & integer'image(NCASE)
+             & " cases (duplicate-write case " & integer'image(FUSE_DUP_CASE) & ")"
+          severity error;
+        nfail := nfail + 1;
+      else
+        report "tb_rmsnorm_bf_mem_vec: FUSE_SSQ fused " & integer'image(n_fused)
+             & ", missed " & integer'image(n_fmiss) severity note;
+      end if;
+    else
+      assert n_fused = 0 and n_fmiss = 0
+        report "tb_rmsnorm_bf_mem_vec: fuse pulses from a unit without FUSE_SSQ"
+        severity failure;
     end if;
 
     if nfail = 0 and acc_bad = 0 then

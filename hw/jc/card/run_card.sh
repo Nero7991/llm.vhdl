@@ -111,7 +111,7 @@ BPLACE_GIVEN=$BPLACE
 if [ "$RESUME" = 1 ]; then
   [ "$CLK_GIVEN" = 0 ] && [ -z "$IMPL_GIVEN" ] && [ "$OC_GIVEN" = 0 ] && [ -z "$BPLACE_GIVEN" ] \
     || { echo "JCCARD_FAIL --resume-routed takes no --clk-mhz/--impl/--overconstrain-ns/--b-place: the build's PROVENANCE.txt decides"; exit 2; }
-  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TP_LINK JC_C_LEVERS JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
+  for v in JC_A_TILED JC_A_CLK_SPLIT JC_A_LEVERS JC_B_LEVERS JC_B_NB_ENG JC_SWG_LEVERS JC_NORM_LEVERS JC_BW_LEVERS JC_CW_LEVERS JC_AH_LEVERS JC_BG_LEVERS JC_TP_LEVERS JC_TP_LINK JC_C_LEVERS JC_NFUSE_LEVERS JC_TOK_CONT JC_SYSMON JC_IDLE_PWR JC_GT_PD JC_HBM_SR JC_LINK_REFCLK JC_LINK_RATE JC_CLK_CORE_MHZ; do
     [ -z "${!v:-}" ] || { echo "JCCARD_FAIL --resume-routed with $v set: the build's stamp and PROVENANCE.txt decide, not this environment"; exit 2; }
   done
 fi
@@ -422,6 +422,16 @@ case "${JC_C_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_C_LEVERS=${JC_C_LEVERS} i
 if [ "${JC_C_LEVERS:-0}" = 1 ]; then
   echo "JCCARD_C_PLAN generics=C_SWEEP_PIPE:1,C_SCORE_EARLY:0,C_SCORE_HDR_TREE:1,C_DBG_WIN:1 check=every_occurrence(refuse) attn_block=SWEEP_PIPE:1,SCORE_EARLY:0,SCORE_HDR_TREE:1 attn_score_q12=HDR_TREE:1 hang_word=R_X@CAPS_EMBD(10 halfwords)"
 fi
+# 2026-12-09 (norm-fuse, docs/2026-12-09_norm-fuse.md): the norm's sum of squares taken as x is
+# loaded, so rmsnorm_bf_mem skips its pass 1 (FK33_NFUSE_LEVERS=1: NORM_FUSE=true on the card top).
+# 0/1, needs JC_NORM_LEVERS=1.  build_card.tcl refuses the build unless the card top binds
+# NORM_FUSE and every rmsnorm_bf_mem elaboration binds FUSE_SSQ as stated.
+[ "$RESUME" = 1 ] || echo "JCCARD_NFUSE_LEVERS JC_NFUSE_LEVERS=${JC_NFUSE_LEVERS:-(unset)}"
+case "${JC_NFUSE_LEVERS:-0}" in 0|1) ;; *) jccard_fail "JC_NFUSE_LEVERS=${JC_NFUSE_LEVERS} is 0 or 1" ;; esac
+if [ "${JC_NFUSE_LEVERS:-0}" = 1 ]; then
+  [ "${JC_NORM_LEVERS:-0}" = 1 ] || jccard_fail "JC_NFUSE_LEVERS=1 needs JC_NORM_LEVERS=1: the norm fuse lever is built on top of the norm lever"
+  echo "JCCARD_NFUSE_PLAN generics=NORM_FUSE:1 check=every_occurrence(refuse) rmsnorm_bf_mem=FUSE_SSQ:1"
+fi
 # 2026-12-03 (docs/debugging/2026-12-03_jc-loop-prompt-cache-needs-rtl.md): the token loop's
 # CONTINUE mode (tok_loop VERSION 2: START_POS, CTRL bit 5, RUN_COUNT; the prompt cache), the
 # tok cell's CONFIG.TOK_CONTINUE, set by gen_jc_card.py's BD tcl. Independent of the other levers.
@@ -569,6 +579,7 @@ else
     echo "jc_tp_levers=${JC_TP_LEVERS:-(unset)}"
     echo "jc_tp_link=${JC_TP_LINK:-(unset)}"
     echo "jc_c_levers=${JC_C_LEVERS:-(unset)}"
+    echo "jc_nfuse_levers=${JC_NFUSE_LEVERS:-(unset)}"
     echo "jc_tok_cont=${JC_TOK_CONT:-(unset)}"
     echo "jc_sysmon=${JC_SYSMON:-(unset)}"
     echo "jc_idle_pwr=${JC_IDLE_PWR:-(unset)}"
@@ -617,11 +628,13 @@ FK33_N1_LEVERS_SET=()
 [ "${JC_TP_LINK:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_TP_LINK=1)
 # JC_C_LEVERS=1 adds FK33_C_LEVERS=1 (2026-12-08, c-levers)
 [ "${JC_C_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_C_LEVERS=1)
+# JC_NFUSE_LEVERS=1 adds FK33_NFUSE_LEVERS=1 (2026-12-09, norm-fuse)
+[ "${JC_NFUSE_LEVERS:-0}" = 1 ] && FK33_N1_LEVERS_SET+=(FK33_NFUSE_LEVERS=1)
 GEN_FK33_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_MHZ \
   -u FK33_ENG_FAST_MHZ -u FK33_ENG_SPLIT_CLK -u FK33_FLATTEN -u FK33_SYNTH_JOBS \
   -u FK33_SYNTH_THREADS -u FK33_A_ROWS_IF -u FK33_A_LEVERS -u FK33_B_LEVERS -u FK33_B_NB_ENG \
   -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS \
-  -u FK33_TP_LEVERS -u FK33_TP_LINK -u FK33_C_LEVERS \
+  -u FK33_TP_LEVERS -u FK33_TP_LINK -u FK33_C_LEVERS -u FK33_NFUSE_LEVERS \
   FK33_C_KV_BLOCK=16 FK33_C_MAXPOS=16384 FK33_MODEL=$FK33_MODEL_EFF "${FK33_A_LEVERS_SET[@]}" \
   "${FK33_B_LEVERS_SET[@]}" "${FK33_SWG_LEVERS_SET[@]}" "${FK33_NORM_LEVERS_SET[@]}" \
   "${FK33_N1_LEVERS_SET[@]}" \
@@ -631,7 +644,7 @@ GEN_JC_CARD_CMD=(env -u FK33_CARD -u FK33_CB_STYLE -u FK33_ENG -u FK33_ENG_CORE_
   -u FK33_A_ROWS_IF -u FK33_C_KV_BLOCK -u FK33_C_MAXPOS -u FK33_MODEL -u FK33_A_LEVERS \
   -u FK33_B_LEVERS -u FK33_B_NB_ENG -u FK33_SWG_LEVERS -u FK33_NORM_LEVERS \
   -u FK33_BW_LEVERS -u FK33_CW_LEVERS -u FK33_BG_LEVERS -u FK33_TP_LEVERS -u FK33_TP_LINK \
-  -u FK33_C_LEVERS JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
+  -u FK33_C_LEVERS -u FK33_NFUSE_LEVERS JC_CLK_CORE_MHZ="$CLK_CORE_MHZ" python3 hw/jc/card/gen_jc_card.py)
 if [ "$DRY_RUN" = 1 ]; then
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_FK33_CARD_CMD[@]}")) > $ROOT/gen_fk33_card.log 2>&1"
   echo "+ ( cd $SRC && $(printf '%q ' "${GEN_JC_CARD_CMD[@]}")) > $ROOT/gen_jc_card.log 2>&1"

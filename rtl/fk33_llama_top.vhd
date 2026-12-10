@@ -429,6 +429,13 @@ entity fk33_llama_top is
     -- `LANES mod NORM_LANES = 0` and `16 mod NORM_LANES = 0` (CHK_NORM_WIDE).  FALSE
     -- elaborates what the file did before it existed.
     NORM_WIDE  : boolean  := false;
+    -- THE NORM'S SUM OF SQUARES AT LOAD TIME (2026-12-09, docs/2026-12-09_norm-fuse.md;
+    -- lever 2 of docs/2026-12-08_tp3-overhead-attribution.md section 3).  rmsnorm_bf_mem's
+    -- FUSE_SSQ: the unit sums x^2 as `gvr`'s S_RD writes x into its bank and skips its own
+    -- pass 1 (S_ACC, NB + 3 cycles per norm op).  Bit-exact by construction: the same exact
+    -- integer sum over the same N words.  Requires NORM_REAL (CHK_NORM_FUSE).  FALSE
+    -- elaborates what the file did before it existed.
+    NORM_FUSE  : boolean  := false;
     -- The norm unit's internal Q, left at ITS OWN default.  Do not raise it
     -- to move the P6 count: measured above, it moves the count and does not
     -- remove the mechanism.  Since 2026-09-19 the unit is rmsnorm_bf_mem,
@@ -1646,6 +1653,9 @@ architecture rtl of fk33_llama_top is
         * (boolean'pos(not NORM_REAL) + boolean'pos(not NORM_HBM)
            + (LANES mod NORM_LANES) + (16 mod NORM_LANES)
            + (SHAPE.hidden mod LANES));
+  -- NORM_FUSE's pin: the load-time sum lives in rmsnorm_bf_mem, which only NORM_REAL builds.
+  constant CHK_NORM_FUSE : natural :=
+    0 - boolean'pos(NORM_FUSE) * boolean'pos(not NORM_REAL);
 
   -- N1's elaboration pins (plan 2026-12-02-jc-n1-levers Task 6), against the configuration
   -- ASKED for.  B's group faces exist only in rtl/gdn_bsplit.vhd (B_CLK_SPLIT), and only its
@@ -4441,6 +4451,8 @@ begin
       -- The unit's deadline tap: high while it is in an element pass that
       -- reads `w`.  Observation only -- `nproc` gates on `wbusy`, not on this.
       signal r_wact : std_logic;
+      -- NORM_FUSE: the unit's fuse pulses (constant '0' without it).  Observation only.
+      signal r_fused, r_fmiss : std_logic;
       signal r_go   : std_logic := '0';
       signal r_done : std_logic;
       signal r_xe   : integer := 0;
@@ -4613,7 +4625,8 @@ begin
       -- what licenses comparing the two rows.  DSP-neutral, BRAM-neutral,
       -- timing-identical at this period; +3.5% LUT.
       u_rms : entity work.rmsnorm_bf_mem
-        generic map(N => NN, LANES => NORM_LANES, Q => NORM_Q, WIDE_IO => NORM_WIDE)
+        generic map(N => NN, LANES => NORM_LANES, Q => NORM_Q, WIDE_IO => NORM_WIDE,
+                    FUSE_SSQ => NORM_FUSE)
         port map(
           clk => clk, rst => rst, start => r_go,
           x_we => x_we, x_waddr => x_wa, x_wdata => x_wd, x_exp => r_xe,
@@ -4623,7 +4636,7 @@ begin
           w_gwe => nwg_we, w_gaddr => nwg_wa, w_gdata => nwg_wd,
           done => r_done,
           o_raddr => o_ra, o_rdata => o_rd, o_gdata => o_gd, o_exp => r_oe,
-          w_active => r_wact);
+          w_active => r_wact, fused => r_fused, fuse_miss => r_fmiss);
 
       -- THE DEADLINE CHECK, AT THE INSTANT THE DEADLINE ACTUALLY IS.
       --
@@ -5691,6 +5704,7 @@ begin
         variable t_tk, t_f, t_rd, t_wb, t_go, t_rdn : natural := 0;
         variable seen_f : boolean := false;
         variable wb_d, dn_d : std_logic := '0';
+        variable nf_f, nf_m : natural := 0;   -- NORM_FUSE: this op's fuse pulses
         variable gw_n : natural := 0;
         -- the HBM first-beat time means nothing without NORM_HBM (the table loader)
         function nw_img(h : boolean; v : integer) return string is
@@ -5704,7 +5718,9 @@ begin
           if rst = '1' then
             seen_f := false; wb_d := '0'; dn_d := '0';
           else
-            if tk = '1' then t_tk := cyc; seen_f := false; gw_n := 0; end if;
+            if tk = '1' then t_tk := cyc; seen_f := false; gw_n := 0; nf_f := 0; nf_m := 0; end if;
+            if r_fused = '1' then nf_f := nf_f + 1; end if;
+            if r_fmiss = '1' then nf_m := nf_m + 1; end if;
             if (NORM_WIDE and nwg_we = '1') or (not NORM_WIDE and nw_we = '1') then
               gw_n := gw_n + 1;
             end if;
@@ -5733,6 +5749,21 @@ begin
                    & " wr " & integer'image(cyc - t_rdn)
                    & " tk_to_dn " & integer'image(cyc - t_tk)
                 severity note;
+              -- NORM_FUSE: every norm op writes all NN words of x exactly once (S_RD), so
+              -- every op must take the load-time sum.  A miss is a broken contract here,
+              -- even though the unit's fallback keeps the values right.
+              if NORM_FUSE then
+                report "llama_top: NORMFUSE_OP fused " & integer'image(nf_f)
+                     & " miss " & integer'image(nf_m)
+                     & " unit " & integer'image(t_rdn - t_go) severity note;
+                assert nf_f = 1 and nf_m = 0
+                  report "llama_top: NORM_FUSE: a norm op did not take the load-time sum of "
+                       & "squares (fused " & integer'image(nf_f) & ", miss "
+                       & integer'image(nf_m) & ")." severity failure;
+              else
+                assert nf_f = 0 and nf_m = 0
+                  report "llama_top: fuse pulses without NORM_FUSE" severity failure;
+              end if;
               assert t_rd - t_tk = NB + 2
                 report "llama_top: the norm's read phase took "
                      & integer'image(t_rd - t_tk) & " cycles, the model says "

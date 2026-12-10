@@ -674,3 +674,46 @@ def test_c_levers_attribution_control_renders():
     r = _gen("--check", **dict(_JC27_TPL, FK33_C_LEVERS="1"))
     out = r.stdout + r.stderr
     assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
+
+
+# ---- 2026-12-09 (norm-fuse): FK33_NFUSE_LEVERS ---------------------------------------------
+# NORM_FUSE on the card top, after NORM_LANES=8 (the norm lever).  Off: every pin above holds
+# unchanged (this file's identity tests run against the same generator), and a levers-off render
+# names neither the generic nor the stamp row.
+@pytest.mark.parametrize("name", sorted(_C_OFF_SHA))
+def test_nfuse_off_wrapper_is_byte_identical_to_before(tmp_path, name):
+    want, kv = _C_OFF_SHA[name]
+    got, text = _stamped_at(tmp_path, "SWG_REAL=true", **kv)
+    assert got == want, name
+    assert "FK33_NFUSE_LEVERS" not in text
+    assert not re.search(r"^\s+NORM_FUSE\s+=>", text, re.M)
+
+
+def test_nfuse_on_binds_norm_fuse_after_norm_lanes_and_stamps_only_then(tmp_path):
+    (tmp_path / "on").mkdir()
+    got, on = _stamped_at(tmp_path / "on", "SWG_REAL=true", **dict(_JC27_TPL, FK33_NFUSE_LEVERS="1"))
+    _, off = _stamped_at(tmp_path, "SWG_REAL=true", **_JC27_TPL)
+    assert got != _C_OFF_SHA["jc27_tpl"][0]
+    assert re.search(r"^\s+NORM_FUSE\s+=> true,$", on, re.M)
+    assert re.search(r"^--\s+env\s+FK33_NFUSE_LEVERS\s*=\s*1$", on, re.M)
+    assert on.index("NORM_LANES") < on.index("NORM_FUSE")
+    a, b = off.split("\n"), on.split("\n")
+    removed = [l for l in a if l not in b and not l.startswith("--")]
+    code_added = [l for l in b if l not in a and not l.startswith("--")]
+    assert removed == [] and len(code_added) == 1 and "NORM_FUSE" in code_added[0], code_added
+
+
+@pytest.mark.parametrize("kv,msg", [
+    (dict(_JC27_TPL, FK33_NFUSE_LEVERS="0"), "FK33_NFUSE_LEVERS must be unset or 1"),
+    (dict(FK33_NFUSE_LEVERS="1"), "FK33_NFUSE_LEVERS=1 needs FK33_NORM_LEVERS=1"),
+], ids=["value_0", "without_norm_lever"])
+def test_nfuse_refusals(kv, msg):
+    r = _gen("--check", **kv)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and msg in out and "FK33_CARD_CHECK" not in out, out
+
+
+def test_nfuse_attribution_control_renders():
+    r = _gen("--check", **dict(_JC27_TPL, FK33_NFUSE_LEVERS="1"))
+    out = r.stdout + r.stderr
+    assert re.search(r"^FK33_CARD_CHECK: (STALE|OK) .*fk33_card\.vhd", out, re.M), out
