@@ -9,23 +9,30 @@ Outputs are checked against llama.cpp and a bit-accurate C model
 
 ## Status
 
-The 27B runs on both Jungle Cat dies as two-way tensor parallel (`jccard_tp3h`,
-2026-12-08); its 500-token context test gives the same token ids as the earlier
-builds. The 9B runs on the FK33 (one card, or split across two). Throughput is now
-fabric-bound; the die-to-die link is not the limit.
+The 27B runs on both Jungle Cat dies as two-way tensor parallel (`jccard_x2b`,
+2026-12-10); its 500-token context test gives the same token ids as every earlier
+build. The 9B runs on the FK33 (one card, or split across two). The die-to-die link's
+millisecond-scale receive outages are fixed; throughput is fabric-bound again.
 
 ## Highlights
 
 Labels follow the records: MEASURED on silicon, DERIVED from measured cycle counts,
 ESTIMATE where stated.
 
-- **27B, tensor parallel on two dies:** 18.57 tok/s at position 1 and 13.75 tok/s at
-  position 500 (best sweep row 14.03), DERIVED from per-die cycles measured on
-  silicon at the 125 MHz core. That is 1.72x the pipeline-parallel N2 build at the
-  same position (7.99 tok/s).
+- **27B, tensor parallel on two dies:** 20.10 tok/s at position 1 and 16.87 tok/s at
+  position 500 (three sweeps: 16.87 / 16.66 / 16.64), DERIVED from per-die cycles
+  measured on silicon at the 125 MHz core. 2.1x the pipeline-parallel N2 build at the
+  same position (7.99 tok/s). Tensor-parallel builds at position 500:
+
+  | build | date | tok/s | what changed |
+  |---|---|---|---|
+  | `jccard_tp3h` | 2026-12-08 | 14.03 | first two-die tensor-parallel image |
+  | `jccard_clev1` | 2026-12-09 | 15.59 | attention per-position cost |
+  | `jccard_x2b` | 2026-12-10 | 16.87 | input copy, A descriptor prefetch, link RX recovery 1.3 ms to 68 us |
+
   [tp1-ledger.md](tp1-ledger.md),
-  [overhead attribution](docs/2026-12-08_tp3-overhead-attribution.md),
-  [results](hw/jc/card/results/jccard_tp3h_2026-12-08/).
+  [link record](docs/debugging/2026-12-10_tp-rx-reinit.md),
+  [results](hw/jc/card/results/jccard_x2b_2026-12-10/).
 - **27B, pipeline parallel, pair tok/s DERIVED, one build at a time:**
 
   | build | date | tok/s | record |
@@ -48,12 +55,13 @@ ESTIMATE where stated.
 
 ## Next steps
 
-1. **C attention levers** (`jccard_clev1`, built 2026-12-09, on silicon test now):
-   ESTIMATE about 15 tok/s at position 500, by cutting attention's per-position cost.
-2. **Exchange path and norm folding:** ESTIMATE +0.4 and +0.33 tok/s
-   ([attribution](docs/2026-12-08_tp3-overhead-attribution.md)).
-3. **Link falls:** root cause on the RX side; refclk and TX equalisation are ruled out
-   ([record](docs/debugging/2026-12-08_jc-tp3-link-falls.md)).
+1. **Attribute x2's gain** between its three changes; the input-copy program is a
+   run-time switch, so it is separable on the same bitstream (on silicon now).
+2. **Link:** recovery is fast now, but the lanes still fall at the same rate; the shared
+   analog source (fabric clock or GT supply) is open, as is one ~11 ms startup stall
+   ([record](docs/debugging/2026-12-10_tp-rx-reinit.md)).
+3. **Remaining per-token cost:** attention grows about 2.4k cycles per position; the
+   fixed cost is about 6.2M cycles per token at position 1.
 4. **Deployment goal:** the 27B on four VU35P dies, four-way tensor parallel at a
    200 MHz target, ESTIMATE about 25 tok/s
    ([estimate](docs/2026-09-24_jungle-cat-performance-estimate.md)).
