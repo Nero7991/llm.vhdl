@@ -128,7 +128,8 @@ def rtl_map(rtl_dir=RTL, top_text=None):
     r["cp_status_bits"] = _bits(cp[1])
     r["cp_ovf_lsb"] = int(re.search(r"d\(NCORE\+15 downto (\d+)\)\s*:=\s*s_ovf", cp[1]).group(1))
     r["cp_words"] = {k: re.search(r"std_logic_vector\((\w+)\)", v).group(1)
-                     for k, v in cp.items() if isinstance(k, int) and 3 <= k <= 14 or k in (17, 18, 19, 20, 21)}
+                     for k, v in cp.items() if isinstance(k, int) and (3 <= k <= 14 or k in (17, 18, 19, 20, 21)
+                                                                or 88 <= k <= 95 or k in (152, 153))}
     r["cp_15"] = {s: (int(h), int(l)) for h, l, s in re.findall(r"d\((\d+) downto (\d+)\)\s*:=\s*(\w+)", cp[15])}
     r["cp_16"] = {s: (int(h), int(l)) for h, l, s in re.findall(r"d\((\d+) downto (\d+)\)\s*:=\s*(\w+)", cp[16])}
     r["cp_22"] = {s: (int(h), int(l)) for h, l, s in re.findall(r"d\((\d+) downto (\d+)\)\s*:=\s*(\w+)", cp[22])}

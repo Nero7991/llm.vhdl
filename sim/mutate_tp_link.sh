@@ -17,7 +17,7 @@ RUNROOT=$ROOT/mutate_$(date +%Y%m%d_%H%M%S)_$$
 mkdir -p "$RUNROOT"
 ulimit -s unlimited 2>/dev/null || true
 SRC_PRE="rtl/jc_loader_pkg.vhd rtl/jc_link_pkg.vhd rtl/tp_link_pkg.vhd"
-SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tp_link_bench.vhd sim/tb_tp_link.vhd sim/tb_tp_link_2l.vhd sim/tb_tp_link_7l.vhd sim/tb_tp_link_full.vhd"
+SRC_POST="sim/tp_link_tb_pkg.vhd sim/tp_link_chan_model.vhd sim/tp_link_bench.vhd sim/tb_tp_link.vhd sim/tb_tp_link_2l.vhd sim/tb_tp_link_7l.vhd sim/tb_tp_link_full.vhd sim/tb_tp_link_fallstall.vhd"
 FAIL_RE='\(assertion (error|failure)\)|\(report (error|failure)\)|FAIL'
 NMIS=0; NROW=0
 
@@ -51,6 +51,20 @@ mut_spec() {
     M17)  echo '{"LINE:if j < l and axv(j) and axk(l) <= axk(j) then axa(l) := false; end if;": "            if false then axa(l) := false; end if;"}' ;;
     M17e) echo '{"LINE:if j < l and axv(j) and axk(l) <= axk(j) then axa(l) := false; end if;": "            if j < l and axv(j) and axk(l) < axk(j) then axa(l) := false; end if;"}' ;;
     M16) echo '{"M16": "        arb_go := hb_tmr(0)(5 downto 0) = \"000000\";"}' ;;
+    # 2026-12-09 LINK DIAG counters (tb_tp_link_fallstall CHECK_MASK bit 2): each counter broken alone
+    D1)  echo '{"D1": "            null;"}' ;;
+    D2)  echo '{"D2": "          null;"}' ;;
+    D3)  echo '{"D3": "          k_rxom := dg_rxc;"}' ;;
+    D4)  echo '{"D4": "            null;"}' ;;
+    D5)  echo '{"D5": "          null;"}' ;;
+    D6)  echo '{"D6": "          k_txom := dg_txc;"}' ;;
+    D7)  echo '{"D7": "        dg_ed := lane_dn;"}' ;;
+    D7b) echo '{"D7": "        dg_ed := (not tx_up) and not dn_d;"}' ;;
+    D8)  echo '{"D8": "                  n_rto := n_rto + 1;"}' ;;
+    D9)  echo '{"D9": "                null;"}' ;;
+    D10) echo '{"D10": "                null;"}' ;;
+    D11) echo '{"D11": "              if not ck_ack(ix) then ck_pend(ix) := true; end if;"}' ;;
+    D12) echo '{"D9": "                ck_why(ix) := 1;"}' ;;
   esac
 }
 
@@ -179,5 +193,26 @@ row M17_1l M17  tb_tp_link      ""                 SURVIVED  "  CONTROL M17 on o
 # show meta=0 (row() enforces it).
 NEED="CRC input metavalue" \
 row MU     MU   tb_tp_link      ""                 KILLED    "TOOTH: ACK header word 6 'U' (a CRC input undefined): the metavalue guard"
+# 2026-12-09 LINK DIAG (docs/2026-12-09_link-diag-counters.md): the counters' oracle and cause checks
+# (tb_tp_link_fallstall CHECK_MASK bit 2, default 7).  Not a mutant here: lane_dn FALLING edges instead
+# of rising (over a run that starts and ends with every lane up the two counts are equal per lane, so
+# no end-of-case comparison can see it; the field is defined as rising edges and that is all it can
+# distinguish).  D12 books failovers as RTO (the bound c_rs_rto <= c_rto).  A-rows: bit 2 off.
+row CD     NONE tb_tp_link_fallstall ""            PASS      "unmutated, fall-stall bench with the LINK DIAG oracle"
+row D1     D1   tb_tp_link_fallstall ""            KILLED    "all-RX-down entries not counted"
+row D2     D2   tb_tp_link_fallstall ""            KILLED    "all-RX-down cycles not summed"
+row D3     D3   tb_tp_link_fallstall ""            KILLED    "all-RX-down max = the last outage, not the longest (D3 case)"
+row D4     D4   tb_tp_link_fallstall ""            KILLED    "no-TX-lane entries not counted"
+row D5     D5   tb_tp_link_fallstall ""            KILLED    "no-TX-lane cycles not summed"
+row D6     D6   tb_tp_link_fallstall ""            KILLED    "no-TX-lane max = the last outage, not the longest (D3 case)"
+row D7     D7   tb_tp_link_fallstall ""            KILLED    "lane_dn counted as a level (cycles down), not rising edges"
+row D7b    D7b  tb_tp_link_fallstall ""            KILLED    "lane_dn edges from the local TX channel_up only (peer-reported downs lost)"
+row D8     D8   tb_tp_link_fallstall ""            KILLED    "RTO resend cause not tagged"
+row D9     D9   tb_tp_link_fallstall ""            KILLED    "failover resend cause not tagged"
+row D10    D10  tb_tp_link_fallstall ""            KILLED    "re-up resend cause not tagged"
+row D11    D11  tb_tp_link_fallstall ""            KILLED    "TX-drop resend cause not tagged"
+row D12    D12  tb_tp_link_fallstall ""            KILLED    "failover resends booked as RTO"
+row AD1    D1   tb_tp_link_fallstall "-gCHECK_MASK=3" SURVIVED "ATTR D1 with the LINK DIAG checks (bit 2) off"
+row AD8    D8   tb_tp_link_fallstall "-gCHECK_MASK=3" SURVIVED "ATTR D8 with the LINK DIAG checks (bit 2) off"
 echo "rows=$NROW mismatches=$NMIS"
 [ "$NMIS" = 0 ]

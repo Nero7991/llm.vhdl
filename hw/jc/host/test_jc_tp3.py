@@ -31,7 +31,11 @@ CPW_SIG = dict(rto="k_rto", hb="k_hb", failover="k_fo", proto="k_pro", third_cu=
                msg_rx="k_mrx", ex_max="k_exm", ord_err="k_oer", argx_tx="k_axt", argx_rx="k_axr",
                fatal_key="tl_fkey", lag_max="c_lag", copies="c_copy", soak_ok="c_sok", soak_bad="c_sbad",
                soak_tx="c_stx")
-TXF_SIG = dict(frames="k_txf", data="k_txd", resent="k_txr", acks="k_txa", falls="k_txfl", dn_coinc="c_coinc")
+TXF_SIG = dict(frames="k_txf", data="k_txd", resent="k_txr", acks="k_txa", falls="k_txfl", dn_coinc="c_coinc",
+               dn_edges="k_dne")
+# version 3 (LINK DIAG): the die-wide words in lane 7's slots
+CPW3_SIG = dict(rxdn_n="k_rxon", rxdn_cyc="k_rxoc", rxdn_max="k_rxom", txdn_n="k_txon", txdn_cyc="k_txoc",
+                txdn_max="k_txom", rs_rto="k_rsto", rs_failover="k_rsfo", rs_reup="k_rsru", rs_txdrop="k_rsdr")
 RXF_SIG = dict(falls="k_rxf", crc="k_rxc", commit="k_rxm", dup="k_rxd", stale="k_rxs", dn_coinc="c_coinc(N_TX+i)")
 DIAG_SIG = dict(hard_err="dg_h", lane_up_falls="dg_l", soft_err_cycles="dg_s", rxbuf_err="dg_r")
 # what each werr bit's setting line sits next to in rtl/tp_card_link.vhd
@@ -84,6 +88,7 @@ def compare(t, m):
     if {CPS_SIG[n]: b for n, b in t.CPS_BIT.items()} != m["cp_status_bits"] or t.CPS_OVF_LSB != m["cp_ovf_lsb"]:
         bad.append("counter page status word %s" % m["cp_status_bits"])
     sw = {a: CPW_SIG[n] for n, a in t.CP_WORD.items() if n in CPW_SIG}
+    sw.update({a: CPW3_SIG[n] for n, a in t.CP_WORD3.items()})
     if sw != m["cp_words"]:
         bad.append("counter words %s != %s" % (sw, m["cp_words"]))
     if t.CP_WORD["fatal_bm"] != 15 or m["cp_15"].get("ep_l") != (23, 16) or m["cp_15"].get("tl_ftxbm") != (7, 0) \
@@ -98,7 +103,7 @@ def compare(t, m):
         bad.append("GT reset %r / layout %r" % (m["gt_reset"], m["gt_layout"]))
     if t.GT_FIELD != dict(txdiff=(0, 5), txpre=(8, 5), txpost=(16, 5), rxlpmen=(24, 1)):
         bad.append("GT fields")
-    if t.ID_VERSIONS.get(m["id"]) != 2:
+    if t.ID_VERSIONS.get(m["id"]) != 3:
         bad.append("ID version")
     lk = {"q_fell": t.LOCK_BIT["qpll_fell"], "q_lvl": t.LOCK_BIT["qpll_lvl"],
           "gtg_fell": t.LOCK_BIT["gtg_fell"], "gtg_lvl": t.LOCK_BIT["gtg_lvl"]}
@@ -110,18 +115,18 @@ def compare(t, m):
         bad.append("RX diagnostics range %s" % dg)
     rg = {k: v for k, v in rg.items() if k != (t.CP_DIAG, 255)}
     want = {(t.CP_EXH, t.CP_EXH + 7): "hist",
-            (t.CP_TX, t.CP_RX - 1): "tx", (t.CP_RX, t.CP_DNH - 1): "rx", (t.CP_DNH, t.CP_DNH + 63): "dnh"}
+            (t.CP_TX, t.CP_TX + 7 * t.CP_STRIDE - 1): "tx", (t.CP_RX, t.CP_RX + 7 * t.CP_STRIDE - 1): "rx",
+            (t.CP_DNH, t.CP_DNH + 63): "dnh"}
     if set(rg) != set(want):
         bad.append("page ranges %s != %s" % (sorted(rg), sorted(want)))
     else:
         if rg[(t.CP_EXH, t.CP_EXH + 7)]["hist"] != "k_exh":
             bad.append("ex hist")
-        if rg[(t.CP_TX, t.CP_RX - 1)]["fields"] != {i: TXF_SIG[f] for i, f in enumerate(t.TX_FIELDS)} \
-                or rg[(t.CP_TX, t.CP_RX - 1)]["stride"] != t.CP_STRIDE:
-            bad.append("TX lane fields %s" % rg[(t.CP_TX, t.CP_RX - 1)])
-        if rg[(t.CP_RX, t.CP_DNH - 1)]["fields"] != {i: RXF_SIG[f] for i, f in enumerate(t.RX_FIELDS)} \
-                or rg[(t.CP_RX, t.CP_DNH - 1)]["stride"] != t.CP_STRIDE:
-            bad.append("RX lane fields %s" % rg[(t.CP_RX, t.CP_DNH - 1)])
+        tk, rk = (t.CP_TX, t.CP_TX + 7 * t.CP_STRIDE - 1), (t.CP_RX, t.CP_RX + 7 * t.CP_STRIDE - 1)
+        if rg[tk]["fields"] != {i: TXF_SIG[f] for i, f in enumerate(t.TX_FIELDS3)} or rg[tk]["stride"] != t.CP_STRIDE:
+            bad.append("TX lane fields %s" % rg[tk])
+        if rg[rk]["fields"] != {i: RXF_SIG[f] for i, f in enumerate(t.RX_FIELDS)} or rg[rk]["stride"] != t.CP_STRIDE:
+            bad.append("RX lane fields %s" % rg[rk])
         if not rg[(t.CP_DNH, t.CP_DNH + 63)]["dnh"] or rg[(t.CP_DNH, t.CP_DNH + 63)]["stride"] != t.CP_STRIDE:
             bad.append("down histogram range")
     if set(t.WERR_BIT.values()) != set(m["werr_bits"]):
@@ -201,8 +206,9 @@ def test_decode_page_reads_every_field_at_its_rtl_address():
     m = S.rtl_map()
     w = S.load_fixture("page_soak_d1.json")
     d = T.decode_page(w, 4, 4, 125, role=1)
-    words = m["cp_words"]
     inv = {v: k for k, v in CPW_SIG.items()}
+    words = {a: sig for a, sig in m["cp_words"].items() if sig in inv}     # version 3 words: below
+    assert set(m["cp_words"].values()) - set(inv) == set(CPW3_SIG.values())
     for a, sig in words.items():
         n = inv[sig]
         got = d[n]["key"] if n == "fatal_key" else d[n]
@@ -748,6 +754,40 @@ def test_decode_page_version_2_reads_the_diagnostics_and_locks():
     # role 0 RX lane 0 is channel 12 = core 6
     assert d["rx_lanes"][0]["core"] == 6 and d["rx_lanes"][0]["diag"]["lane_up_falls"] == 6001
     assert "rx_diag" not in T.decode_page(w, 4, 4, 125, role=0, version=1)
+
+
+def test_decode_page_version_3_reads_the_link_diag_at_its_rtl_address():
+    # every LINK DIAG word at the address the RTL's counter page decode gives its signal
+    m = S.rtl_map()
+    addr = {sig: a for a, sig in m["cp_words"].items()}
+    w = {addr[sig]: 1000 + i for i, sig in enumerate(CPW3_SIG.values())}
+    for i in range(4):
+        w[32 + 8 * i + 6] = 70 + i                                  # TX lane i field 6
+        w[32 + 8 * i + 2] = 5                                       # resent
+    d = T.decode_page(w, 4, 4, 125, role=0, version=3)
+    for i, (n, sig) in enumerate(CPW3_SIG.items()):
+        assert d["link_diag"][n] == 1000 + i, n
+    assert d["link_diag"]["rxdn_max_us"] == round(w[addr["k_rxom"]] / 125, 3)
+    assert [e["dn_edges"] for e in d["tx_lanes"]] == [70, 71, 72, 73]
+    assert "link_diag" not in T.decode_page(w, 4, 4, 125, role=0, version=2)
+    assert "dn_edges" not in T.decode_page(w, 4, 4, 125, role=0, version=2)["tx_lanes"][0]
+    a3, a2 = T.page_addrs(4, 4, version=3), T.page_addrs(4, 4, version=2)
+    assert set(a3) - set(a2) == set(T.CP_WORD3.values()) | {32 + 8 * i + 6 for i in range(4)}
+
+
+def test_tooth_link_diag_word_moved_in_the_tool_fails(monkeypatch):
+    monkeypatch.setitem(T.CP_WORD3, "rs_reup", 154)
+    assert any("counter words" in b for b in compare(T, S.rtl_map()))
+
+
+def test_status_prints_the_link_diag_on_version_3(rig):
+    r = rig()
+    rc, out = r.run("status", "--die", "A")
+    assert rc == 0, out
+    assert re.search(r"^JCTP3_OUTAGE die=A rxdn_n=\d+ rxdn_cyc=\d+ ", out, re.M), out
+    assert re.search(r"^JCTP3_RESEND die=A resent=\d+ rto=\d+ failover=\d+ reup=\d+ txdrop=\d+ unattributed=-?\d+$",
+                     out, re.M), out
+    assert re.search(r"^JCTP3_DNEDGE die=A lane0=\d+ lane1=\d+ lane2=\d+ lane3=\d+$", out, re.M), out
 
 
 def test_status_prints_the_diagnostics_and_refuses_a_qpll_low(rig):

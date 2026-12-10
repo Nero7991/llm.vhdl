@@ -110,9 +110,10 @@ GT_RESET = 0x00000018                     # TXDIFFCTRL 11000, cursors 0, RXLPMEN
 # both dies.  configure() leaves TXPOL as it is (the reset, or what `relink --txpol` set) unless
 # given a value (soak --txpol DIE=MASK); every snapshot records it.
 TXPOL_RESET = 0
-ID_MAGIC = 0x54503302                     # ID_V: "TP", 3, version 2 (jccard_tp3h)
-# every page version this tool reads: version 1 (jccard_tp3g) has no GT registers and no RX diagnostics
-ID_VERSIONS = {0x54503301: 1, 0x54503302: 2}
+ID_MAGIC = 0x54503303                     # ID_V: "TP", 3, version 3 (LINK DIAG counters, 2026-12-09)
+# every page version this tool reads: version 1 (jccard_tp3g) has no GT registers and no RX diagnostics;
+# version 2 (jccard_tp3h) has no LINK DIAG counters (outages, lane_dn edges, resend causes)
+ID_VERSIONS = {0x54503301: 1, 0x54503302: 2, 0x54503303: 3}
 CTRL_BIT = dict(START=0, SOAK=1, LINK_RST=2, PMA_INIT=3)
 STATUS_BIT = dict(running=0, ready=1, fatal=2, peer_abort=3, proto_err=4, ord_err=5, wrap_err=6,
                   soak_done=7, diverge=8, err_tp=9, gtg_locked=10)
@@ -144,6 +145,11 @@ LOCK_BIT = dict(qpll_fell=0, qpll_lvl=8, gtg_fell=16, gtg_lvl=17)   # qpll_*: 4 
 CP_DIAG, DIAG_STRIDE = 224, 4
 DIAG_FIELDS = ("hard_err", "lane_up_falls", "soft_err_cycles", "rxbuf_err")
 TX_FIELDS = ("frames", "data", "resent", "acks", "falls", "dn_coinc")
+# version 3 (LINK DIAG, rtl/tp_link.vhd header): TX lane field 6, and die-wide words in the slots of
+# lane 7 (no shape has it: TP_MAX_LANES = 7).  *_cyc / *_max in clk cycles; the decode adds *_us.
+TX_FIELDS3 = TX_FIELDS + ("dn_edges",)
+CP_WORD3 = dict(rxdn_n=88, rxdn_cyc=89, rxdn_max=90, txdn_n=91, txdn_cyc=92, txdn_max=93,
+                rs_rto=94, rs_failover=95, rs_reup=152, rs_txdrop=153)
 RX_FIELDS = ("falls", "crc", "commit", "dup", "stale", "dn_coinc")
 WERR_BIT = dict(tap_overrun=0, done_without_tap=1, gearbox_incomplete=2, arm_overflow=3,
                 free_without_copy=4, role_changed_running=5, rx_fifo_overflow=6,
@@ -202,15 +208,18 @@ def falls_addrs(n_tx, n_rx):
             + [CP_RX + CP_STRIDE * i + RX_FIELDS.index("falls") for i in range(n_rx)])
 
 
-def page_addrs(n_tx, n_rx, version=2, ncore=8):
+def page_addrs(n_tx, n_rx, version=3, ncore=8):
     """Every counter page word the map defines for this shape (unmapped words read 0), in read
     order; the falls words come again LAST (a later read of an address replaces the earlier)."""
     a = list(range(0, 23)) + list(range(CP_EXH, CP_EXH + 8))
-    a += [CP_TX + CP_STRIDE * i + f for i in range(n_tx) for f in range(len(TX_FIELDS))]
+    txf = TX_FIELDS3 if version >= 3 else TX_FIELDS
+    a += [CP_TX + CP_STRIDE * i + f for i in range(n_tx) for f in range(len(txf))]
     a += [CP_RX + CP_STRIDE * i + f for i in range(n_rx) for f in range(len(RX_FIELDS))]
     a += [CP_DNH + CP_STRIDE * i + b for i in range(n_rx) for b in range(8)]
     if version >= 2:
         a += [CP_LOCK] + [CP_DIAG + DIAG_STRIDE * k + f for k in range(ncore) for f in range(len(DIAG_FIELDS))]
+    if version >= 3:
+        a += list(CP_WORD3.values())
     return a + falls_addrs(n_tx, n_rx)
 
 
@@ -258,7 +267,7 @@ def decode_page(w, n_tx, n_rx, clk_mhz, role=None, version=1, ncore=8):
     d["ex_max_us"] = round(d["ex_max"] / clk_mhz, 3) if clk_mhz else None
     tx, rx = [], []
     for i in range(n_tx):
-        e = {f: w.get(CP_TX + CP_STRIDE * i + k, 0) for k, f in enumerate(TX_FIELDS)}
+        e = {f: w.get(CP_TX + CP_STRIDE * i + k, 0) for k, f in enumerate(TX_FIELDS3 if version >= 3 else TX_FIELDS)}
         e["lane"] = i
         if role is not None:
             e["ch"] = TX_CH[role][i]; e["core"] = TX_CH[role][i] // 2
@@ -280,6 +289,12 @@ def decode_page(w, n_tx, n_rx, clk_mhz, role=None, version=1, ncore=8):
         for e in rx:
             if "core" in e:
                 e["diag"] = {f: d["rx_diag"][e["core"]][f] for f in DIAG_FIELDS}
+    if version >= 3:
+        x = {n: w.get(a, 0) for n, a in CP_WORD3.items()}
+        for k in ("rxdn", "txdn"):
+            for f in ("cyc", "max"):
+                x["%s_%s_us" % (k, f)] = round(x["%s_%s" % (k, f)] / clk_mhz, 3) if clk_mhz else None
+        d["link_diag"] = x
     return d
 
 
@@ -529,6 +544,19 @@ def pair_intent(a):
     return {a.die: (0, a.ab_mask, a.ba_mask), a.die2: (1, a.ba_mask, a.ab_mask)}
 
 
+def print_link_diag(pfx, n, p):
+    """The version 3 LINK DIAG lines: whole-direction outages, resend causes, lane_dn edges."""
+    x = p["link_diag"]
+    print("%sOUTAGE die=%s rxdn_n=%d rxdn_cyc=%d rxdn_us=%s rxdn_max_us=%s txdn_n=%d txdn_cyc=%d txdn_us=%s "
+          "txdn_max_us=%s" % (pfx, n, x["rxdn_n"], x["rxdn_cyc"], x["rxdn_cyc_us"], x["rxdn_max_us"], x["txdn_n"],
+                              x["txdn_cyc"], x["txdn_cyc_us"], x["txdn_max_us"]))
+    rs = sum(e["resent"] for e in p["tx_lanes"])
+    print("%sRESEND die=%s resent=%d rto=%d failover=%d reup=%d txdrop=%d unattributed=%d"
+          % (pfx, n, rs, x["rs_rto"], x["rs_failover"], x["rs_reup"], x["rs_txdrop"],
+             rs - x["rs_rto"] - x["rs_failover"] - x["rs_reup"] - x["rs_txdrop"]))
+    print("%sDNEDGE die=%s %s" % (pfx, n, " ".join("lane%d=%d" % (e["lane"], e["dn_edges"]) for e in p["tx_lanes"])))
+
+
 def cmd_status(a, br):
     names = [a.die] + ([a.die2] if a.die2 else [])
     intent = pair_intent(a)
@@ -561,6 +589,8 @@ def cmd_status(a, br):
                   "stale=%d dn_coinc=%d"
                   % (n, e["lane"], e["ch"], e["core"], e["falls"], sum(e["dn_hist"].values()), e["open"],
                      e["crc"], e["commit"], e["dup"], e["stale"], e["dn_coinc"]))
+        if p.get("version", 1) >= 3:
+            print_link_diag("JCTP3_", n, p)
         if p.get("version", 1) >= 2:
             lk = p["locks"]
             print("JCTP3_LOCKS die=%s qpll_lvl=%#x qpll_fell=%#x gtg_lvl=%d gtg_fell=%d"
@@ -844,6 +874,12 @@ def soak_totals(runs, gens, roles):
                         z[f] += y[f]
                 t["qpll_fell"] |= p["locks"]["qpll_fell"]
                 t["gtg_fell"] |= p["locks"]["gtg_fell"]
+            if p.get("version", 1) >= 3:
+                ld = t.setdefault("link_diag", {k: 0 for k in CP_WORD3})
+                for k in CP_WORD3:
+                    ld[k] = max(ld[k], p["link_diag"][k]) if k.endswith("_max") else ld[k] + p["link_diag"][k]
+                for e in p["tx_lanes"]:
+                    t["tx"][e["lane"]]["dn_edges"] = t["tx"][e["lane"]].get("dn_edges", 0) + e["dn_edges"]
     for n, t in tot.items():
         for x in t["rx"].values():
             x["crc_per_commit"] = (x["crc"] / x["commit"]) if x["commit"] else None
@@ -913,6 +949,13 @@ def cmd_soak(a, br):
             print("JCTP3_SOAK_RXDIAG die=%s core=%d ch=%d hard_err=%d lane_up_falls=%d soft_err_cycles=%d rxbuf_err=%d"
                   % (n, x["core"], 2 * x["core"], x["hard_err"], x["lane_up_falls"], x["soft_err_cycles"],
                      x["rxbuf_err"]))
+        if "link_diag" in t:
+            ld = dict(t["link_diag"])
+            for k in ("rxdn", "txdn"):
+                for f in ("cyc", "max"):
+                    ld["%s_%s_us" % (k, f)] = round(ld["%s_%s" % (k, f)] / gens[n]["clk_mhz"], 3) \
+                        if gens.get(n, {}).get("clk_mhz") else None
+            print_link_diag("JCTP3_SOAK_", n, dict(link_diag=ld, tx_lanes=t["tx"]))
         if t["rx_diag"]:
             print("JCTP3_SOAK_LOCKS die=%s qpll_fell_any_run=%#x gtg_fell_any_run=%d" % (n, t["qpll_fell"], t["gtg_fell"]))
     for l in tlines:

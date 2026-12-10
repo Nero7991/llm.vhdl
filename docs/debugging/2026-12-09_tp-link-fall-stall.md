@@ -202,3 +202,11 @@ _full, _fallstall), FAIL 0. No RTL changed, so the four existing rows are a no-c
 that run used regress.sh's default job count (two GHDL processes at once, user 6m06 vs real 3m49),
 against the brief's one-GHDL-job rule; the bench header edit after it was re-run alone with
 `--jobs 1` (PASS 1, 160 s).
+
+## Update 2026-12-09 (later): the counters proposed above are built
+
+The whole-direction outage counters (RX: every lane down; TX: no usable lane), per-TX-lane lane_dn
+rising edges and the resend cause split are on the counter page as version 3 (jc_tp_top ID
+0x54503303): docs/2026-12-09_link-diag-counters.md. Not yet on silicon (needs a card build). In
+the bench, one RX-only fall of one lane gives 5-7 lane_dn rising edges at the sender (the
+stale-header flap), but those extra edges caused no resends there; the silicon split is still open.

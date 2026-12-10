@@ -334,6 +334,9 @@ architecture rtl of tp_card_link is
   signal k_dnh : tp_u32_arr(0 to 8*N_RX-1);
   signal k_rto, k_hb, k_fo, k_pro, k_tcu, k_mtx, k_mrx, k_exm, k_oer, k_axt, k_axr : u32;
   signal k_exh : tp_u32_arr(0 to 7);
+  -- LINK DIAG (tp_link header, 2026-12-09): outages, lane_dn edges, resend causes
+  signal k_rxon, k_rxoc, k_rxom, k_txon, k_txoc, k_txom, k_rsto, k_rsfo, k_rsru, k_rsdr : u32;
+  signal k_dne : tp_u32_arr(0 to N_TX-1);
 
   -- per core
   signal cw_v, cw_r, cq_v, cq_l : std_logic_vector(NCORE-1 downto 0) := (others => '0');
@@ -410,6 +413,9 @@ begin
       c_rx_dup => k_rxd, c_rx_stale => k_rxs, c_rx_dnhist => k_dnh,
       c_rto => k_rto, c_hb => k_hb, c_failover => k_fo, c_proto => k_pro, c_third_cu => k_tcu,
       c_msg_tx => k_mtx, c_msg_rx => k_mrx, c_ex_max => k_exm, c_ex_hist => k_exh,
+      c_rxdn_n => k_rxon, c_rxdn_cyc => k_rxoc, c_rxdn_max => k_rxom,
+      c_txdn_n => k_txon, c_txdn_cyc => k_txoc, c_txdn_max => k_txom, c_tx_dnedge => k_dne,
+      c_rs_rto => k_rsto, c_rs_fo => k_rsfo, c_rs_reup => k_rsru, c_rs_drop => k_rsdr,
       force_fatal => tl_ffat);
   -- a lane FIFO overflow is fatal: it stops the exchange on both dies (header, RX DEPTH)
   tl_ffat <= werr_bits(6);                                                      -- MUT:W9
@@ -979,9 +985,13 @@ begin
 
   ----------------------------------------------------------------------------- counter page
   -- 0 magic "TCL1"; 1 status; 2 shape; 3..16 tp_link globals; 17..22 wrapper; 24..31 c_ex_hist;
-  -- 32 + 8i TX lane i (frames, data, resent, acks, falls, dn_coinc);
-  -- 96 + 8i RX lane i (falls, crc, commit, dup, stale, dn_coinc); 160 + 8i + b RX lane i dnhist b;
+  -- 32 + 8i TX lane i (frames, data, resent, acks, falls, dn_coinc, dn_edges), i < 7;
+  -- 96 + 8i RX lane i (falls, crc, commit, dup, stale, dn_coinc), i < 7; 160 + 8i + b RX lane i dnhist b;
   -- 23 lock flags; 224 + 4k core k's RX diagnostics (hard_err, lane_up falls, soft_err, rxbuf).
+  -- LINK DIAG (jc_tp_top ID version 3, 2026-12-09; the slots of lane 7, which no shape has:
+  -- TP_MAX_LANES = 7): 88..90 every RX lane down (entries, cycles, max cycles), 91..93 no usable
+  -- TX lane (entries, cycles, max cycles), 94 / 95 / 152 / 153 resends by cause (RTO, failover,
+  -- re-up, TX drop).  TX lane field 6 = its lane_dn rising edges.
   cpage : process(clk)
     variable a, i, f : natural;
     variable d : w32;
@@ -1025,7 +1035,17 @@ begin
         when 23 => d(NQ-1 downto 0) := q_fell; d(NQ+7 downto 8) := q_lvl;
                    d(16) := gtg_fell; d(17) := gtg_lvl;
         when 24 to 31 => d := std_logic_vector(k_exh(a - 24));
-        when 32 to 95 =>
+        when 88 => d := std_logic_vector(k_rxon);
+        when 89 => d := std_logic_vector(k_rxoc);
+        when 90 => d := std_logic_vector(k_rxom);
+        when 91 => d := std_logic_vector(k_txon);
+        when 92 => d := std_logic_vector(k_txoc);
+        when 93 => d := std_logic_vector(k_txom);
+        when 94 => d := std_logic_vector(k_rsto);
+        when 95 => d := std_logic_vector(k_rsfo);
+        when 152 => d := std_logic_vector(k_rsru);
+        when 153 => d := std_logic_vector(k_rsdr);
+        when 32 to 87 =>
           i := (a - 32) / 8; f := (a - 32) mod 8;
           if i < N_TX then
             case f is
@@ -1035,10 +1055,11 @@ begin
               when 3 => d := std_logic_vector(k_txa(i));
               when 4 => d := std_logic_vector(k_txfl(i));
               when 5 => d := std_logic_vector(c_coinc(i));
+              when 6 => d := std_logic_vector(k_dne(i));
               when others => null;
             end case;
           end if;
-        when 96 to 159 =>
+        when 96 to 151 =>
           i := (a - 96) / 8; f := (a - 96) mod 8;
           if i < N_RX then
             case f is

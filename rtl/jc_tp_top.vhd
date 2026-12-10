@@ -19,8 +19,10 @@
 -- is the same net in the BD; tp_card_link still has one FIFO per core side.
 --
 -- HOST REGISTERS (byte offsets in s_ctl; 32-bit; RO reads ignore writes; unmapped reads 0):
---   0x000 ID        RO  x"54503302" ("TP", 3, version 2: jccard_tp3h, the RX diagnostics on the
---                       counter page and the GT registers below; version 1 was jccard_tp3g)
+--   0x000 ID        RO  x"54503303" ("TP", 3, version 3: the LINK DIAG counters on the counter
+--                       page, rtl/tp_card_link.vhd words 88..95, 152, 153 and TX lane field 6,
+--                       2026-12-09; version 2 was jccard_tp3h, the RX diagnostics on the counter
+--                       page and the GT registers below; version 1 was jccard_tp3g)
 --   0x004 GEN       RO  N_TX | N_RX << 4 | NCORE << 8 | CLK_MHZ << 16
 --   0x008 CTRL      RW  bit 0 START (write 1: one aclk pulse, reads 0), bit 1 SOAK, bit 2 LINK_RST
 --                       (every core's reset_pb), bit 3 PMA_INIT (every core's pma_init)
@@ -328,7 +330,7 @@ architecture rtl of jc_tp_top is
   attribute X_INTERFACE_INFO of aur7_user_clk : signal is "xilinx.com:signal:clock:1.0 aur7_user_clk CLK";
   attribute X_INTERFACE_PARAMETER of aur7_user_clk : signal is "ASSOCIATED_BUSIF m_axis_tx7:s_axis_rx7";
 
-  constant ID_V : std_logic_vector(31 downto 0) := x"54503302";
+  constant ID_V : std_logic_vector(31 downto 0) := x"54503303";
   -- the GT analog settings' reset values: hw/jc/link/aurora_ties.py's ties on jccard_tp3g
   -- (hw/jc/card/gen_jc_card.py tp_gt_reset_check refuses a mismatch)
   constant TXDIFF_RST  : std_logic_vector(4 downto 0) := "11000";

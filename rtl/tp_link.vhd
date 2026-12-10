@@ -87,6 +87,21 @@
 --              Latency: a commit (rb_bm, ack_req, k_rxm) lands 2 .. N_RX + 2 cycles after its
 --              trailer (was 1), a release 2 .. N_RX + 2 cycles after rx_release (was 0, the same
 --              cycle); rx_done is low from the rx_release cycle on, as before.
+--   LINK DIAG  (2026-12-09, docs/2026-12-09_link-diag-counters.md) outage and resend-cause counters
+--              for the silicon stalls of docs/debugging/2026-12-09_tp-link-fall-stall.md:
+--              c_rxdn_n / _cyc / _max  every local RX lane down at once (rx_any low): entries, total
+--                                      cycles and the longest one (updated while it lasts);
+--              c_txdn_n / _cyc / _max  no usable TX lane (any_up false: every lane's local TX
+--                                      channel_up low or its peer-reported RX channel_up low);
+--              c_tx_dnedge(l)          rising edges of lane_dn(l) (either source);
+--              c_rs_rto / _fo / _reup / _drop  each resend (c_tx_resent) by the cause that made the
+--                                      chunk pending: RTO expiry, failover off a down lane, the re-up
+--                                      rule, or a local TX channel_up fall that dropped its frame.
+--                                      The cause is taken when the frame starts and cleared there,
+--                                      so sum(c_rs_*) = sum(c_tx_resent) (ARGX resends are in
+--                                      neither).
+--              All count from the lane-state flags of the PREVIOUS cycle (registered, off the lane
+--              state path), reset at run_start like every other counter, and saturate at 2^32 - 1.
 -- Single clock domain: the per-lane Aurora user_clk crossings belong to the card wrapper
 -- (open item, tplink-report.md). Mutation anchors are the "-- MUT:" line tags
 -- (sim/mutate_tp_link.sh); each tagged line is the whole of one feature.
@@ -182,7 +197,11 @@ entity tp_link is
     c_rx_falls, c_rx_crc, c_rx_commit, c_rx_dup, c_rx_stale : out tp_u32_arr(0 to N_RX-1);
     c_rx_dnhist : out tp_u32_arr(0 to 8*N_RX-1);
     c_rto, c_hb, c_failover, c_proto, c_third_cu, c_msg_tx, c_msg_rx, c_ex_max : out unsigned(31 downto 0);
-    c_ex_hist   : out tp_u32_arr(0 to 7));
+    c_ex_hist   : out tp_u32_arr(0 to 7);
+    -- LINK DIAG (header): whole-direction outages, lane_dn edges, resend causes
+    c_rxdn_n, c_rxdn_cyc, c_rxdn_max, c_txdn_n, c_txdn_cyc, c_txdn_max : out unsigned(31 downto 0);
+    c_tx_dnedge : out tp_u32_arr(0 to N_TX-1);
+    c_rs_rto, c_rs_fo, c_rs_reup, c_rs_drop : out unsigned(31 downto 0));
 end entity;
 
 architecture rtl of tp_link is
@@ -386,6 +405,19 @@ begin
     variable k_dnh : hists_t(0 to N_RX-1) := (others => (others => (others => '0')));
     variable k_rto, k_hb, k_fo, k_pro, k_tcu, k_mtx, k_mrx, k_exm : u32 := (others => '0');
     variable k_exh : hist8_t := (others => (others => '0'));
+    -- LINK DIAG (header): last cycle's flags, the open outages' lengths, the counters; resend causes
+    -- (0 none, 1 RTO, 2 failover, 3 re-up, 4 TX drop) per chunk and per lane's frame in progress
+    variable dg_rx, dg_tx : boolean := false;
+    variable dg_ed : std_logic_vector(N_TX-1 downto 0) := (others => '0');
+    variable dg_rxon, dg_txon : boolean := false;
+    variable dg_rxc, dg_txc : u32 := (others => '0');
+    variable k_rxon, k_rxoc, k_rxom, k_txon, k_txoc, k_txom : u32 := (others => '0');
+    variable k_dne : u32_arr(0 to N_TX-1) := (others => (others => '0'));
+    type why_arr is array (natural range <>) of natural range 0 to 4;
+    variable ck_why : why_arr(0 to NCK-1) := (others => 0);
+    variable ln_why : why_arr(0 to N_TX-1) := (others => 0);
+    variable n_rs   : nat_arr(1 to 4);
+    variable k_rs   : u32_arr(1 to 4) := (others => (others => '0'));
     -- scratch
     variable bt : beat_t;
     variable d32 : w32;
@@ -527,6 +559,12 @@ begin
         k_rto := (others => '0'); k_hb := (others => '0'); k_fo := (others => '0');
         k_pro := (others => '0'); k_tcu := (others => '0'); k_mtx := (others => '0');
         k_mrx := (others => '0'); k_exm := (others => '0'); k_exh := (others => (others => '0'));
+        dg_rx := false; dg_tx := false; dg_ed := (others => '0'); dg_rxon := false; dg_txon := false;
+        dg_rxc := (others => '0'); dg_txc := (others => '0');
+        k_rxon := (others => '0'); k_rxoc := (others => '0'); k_rxom := (others => '0');
+        k_txon := (others => '0'); k_txoc := (others => '0'); k_txom := (others => '0');
+        k_dne := (others => (others => '0')); k_rs := (others => (others => '0'));
+        ck_why := (others => 0); ln_why := (others => 0);
         o_tvalid <= (others => '0');
         fatal_key <= (others => '0'); fatal_txbm <= (others => '0');
         fatal_rxbm <= (others => '0'); fatal_lanes <= (others => '0');
@@ -556,6 +594,34 @@ begin
         -- ck_pend, peer_rxup, commits) is the previous cycle's value: the RX parse -> commit -> ACK
         -- -> frame start -> txa chain was one 68-level cycle (routed WNS -11.088 ns at 200 MHz).
         -- TX intake also acts on the TX lanes one cycle later.
+        ------------------------------------------------------------------ LINK DIAG counters
+        -- (header) from last cycle's flags: every RX lane down, no usable TX lane, lane_dn edges
+        if dg_rx then
+          if not dg_rxon then
+            dg_rxon := true; dg_rxc := (others => '0');
+            if k_rxon /= x"FFFFFFFF" then k_rxon := k_rxon + 1; end if;                -- MUT:D1
+          end if;
+          if dg_rxc /= x"FFFFFFFF" then dg_rxc := dg_rxc + 1; end if;
+          if k_rxoc /= x"FFFFFFFF" then k_rxoc := k_rxoc + 1; end if;                   -- MUT:D2
+          if dg_rxc > k_rxom then k_rxom := dg_rxc; end if;                             -- MUT:D3
+        else
+          dg_rxon := false;
+        end if;
+        if dg_tx then
+          if not dg_txon then
+            dg_txon := true; dg_txc := (others => '0');
+            if k_txon /= x"FFFFFFFF" then k_txon := k_txon + 1; end if;                -- MUT:D4
+          end if;
+          if dg_txc /= x"FFFFFFFF" then dg_txc := dg_txc + 1; end if;
+          if k_txoc /= x"FFFFFFFF" then k_txoc := k_txoc + 1; end if;                   -- MUT:D5
+          if dg_txc > k_txom then k_txom := dg_txc; end if;                             -- MUT:D6
+        else
+          dg_txon := false;
+        end if;
+        for l in 0 to N_TX-1 loop
+          if dg_ed(l) = '1' and k_dne(l) /= x"FFFFFFFF" then k_dne(l) := k_dne(l) + 1; end if;
+        end loop;
+
         ------------------------------------------------------------------ lane state
         any_up := false; n_up := 0; rx_any := '0';
         for l in 0 to N_RX-1 loop rx_any := rx_any or rx_up(l); end loop;
@@ -565,6 +631,8 @@ begin
           if lane_dn(l) = '0' then any_up := true; end if;
           if lane_dn(l) = '0' then n_up := n_up + 1; end if;
         end loop;
+        dg_rx := rx_any = '0'; dg_tx := not any_up;
+        dg_ed := lane_dn and not dn_d;                                                  -- MUT:D7
 
         ------------------------------------------------------------------ chunk timers
         -- (Task 8) before the TX lanes, so the scheduler's ck_infl / ck_pend writes do not feed the
@@ -579,12 +647,14 @@ begin
               l2 := ck_lane(ix);
               if lane_dn(l2) = '1' and any_up then                                -- MUT:M7
                 ck_pend(ix) := true; ck_avoid(ix) := l2; n_fo := n_fo + 1;
+                ck_why(ix) := 2;                                                          -- MUT:D9
               elsif lane_dn(l2) = '0' and dn_d(l2) = '1' then                     -- MUT:M10
                 ck_pend(ix) := true;                              -- re-up: missing chunks go at once
+                ck_why(ix) := 3;                                                          -- MUT:D10
               elsif frz(l2) = '0' then
                 if ck_exp(ix) then
                   ck_pend(ix) := true; ck_avoid(ix) := l2; ck_tmr(ix) := (others => '0');
-                  n_rto := n_rto + 1;
+                  n_rto := n_rto + 1; ck_why(ix) := 1;                                    -- MUT:D8
                 else
                   ck_tmr(ix) := ck_tmr(ix) + 1;
                 end if;
@@ -614,6 +684,7 @@ begin
         -- stand at the top of this section (sp / si / sav), so the four lanes' searches run in
         -- parallel instead of each reading the previous lane's writes.
         sp := ck_pend; si := ck_infl; sav := ck_avoid; dstart := false;
+        n_rs := (others => 0);
         for l in 0 to N_TX-1 loop
           if txup_d(l) = '1' and tx_up(l) = '0' then k_txfl(l) := k_txfl(l) + 1; end if;
           txup_d(l) := tx_up(l);
@@ -622,7 +693,7 @@ begin
             if ln_cur(l) then
               ix := ln_b(l) * NCHUNK + ln_c(l);
               ck_infl(ix) := false;
-              if not ck_ack(ix) then ck_pend(ix) := true; end if;
+              if not ck_ack(ix) then ck_pend(ix) := true; ck_why(ix) := 4; end if;    -- MUT:D11
             end if;
             if ln_ax(l) then
               ax_infl := false;
@@ -660,6 +731,7 @@ begin
                   -- the chunk's RTO restarts at the end of this send (constant-index ck_tmr write, Task 8)
                   for k in 0 to NCK-1 loop if k = ix then ck_tmr(k) := (others => '0'); end if; end loop;   -- MUT:M15
                   if ck_sent(ix) then k_txr(l) := k_txr(l) + 1; else k_txd(l) := k_txd(l) + 1; end if;
+                  if ck_sent(ix) and ln_why(l) /= 0 then n_rs(ln_why(l)) := n_rs(ln_why(l)) + 1; end if;
                   ck_sent(ix) := true;
                   ln_cur(l) := false;
                 end if;
@@ -725,6 +797,7 @@ begin
                       ln_busy(l) := true; ln_cur(l) := true; ln_kind(l) := 0; ln_i(l) := 0;
                       ln_nb(l) := HB + PB + 1; ln_b(l) := bb; ln_c(l) := c;
                       ck_pend(ix) := false; ck_infl(ix) := true; ck_avoid(ix) := N_TX;
+                      ln_why(l) := ck_why(ix); ck_why(ix) := 0;      -- LINK DIAG: the send's cause
                       hb_tmr(l) := (others => '0');
                     end if;
                   end loop;
@@ -743,6 +816,8 @@ begin
             end if;
           end if;
         end loop;
+
+        for c in 1 to 4 loop k_rs(c) := k_rs(c) + n_rs(c); end loop;
 
         ------------------------------------------------------------------ release request
         -- (RXBK) rx_release latches the request with its key (rx_key); the bookkeeping unit below
@@ -1059,7 +1134,7 @@ begin
             for c in 0 to NCHUNK-1 loop
               ix := fbuf * NCHUNK + c;
               ck_ack(ix) := c >= nn; ck_pend(ix) := c < nn; ck_infl(ix) := false;
-              ck_sent(ix) := false; ck_avoid(ix) := N_TX;
+              ck_sent(ix) := false; ck_avoid(ix) := N_TX; ck_why(ix) := 0;
               -- ck_tmr is written only at constant indices (Task 8: the dynamic-index form
               -- kept Vivado 2023.2 in elaboration for > 60 min, see the header)
               for k in 0 to NCK-1 loop
@@ -1178,6 +1253,10 @@ begin
       c_rto <= k_rto; c_hb <= k_hb; c_failover <= k_fo; c_proto <= k_pro; c_third_cu <= k_tcu;
       c_msg_tx <= k_mtx; c_msg_rx <= k_mrx; c_ex_max <= k_exm;
       for i in 0 to 7 loop c_ex_hist(i) <= k_exh(i); end loop;
+      c_rxdn_n <= k_rxon; c_rxdn_cyc <= k_rxoc; c_rxdn_max <= k_rxom;
+      c_txdn_n <= k_txon; c_txdn_cyc <= k_txoc; c_txdn_max <= k_txom;
+      for l in 0 to N_TX-1 loop c_tx_dnedge(l) <= k_dne(l); end loop;
+      c_rs_rto <= k_rs(1); c_rs_fo <= k_rs(2); c_rs_reup <= k_rs(3); c_rs_drop <= k_rs(4);
     end if;
   end process;
 
